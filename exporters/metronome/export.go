@@ -281,6 +281,9 @@ func decodeEventsPayload(data []byte) ([]Event, error) {
 	if env.Events == nil {
 		return nil, errors.New("events envelope is missing required events array")
 	}
+	if env.Truncated != nil && *env.Truncated {
+		return nil, errors.New("events file is a truncated ?tail= snapshot; export full history from /v1/events instead")
+	}
 	events := *env.Events
 	bySeq := make(map[int64]Event, len(env.Context)+len(events))
 	for _, ev := range env.Context {
@@ -525,6 +528,7 @@ type openAsk struct {
 type itemState struct {
 	id              string
 	workstream      string
+	workstreamKnown bool
 	ref             string
 	title           string
 	intent          string
@@ -587,7 +591,6 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 		if it == nil {
 			it = &itemState{
 				id:                  id,
-				workstream:          defaultWorkstream,
 				lastApprovedPlanIdx: -1,
 			}
 			items[id] = it
@@ -689,9 +692,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
-			if ws := trimBlank(p.Workstream); ws != "" {
-				it.workstream = ws
+			ws := trimBlank(p.Workstream)
+			if ws == "" {
+				ws = defaultWorkstream
 			}
+			it.workstream = ws
+			it.workstreamKnown = true
 			it.ref = p.Ref
 			it.title = p.Title
 			it.intent = p.Intent
@@ -792,9 +798,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
-				if ws := trimBlank(p.Workstream); ws != "" {
-					it.workstream = ws
+				ws := trimBlank(p.Workstream)
+				if ws == "" {
+					ws = defaultWorkstream
 				}
+				it.workstream = ws
+				it.workstreamKnown = true
 				if trimBlank(it.title) == "" {
 					it.title = p.Title
 				}
@@ -832,7 +841,10 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if trimBlank(p.ItemID) == "" {
 				continue
 			}
-			it := ensureItem(p.ItemID)
+			it := items[p.ItemID]
+			if it == nil || !it.workstreamKnown {
+				return nil, fmt.Errorf("event seq %d (%s): missing item context for %q; export full /v1/events history", ev.Seq, ev.Type, p.ItemID)
+			}
 			kind := "plan"
 			questionPrefix := "Approve the proposed plan"
 			if ev.Type == "amend_proposed" {
@@ -1097,7 +1109,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 
 			var it *itemState
 			var sl *sliceState
-			rawWorkstream := defaultWorkstream
+			rawWorkstream := ""
 			itemID := ""
 			switch p.Subject.Kind {
 			case "item":
@@ -1112,9 +1124,14 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 					itemID = prefix
 					it = items[prefix]
 				}
+			case "workstream":
+				rawWorkstream = trimBlank(p.Subject.ID)
 			}
-			if it != nil {
+			if it != nil && it.workstreamKnown {
 				rawWorkstream = it.workstream
+			}
+			if rawWorkstream == "" {
+				return nil, fmt.Errorf("event seq %d (flag_raised): missing item context for %s %q; export full /v1/events history", ev.Seq, p.Subject.Kind, p.Subject.ID)
 			}
 
 			rawQuestion := trimBlank(p.Question)

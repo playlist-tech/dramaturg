@@ -1142,3 +1142,35 @@ func TestDecodeRejectsNonArrayHTTPPagesAndInvalidFileEnvelopes(t *testing.T) {
 		})
 	}
 }
+
+func TestRejectsTruncatedTailSnapshotsAndUnresolvedItemWorkstreams(t *testing.T) {
+	dir := t.TempDir()
+	truncatedPath := filepath.Join(dir, "truncated-tail.json")
+	truncatedBody := `{"truncated":true,"context":[{"seq":2,"id":"E2","type":"flag_raised","at":"2026-03-08T12:02:00Z","data":{"flag_id":"F1","subject":{"kind":"item","id":"I1"},"ask":"decide","question":"Q?"}}],"events":[{"seq":3,"id":"E3","type":"flag_resolved","at":"2026-03-08T12:03:00Z","data":{"flag_id":"F1","resolution":"answered","answer":"A"}}]}`
+	if err := os.WriteFile(truncatedPath, []byte(truncatedBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := metronome.ReadEventsFile(truncatedPath); err == nil || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("expected ReadEventsFile to reject truncated tail envelope, got %v", err)
+	}
+
+	partialEvents := []metronome.Event{
+		{
+			Seq: 2, ID: "E2", Type: "flag_raised", At: ts("2026-03-08T12:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+				"ask": "decide", "question": "Q?", "owner": "owner@example.com",
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "flag_resolved", At: ts("2026-03-08T12:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F1", "resolution": "answered", "answer": "A",
+			}),
+		},
+	}
+	_, err := metronome.ExportEvents(partialEvents, metronome.Options{Workstream: "default"}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+	if err == nil {
+		t.Fatal("expected ExportEvents to reject ask on unresolved item without item_added context rather than defaulting to default workstream")
+	}
+}
