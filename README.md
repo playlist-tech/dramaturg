@@ -37,6 +37,38 @@ case file, an advice file, or a matching pair:
 When `--case` and `--advice` are passed together, `validate` also checks that the advice
 matches the case identifier, revision, defined option identifiers and evidence references.
 
+## Assess a case
+
+`assess` hands one case to a runner and returns the runner's advice once it has been
+checked against the case. Dramaturg ships no model: the runner is any command you choose
+that reads the prompt on standard input and prints one advice JSON object.
+
+```sh
+./dramaturg assess \
+  --case examples/fixed-option-plan.case.json \
+  --runner 'your-agent-command --print' \
+  --out advice.json
+```
+
+- The prompt holds the instructions, the advice schema and the case. Without `--out`, the
+  advice goes to standard output.
+- The runner command runs through `sh -c`. It must finish within `--timeout` (five minutes
+  unless you set it), or it is stopped along with the processes it started. Interrupting
+  `dramaturg` stops them too, and so does the runner finishing: a helper it leaves behind
+  does not outlive the command.
+- The runner sees only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `USER`,
+  `LOGNAME` and `SHELL` from your environment. Name any other variable it needs with
+  `--runner-env NAME`, once per variable. Give it no credential that can write, publish or
+  approve.
+- For a runner that has no standard input or prints other text, pass `--work-dir DIR` with
+  an existing directory. Dramaturg writes the case to `DIR/case.json` and sets
+  `DRAMATURG_CASE_FILE` and `DRAMATURG_ADVICE_FILE` to absolute paths. Advice written to
+  that file is used in place of standard output.
+- Empty output, output that is not valid advice for the case, a failing runner and a
+  timeout all exit with status 1, say what was wrong, and leave `--out` unwritten.
+
+Dramaturg opens no network connection itself and writes only to `--out` and `--work-dir`.
+
 ## Check a change
 
 With Go and a POSIX shell, run the same checks as CI
