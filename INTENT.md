@@ -40,7 +40,8 @@ planning guidance and check whether future changes get through with fewer interr
 The assessment is stateless. A host such as Metronome can keep this loop running while
 each assessment is short-lived. A person can also run a single assessment on a file.
 Both paths use the same versioned case and advice formats. The choice of model, messaging
-service and workflow engine belongs to the operator.
+service and workflow engine belongs to the operator. Dramaturg ships no model and never
+holds credentials for writing to the host or approving work.
 
 ## Learn without inheriting authority
 

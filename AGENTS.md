@@ -34,6 +34,9 @@ Update the intent when the purpose or a boundary changes.
 
 ## Develop from tests
 
+For a work item, state the observable behavior under an exact `## Acceptance criteria`
+heading in the issue. Use those criteria to choose tests.
+
 1. Start a behavior change with a failing test named for the expected behavior. Run it and
    confirm it fails for the right reason. Reproduce a reported bug before fixing it.
 2. Make the smallest change that passes. Never weaken a test to get a green run. If behavior
@@ -71,6 +74,8 @@ signal in the pull request. Use the measures in [INTENT.md](INTENT.md#how-we-wil
 - Use a fresh detached worktree in the system temporary directory, based on the fetched
   remote target. Leave the user's checkout and shared branches alone. Keep parallel tasks
   on distinct remote branches and coordinate through the remote.
+- Run `./scripts/check.sh` from the repository root for the same checks as CI.
+  It checks formatting, runs vet and tests, builds the CLI and runs its version command.
 - Inspect the staged diff and run `git diff --cached --check`. Run tests for changed code
   and its direct callers and build affected consumers. Run the full suite for shared build,
   dependency or test infrastructure changes, when requested or when CI will not run it.
