@@ -73,8 +73,12 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if req.WorkDir != "" {
-		if err := prepareWorkDir(req.WorkDir, caseJSON); err != nil {
+	workDir := req.WorkDir
+	if workDir != "" {
+		if workDir, err = filepath.Abs(workDir); err != nil {
+			return Result{}, err
+		}
+		if err := prepareWorkDir(workDir, caseJSON); err != nil {
 			return Result{}, err
 		}
 	}
@@ -87,11 +91,15 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	cmd.Stdin = bytes.NewReader(Prompt(caseJSON))
 	cmd.Stdout = stdout
 	cmd.Stderr = req.Stderr
-	cmd.Env = runnerEnv(lookup, req.PassEnv, req.WorkDir)
+	cmd.Env = runnerEnv(lookup, req.PassEnv, workDir)
 	cmd.WaitDelay = stopGrace
 	stopWithChildren(cmd)
 
 	runErr := cmd.Run()
+	stopLeftovers(cmd)
+	if errors.Is(runErr, exec.ErrWaitDelay) {
+		runErr = nil
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return Result{}, fmt.Errorf("%w after %s", ErrTimeout, req.Timeout)
 	}
@@ -106,7 +114,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return Result{}, fmt.Errorf("%w: %v", ErrRunnerFailed, runErr)
 	}
 
-	output, err := runnerOutput(req.WorkDir, stdout)
+	output, err := runnerOutput(workDir, stdout)
 	if err != nil {
 		return Result{}, err
 	}

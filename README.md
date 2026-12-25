@@ -53,15 +53,17 @@ that reads the prompt on standard input and prints one advice JSON object.
 - The prompt holds the instructions, the advice schema and the case. Without `--out`, the
   advice goes to standard output.
 - The runner command runs through `sh -c`. It must finish within `--timeout` (five minutes
-  unless you set it), or it is stopped along with the processes it started.
+  unless you set it), or it is stopped along with the processes it started. Interrupting
+  `dramaturg` stops them too, and so does the runner finishing: a helper it leaves behind
+  does not outlive the command.
 - The runner sees only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `USER`,
   `LOGNAME` and `SHELL` from your environment. Name any other variable it needs with
   `--runner-env NAME`, once per variable. Give it no credential that can write, publish or
   approve.
 - For a runner that has no standard input or prints other text, pass `--work-dir DIR` with
   an existing directory. Dramaturg writes the case to `DIR/case.json` and sets
-  `DRAMATURG_CASE_FILE` and `DRAMATURG_ADVICE_FILE`. Advice written to that file is used in
-  place of standard output.
+  `DRAMATURG_CASE_FILE` and `DRAMATURG_ADVICE_FILE` to absolute paths. Advice written to
+  that file is used in place of standard output.
 - Empty output, output that is not valid advice for the case, a failing runner and a
   timeout all exit with status 1, say what was wrong, and leave `--out` unwritten.
 

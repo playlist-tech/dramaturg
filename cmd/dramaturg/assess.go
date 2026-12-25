@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/assess"
@@ -46,7 +48,9 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	result, err := assess.Run(context.Background(), assess.Request{
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	result, err := assess.Run(ctx, assess.Request{
 		Case:    parsedCase,
 		Runner:  runner,
 		Timeout: timeout,

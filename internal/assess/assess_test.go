@@ -293,3 +293,22 @@ func TestRequestWithoutARunnerOrTimeoutIsRefused(t *testing.T) {
 		t.Error("a zero timeout was accepted")
 	}
 }
+
+func TestRelativeWorkDirectoryStillWorksWhenTheRunnerChangesDirectory(t *testing.T) {
+	runner := fakeRunner(t, strings.Join([]string{
+		"cat >/dev/null",
+		"cd /",
+		`test -s "$` + CaseFileVariable + `"`,
+		`cat '` + absExample(t, exampleAdvice) + `' >"$` + AdviceFileVariable + `"`,
+	}, "\n"))
+	req := request(t, runner)
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("work", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req.WorkDir = "work"
+
+	if _, err := Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+}
