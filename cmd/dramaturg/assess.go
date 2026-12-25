@@ -77,38 +77,13 @@ func assessCase(ctx context.Context, req assess.Request, casePath, outPath strin
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	run.CaseID = parsedCase.ID
-	run.CaseRevision = parsedCase.Revision
-	run.Scope = parsedCase.Scope
-	run.DecisionKind = parsedCase.DecisionKind
-	run.CaseSchemaVersion = parsedCase.SchemaVersion
-	if len(parsedCase.Playbook) > 0 {
-		if playbook, err := json.Marshal(parsedCase.Playbook); err == nil {
-			run.PlaybookDigest = record.Digest(playbook)
-		}
-	}
-
 	req.Case = parsedCase
-	result, err := assess.Run(ctx, req)
-	run.RunnerInvoked = result.RunnerInvoked
-	run.RunnerExitStatus = result.ExitStatus
-	if result.Usage != nil {
-		run.InputTokens = result.Usage.InputTokens
-		run.OutputTokens = result.Usage.OutputTokens
-		run.CostUSD = result.Usage.CostUSD
-	}
+	result, err := invokeAssessment(ctx, req, run)
 	if err != nil {
-		run.Outcome = assessOutcome(err)
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	run.Outcome = record.OutcomeOutputFailed
-	run.AdviceValid = true
-	run.AdviceID = result.Advice.ID
-	run.AdviceSchemaVersion = result.Advice.SchemaVersion
-	run.Verdict = result.Advice.Verdict
-	run.Confidence = result.Advice.Confidence
-
 	if outPath != "" {
 		if err := os.WriteFile(outPath, result.JSON, 0o600); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -120,6 +95,41 @@ func assessCase(ctx context.Context, req assess.Request, casePath, outPath strin
 	}
 	run.Outcome = record.OutcomeAdvice
 	return 0
+}
+
+func invokeAssessment(ctx context.Context, req assess.Request, run *record.Run) (assess.Result, error) {
+	parsedCase := req.Case
+	run.CaseID = parsedCase.ID
+	run.CaseRevision = parsedCase.Revision
+	run.Scope = parsedCase.Scope
+	run.DecisionKind = parsedCase.DecisionKind
+	run.CaseSchemaVersion = parsedCase.SchemaVersion
+	if len(parsedCase.Playbook) > 0 {
+		if playbook, err := json.Marshal(parsedCase.Playbook); err == nil {
+			run.PlaybookDigest = record.Digest(playbook)
+		}
+	}
+
+	result, err := assess.Run(ctx, req)
+	run.RunnerInvoked = result.RunnerInvoked
+	run.RunnerExitStatus = result.ExitStatus
+	if result.Usage != nil {
+		run.InputTokens = result.Usage.InputTokens
+		run.OutputTokens = result.Usage.OutputTokens
+		run.CostUSD = result.Usage.CostUSD
+	}
+	if err != nil {
+		run.Outcome = assessOutcome(err)
+		return result, err
+	}
+	run.Outcome = record.OutcomeAdvice
+	run.AdviceValid = true
+	run.AdviceID = result.Advice.ID
+	run.AdviceSchemaVersion = result.Advice.SchemaVersion
+	run.Verdict = result.Advice.Verdict
+	run.Confidence = result.Advice.Confidence
+
+	return result, nil
 }
 
 func assessOutcome(err error) string {

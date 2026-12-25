@@ -10,13 +10,64 @@ known when each question was asked. Only the scorer reads [decisions.json](decis
 | [Rollout](cases/rollout.case.json) | The same blocker, with a different revision and evidence requirement. |
 | [Retention](cases/retention.case.json) | A free-text answer followed by reopened work. |
 
-From the repository root, run the fixture check with `go test ./internal/decisions`.
-This tests the data and matching rules. It makes no runner calls.
+Run the [offline example](../../README.md#backtest-past-decisions) with the
+[scripted runner](runner.sh). It returns canned advice for these three cases.
+Use `go test ./internal/decisions` to check only the files and matching rules.
+
+## Running a backtest
+
+`dramaturg backtest --cases DIR --decisions FILE --runner CMD --out DIR` reads
+`*.case.json` snapshots directly under the cases directory. Use only evidence and
+preferences that were available at the time of the question. The command cannot detect
+an answer copied into the evidence. Each scope, ID and revision must occur only once.
+
+Each assessment starts a fresh process in a temporary directory. Use absolute paths
+for scripts. The runner receives the same prompt, file variables and environment
+allowlist as `assess`. Set `--timeout` per call, `--runner-label` to identify the
+model or settings and `--runner-env NAME` for any required variable. These directories
+are for file exchange. A runner can still access files allowed by its operating system
+account. Use a trusted, stateless runner with no access to the dataset or prior sessions.
+
+For free text the scoring call **does see both answers**. Only use a runner authorized
+to handle them. The comparison has a fixed question, two evidence entries for the
+candidate and reference, and two options, `agree` and `disagree`. The rubric compares
+actions, quantities, timing and material conditions and ignores wording. The separate
+call receives no case history, owner ID, wait or later outcome. A model can still be
+influenced by wording in either answer. Keep judged results separate and spot-check
+a sample before using them to change a policy.
+
+## Reading the results
+
+Each `name.case.json` produces a private `name.result.json` with `schema_version`
+`v1`. Inspect the saved advice beside the original case and decision to audit a sample.
+
+| Status | Meaning |
+| --- | --- |
+| `exact` | `agreed` compares the recommended and recorded option IDs. |
+| `judged` | `agreed` records the second call's choice on a free-text answer. |
+| `abstained` | The assessor declined to recommend an answer. |
+| `not_scored` | The decision was missing or automatic, or the judge abstained. |
+| `failed` | `failure` gives the category. Other cases still run. |
+
+Only the first two groups have a boolean `agreed`. A false value is a disagreement.
+Results carry the decision kind, scope, blocker key when present and later `outcome`.
+`duration_ms` sums both calls when judging was needed. `run_id` and `judge_run_id` link
+to separate [run records](../../docs/run-records.md) with command `backtest`. Use
+`--record FILE` to choose a separate log. Turning telemetry off leaves results available.
+
+Use a separate output directory per experiment. Each result is written atomically.
+The command exits 1 after a batch with failures. Fix the cause and repeat with
+`--resume` to retry failures and run missing cases. Completed results are reused
+only when the snapshot, recorded decision and runner configuration match.
+The input digest covers the command, label, timeout, environment variable names,
+prompt contract and rubric. It cannot detect changes in a model, executable or
+environment variable value. Change the label and use a fresh directory for those.
+Keep results private and run only one writer per output directory.
 
 ## Reading a recorded decision
 
-Pass the scorer's input to `decisions.Read` or `decisions.Parse`. After assessing a
-`format.Case`, call `set.Lookup(c)` with that same snapshot. The key is the exact
+Pass the scorer's input to `decisions.Read` or `decisions.Parse`. For each
+`format.Case`, call `set.Lookup(c)` with that snapshot. The key is the exact
 combination of scope, case ID and revision. An omitted scope matches only an omitted
 scope. Order, file names and shared blocker keys never select an answer.
 

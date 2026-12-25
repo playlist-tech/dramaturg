@@ -50,6 +50,7 @@ type Request struct {
 	Timeout   time.Duration
 	PassEnv   []string
 	WorkDir   string
+	Dir       string
 	Stderr    io.Writer
 	LookupEnv func(string) (string, bool)
 }
@@ -100,6 +101,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 
 	stdout := &boundedBuffer{limit: format.MaxDocumentBytes}
 	cmd := exec.CommandContext(ctx, "sh", "-c", req.Runner)
+	cmd.Dir = req.Dir
 	cmd.Stdin = bytes.NewReader(Prompt(caseJSON))
 	cmd.Stdout = stdout
 	cmd.Stderr = req.Stderr
