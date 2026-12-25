@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/assess"
@@ -54,7 +56,9 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 		RunnerLabel:    runnerLabel,
 		ContractDigest: assess.ContractDigest(),
 	}
-	code := assessCase(assess.Request{
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	code := assessCase(ctx, assess.Request{
 		Runner:  runner,
 		Timeout: timeout,
 		PassEnv: passEnv,
@@ -66,7 +70,7 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-func assessCase(req assess.Request, casePath, outPath string, run *record.Run, stdout, stderr io.Writer) int {
+func assessCase(ctx context.Context, req assess.Request, casePath, outPath string, run *record.Run, stdout, stderr io.Writer) int {
 	parsedCase, err := format.ReadCaseFile(casePath)
 	if err != nil {
 		run.Outcome = record.OutcomeInvalidCase
@@ -85,7 +89,7 @@ func assessCase(req assess.Request, casePath, outPath string, run *record.Run, s
 	}
 
 	req.Case = parsedCase
-	result, err := assess.Run(context.Background(), req)
+	result, err := assess.Run(ctx, req)
 	run.RunnerInvoked = result.RunnerInvoked
 	run.RunnerExitStatus = result.ExitStatus
 	if result.Usage != nil {

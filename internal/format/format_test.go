@@ -386,6 +386,41 @@ func TestValidationHandlesHugeKeyWithManyElementsWithoutQuadraticPathAllocation(
 	}
 }
 
+func TestValidationEscapesControlCharactersAndBoundsDuplicateHugeKeyFormatting(t *testing.T) {
+	_, err := format.ParseCase([]byte("{\"\\u001b[31mboom\\n\": 1, \"schema_version\": \"v1\", \"id\": \"c1\", \"revision\": \"r1\", \"decision_kind\": \"k\", \"question\": \"q\", \"evidence\": []}"))
+	if err == nil {
+		t.Fatal("expected unexpected-field error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "\x1b") || strings.Contains(msg, "\n") {
+		t.Fatalf("expected control characters to be escaped in error output, got %q", msg)
+	}
+	if !strings.Contains(msg, `\x1b[31mboom\n`) {
+		t.Fatalf("expected escaped key in error output, got %q", msg)
+	}
+
+	hugeKey := strings.Repeat("k", 512*1024)
+	var dupBuf bytes.Buffer
+	dupBuf.WriteString(`{"`)
+	dupBuf.WriteString(hugeKey)
+	dupBuf.WriteString(`":{`)
+	for i := range 2000 {
+		if i > 0 {
+			dupBuf.WriteByte(',')
+		}
+		dupBuf.WriteString(`"dup":1`)
+	}
+	dupBuf.WriteString(`}}`)
+
+	start := time.Now()
+	if _, err := format.ParseCase(dupBuf.Bytes()); err == nil {
+		t.Fatal("expected duplicate-field error")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("expected early-exit key truncation under 1s, took %s", elapsed)
+	}
+}
+
 func TestValidationRejectsUnicodeWhitespaceOnlyStringsMatchingECMA262(t *testing.T) {
 	ecmaWhiteSpace := []rune{
 		0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x00A0, 0x1680,
