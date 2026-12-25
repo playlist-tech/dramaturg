@@ -1,0 +1,128 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/playlist-tech/dramaturg/internal/decisions"
+	"github.com/playlist-tech/dramaturg/internal/format"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestCLIExportsFromMetronomeAPIUsingEnvironmentToken(t *testing.T) {
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			if r.Header.Get("Authorization") != "Bearer env-secret-token" {
+				http.Error(rec, "forbidden", http.StatusForbidden)
+				return rec.Result(), nil
+			}
+			if r.URL.Query().Get("after") != "" && r.URL.Query().Get("after") != "0" {
+				_, _ = rec.Write([]byte(`[]`))
+				return rec.Result(), nil
+			}
+			events := []map[string]any{
+				{"seq": 1, "id": "E1", "type": "workstream_created", "at": "2026-02-15T08:00:00Z", "data": map[string]any{"workstream": "acme"}},
+				{"seq": 2, "id": "E2", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+					"workstream": "acme", "item_id": "I1", "ref": "https://example.com/issues/1",
+					"title": "Add timeout check", "intent": "Bound runner runtime.", "owner": "pat@example.com",
+				}},
+				{"seq": 3, "id": "E3", "type": "flag_raised", "at": "2026-02-15T08:02:00Z", "data": map[string]any{
+					"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+					"ask": "answer", "question": "Use 5m default timeout?", "owner": "pat@example.com",
+				}},
+				{"seq": 4, "id": "E4", "type": "flag_resolved", "at": "2026-02-15T08:04:00Z", "data": map[string]any{
+					"flag_id": "F1", "answer": "Yes, 5m default.", "resolution": "answered",
+				}},
+			}
+			rec.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(rec).Encode(events)
+			return rec.Result(), nil
+		}),
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decisionsPath := filepath.Join(outDir, "decisions.json")
+
+	env := map[string]string{"METRONOME_TOKEN": "env-secret-token"}
+	lookup := func(key string) (string, bool) {
+		v, ok := env[key]
+		return v, ok
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--workstream", "acme",
+		"--cases-dir", casesDir,
+		"--decisions-out", decisionsPath,
+		"--redact",
+	}, lookup, client, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d: stderr=%s", code, stderr.String())
+	}
+
+	decData, err := os.ReadFile(decisionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(decData), "Yes, 5m default.") {
+		t.Fatalf("expected --redact to redact answer text:\n%s", decData)
+	}
+	set, err := decisions.Parse(decData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(casesDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries=%v err=%v", entries, err)
+	}
+	c, err := format.ReadCaseFile(filepath.Join(casesDir, entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := set.Lookup(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCLIRejectsMissingTokenOrInvalidUsage(t *testing.T) {
+	outDir := t.TempDir()
+	emptyLookup := func(string) (string, bool) { return "", false }
+
+	for _, args := range [][]string{
+		{},
+		{"--url", "https://example.com"},
+		{"--url", "https://example.com", "--events", "events.json", "--cases-dir", outDir, "--decisions-out", filepath.Join(outDir, "d.json")},
+		{"--url", "   ", "--cases-dir", outDir, "--decisions-out", filepath.Join(outDir, "d.json")},
+		{"--url", "https://example.com", "--cases-dir", "  ", "--decisions-out", filepath.Join(outDir, "d.json")},
+		{"--url", "https://example.com", "--cases-dir", outDir, "--decisions-out", "  "},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, emptyLookup, &stdout, &stderr); code != 2 {
+			t.Errorf("args %q: exit %d, want 2 (stderr=%q)", args, code, stderr.String())
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--url", "https://example.com",
+		"--cases-dir", filepath.Join(outDir, "cases"),
+		"--decisions-out", filepath.Join(outDir, "decisions.json"),
+	}, emptyLookup, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "METRONOME_TOKEN") {
+		t.Errorf("missing token: exit %d, stderr %q; want exit 1 naming METRONOME_TOKEN", code, stderr.String())
+	}
+}
