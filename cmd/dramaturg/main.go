@@ -12,7 +12,8 @@ import (
 )
 
 const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FILE] [--advice FILE]\n" +
-	"  dramaturg assess --case FILE --runner CMD [--out FILE] [--timeout DURATION] [--runner-env NAME]... [--work-dir DIR]\n"
+	"  dramaturg assess --case FILE --runner CMD [--out FILE] [--timeout DURATION] [--runner-env NAME]... [--work-dir DIR]\n" +
+	"      [--record FILE] [--runner-label NAME]\n"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))

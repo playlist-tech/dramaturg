@@ -23,9 +23,11 @@ import (
 const (
 	CaseFileVariable   = "DRAMATURG_CASE_FILE"
 	AdviceFileVariable = "DRAMATURG_ADVICE_FILE"
+	UsageFileVariable  = "DRAMATURG_USAGE_FILE"
 
 	caseFileName   = "case.json"
 	adviceFileName = "advice.json"
+	usageFileName  = "usage.json"
 
 	stopGrace = 2 * time.Second
 )
@@ -53,16 +55,26 @@ type Request struct {
 }
 
 type Result struct {
-	Advice format.Advice
-	JSON   []byte
+	Advice        format.Advice
+	JSON          []byte
+	RunnerInvoked bool
+	ExitStatus    *int
+	Usage         *Usage
+}
+
+type Usage struct {
+	InputTokens  *int64   `json:"input_tokens,omitempty"`
+	OutputTokens *int64   `json:"output_tokens,omitempty"`
+	CostUSD      *float64 `json:"cost_usd,omitempty"`
 }
 
 func Run(ctx context.Context, req Request) (Result, error) {
+	var res Result
 	if strings.TrimSpace(req.Runner) == "" {
-		return Result{}, errors.New("a runner command is required")
+		return res, errors.New("a runner command is required")
 	}
 	if req.Timeout <= 0 {
-		return Result{}, errors.New("the timeout must be greater than zero")
+		return res, errors.New("the timeout must be greater than zero")
 	}
 	lookup := req.LookupEnv
 	if lookup == nil {
@@ -71,15 +83,15 @@ func Run(ctx context.Context, req Request) (Result, error) {
 
 	caseJSON, err := json.MarshalIndent(req.Case, "", "  ")
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
 	workDir := req.WorkDir
 	if workDir != "" {
 		if workDir, err = filepath.Abs(workDir); err != nil {
-			return Result{}, err
+			return res, err
 		}
 		if err := prepareWorkDir(workDir, caseJSON); err != nil {
-			return Result{}, err
+			return res, err
 		}
 	}
 
@@ -96,43 +108,84 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	stopWithChildren(cmd)
 
 	runErr := cmd.Run()
+	res.RunnerInvoked = cmd.Process != nil
+	if workDir != "" && res.RunnerInvoked {
+		res.Usage = readUsage(filepath.Join(workDir, usageFileName))
+	}
 	stopLeftovers(cmd)
 	if errors.Is(runErr, exec.ErrWaitDelay) {
 		runErr = nil
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return Result{}, fmt.Errorf("%w after %s", ErrTimeout, req.Timeout)
+		return res, fmt.Errorf("%w after %s", ErrTimeout, req.Timeout)
 	}
 	if ctx.Err() != nil {
-		return Result{}, ctx.Err()
+		return res, ctx.Err()
 	}
 	var exit *exec.ExitError
 	if errors.As(runErr, &exit) {
-		return Result{}, fmt.Errorf("%w with status %d", ErrRunnerFailed, exit.ExitCode())
+		status := exit.ExitCode()
+		res.ExitStatus = &status
+		return res, fmt.Errorf("%w with status %d", ErrRunnerFailed, status)
 	}
 	if runErr != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrRunnerFailed, runErr)
+		return res, fmt.Errorf("%w: %v", ErrRunnerFailed, runErr)
 	}
+	status := 0
+	res.ExitStatus = &status
 
 	output, err := runnerOutput(workDir, stdout)
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
 	advice, err := format.ParseAdviceForCase(req.Case, output)
 	if err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrInvalidAdvice, err)
+		return res, fmt.Errorf("%w: %v", ErrInvalidAdvice, err)
 	}
 	if advice.ID == "" {
 		advice.ID, err = adviceID(advice)
 		if err != nil {
-			return Result{}, err
+			return res, err
 		}
 	}
 	document, err := json.MarshalIndent(advice, "", "  ")
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
-	return Result{Advice: advice, JSON: append(document, '\n')}, nil
+	res.Advice = advice
+	res.JSON = append(document, '\n')
+	return res, nil
+}
+
+func ContractDigest() string {
+	sum := sha256.New()
+	sum.Write([]byte(instructions))
+	sum.Write(schemas.AdviceSchemaJSON)
+	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
+}
+
+func readUsage(path string) *Usage {
+	data, err := readBounded(path)
+	if err != nil {
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var usage Usage
+	if err := decoder.Decode(&usage); err != nil {
+		return nil
+	}
+	if negative(usage.InputTokens) || negative(usage.OutputTokens) || (usage.CostUSD != nil && *usage.CostUSD < 0) {
+		return nil
+	}
+	if usage.InputTokens == nil && usage.OutputTokens == nil && usage.CostUSD == nil {
+		return nil
+	}
+	return &usage
+}
+
+func negative(value *int64) bool {
+	return value != nil && *value < 0
 }
 
 func Prompt(caseJSON []byte) []byte {
@@ -147,8 +200,10 @@ func Prompt(caseJSON []byte) []byte {
 }
 
 func prepareWorkDir(dir string, caseJSON []byte) error {
-	if err := os.Remove(filepath.Join(dir, adviceFileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	for _, name := range []string{adviceFileName, usageFileName} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return os.WriteFile(filepath.Join(dir, caseFileName), append(caseJSON, '\n'), 0o600)
 }
@@ -169,6 +224,7 @@ func runnerEnv(lookup func(string) (string, bool), passEnv []string, workDir str
 		env = append(env,
 			CaseFileVariable+"="+filepath.Join(workDir, caseFileName),
 			AdviceFileVariable+"="+filepath.Join(workDir, adviceFileName),
+			UsageFileVariable+"="+filepath.Join(workDir, usageFileName),
 		)
 	}
 	return env

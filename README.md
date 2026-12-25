@@ -67,7 +67,24 @@ that reads the prompt on standard input and prints one advice JSON object.
 - Empty output, output that is not valid advice for the case, a failing runner and a
   timeout all exit with status 1, say what was wrong, and leave `--out` unwritten.
 
-Dramaturg opens no network connection itself and writes only to `--out` and `--work-dir`.
+Dramaturg opens no network connection itself. It writes only to `--out`, `--work-dir` and
+the run record file.
+
+## Run records
+
+Each `assess` appends one JSON line to a local file, `.dramaturg/runs.jsonl` in your home
+directory unless you pass `--record FILE` or set `DRAMATURG_RECORD_FILE`. A record holds identifiers,
+categories, timings and outcomes, and never the question, the answer or the reason. Nothing
+is sent anywhere.
+
+- `--runner-label NAME` names the runner in the record. The runner command itself is never
+  recorded.
+- `DRAMATURG_TELEMETRY=off` or `DO_NOT_TRACK=1` turns recording off.
+- A record that cannot be written produces a warning and does not change the result.
+- A runner started with `--work-dir` can report token and cost figures through
+  `DRAMATURG_USAGE_FILE`.
+
+[docs/run-records.md](docs/run-records.md) lists every field.
 
 ## Check a change
 
