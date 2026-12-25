@@ -1,0 +1,224 @@
+package decisions_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/playlist-tech/dramaturg/internal/decisions"
+	"github.com/playlist-tech/dramaturg/internal/format"
+)
+
+const choice = `{
+	"scope":"example","case_id":"change-1","case_revision":"r1",
+	"source":"human","decided_at":"2026-01-15T12:01:00Z","option_id":"hold",
+	"asked_person_id":"p1","human_wait":"1m","outcome":"reopened"
+}`
+
+func document(records ...string) []byte {
+	return []byte(`{"schema_version":"v1","decisions":[` + strings.Join(records, ",") + `]}`)
+}
+
+func fixedCase() format.Case {
+	return format.Case{
+		Scope: "example", ID: "change-1", Revision: "r1",
+		AskedAt: "2026-01-15T13:00:00+01:00",
+		Options: []format.Option{{ID: "hold", Label: "Hold"}},
+	}
+}
+
+func TestLookupUsesExactScopeIDAndRevision(t *testing.T) {
+	other := strings.ReplaceAll(strings.ReplaceAll(choice, "r1", "r2"), "p1", "p2")
+	crossScope := strings.ReplaceAll(strings.ReplaceAll(choice, "example", "another"), "p1", "p3")
+	set, err := decisions.Parse(document(choice, other, crossScope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ scope, rev, person string }{
+		{"example", "r1", "p1"}, {"example", "r2", "p2"}, {"another", "r1", "p3"},
+	} {
+		c := fixedCase()
+		c.Scope, c.Revision = tt.scope, tt.rev
+		got, err := set.Lookup(c)
+		if err != nil || got.AskedPersonID != tt.person || got.OptionID != "hold" || got.Outcome != "reopened" {
+			t.Fatalf("lookup %v: got %+v, %v", tt, got, err)
+		}
+	}
+	for _, changed := range []func(*format.Case){
+		func(c *format.Case) { c.ID = "change-2" },
+		func(c *format.Case) { c.Revision = "r3" },
+		func(c *format.Case) { c.Scope = "" },
+	} {
+		c := fixedCase()
+		changed(&c)
+		if _, err := set.Lookup(c); !errors.Is(err, decisions.ErrNotFound) {
+			t.Fatalf("want no match, got %v", err)
+		}
+	}
+}
+
+func TestParseRejectsInvalidDecisionFiles(t *testing.T) {
+	change := func(from, to string) []byte {
+		return document(strings.Replace(choice, from, to, 1))
+	}
+	for _, tt := range []struct {
+		name  string
+		data  []byte
+		field string
+	}{
+		{"wrong version", []byte(`{"schema_version":"v2","decisions":[]}`), "schema_version"},
+		{"multiple documents", append(document(choice), '{', '}'), "trailing"},
+		{"invalid UTF8", []byte{0xff}, "UTF-8"},
+		{"too large", bytes.Repeat([]byte(" "), format.MaxDocumentBytes+1), "limit"},
+		{"duplicate decision", document(choice, choice), "decisions[1]"},
+		{"duplicate key", change(`"hold"`, `"hold","option_id":"go"`), "option_id"},
+		{"unknown field", change(`"hold"`, `"hold","prompt":"secret"`), "prompt"},
+		{"missing ID", change(`"case_id":"change-1",`, ""), "case_id"},
+		{"blank revision", change("r1", " "), "case_revision"},
+		{"bad timestamp", change("2026-01-15T12:01:00Z", "yesterday"), "decided_at"},
+		{"unknown outcome", change("reopened", "maybe"), "outcome"},
+		{"both labels", change(`"hold"`, `"hold","answer":"Wait"`), "option_id"},
+		{"neither label", change(`"option_id":"hold",`, ""), "option_id"},
+		{"blank answer", change(`"option_id":"hold"`, `"answer":" "`), "answer"},
+		{"invalid wait", change("1m", "soon"), "human_wait"},
+		{"negative wait", change("1m", "-1m"), "human_wait"},
+		{"automatic with wait", change(`"human"`, `"automatic"`), "human_wait"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := decisions.Parse(tt.data); err == nil || !strings.Contains(err.Error(), tt.field) {
+				t.Fatalf("want error mentioning %s, got %v", tt.field, err)
+			}
+		})
+	}
+}
+
+func TestLookupRejectsWrongOptionKindAndChronology(t *testing.T) {
+	set, err := decisions.Parse(document(choice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*format.Case){
+		func(c *format.Case) { c.Options[0].ID = "approve" },
+		func(c *format.Case) { c.Options = nil },
+		func(c *format.Case) { c.AskedAt = "2026-01-15T12:01:01Z" },
+	} {
+		c := fixedCase()
+		change(&c)
+		if _, err := set.Lookup(c); err == nil || errors.Is(err, decisions.ErrNotFound) {
+			t.Fatalf("want incompatible record, got %v", err)
+		}
+	}
+}
+
+func TestReadKeepsAutomaticUnknownAndImmediateWaitsDistinct(t *testing.T) {
+	const responses = `{"schema_version":"v1","decisions":[
+		{"case_id":"a","case_revision":"r1","source":"automatic","decided_at":"2026-01-10T10:02:00Z","answer":"hold"},
+		{"case_id":"b","case_revision":"r1","source":"human","decided_at":"2026-01-10T10:01:00Z","answer":"hold","human_wait":"0s","outcome":"reverted"},
+		{"case_id":"c","case_revision":"r1","source":"human","decided_at":"2026-01-10T10:01:00Z","answer":"hold","outcome":"rolled_back"}
+	]}`
+	set, err := decisions.Read(strings.NewReader(responses))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ id, source, wait, outcome string }{
+		{"a", "automatic", "", "unknown"},
+		{"b", "human", "0s", "reverted"},
+		{"c", "human", "", "rolled_back"},
+	} {
+		c := format.Case{ID: tt.id, Revision: "r1", AskedAt: "2026-01-10T10:01:00Z"}
+		d, err := set.Lookup(c)
+		if err != nil || d.Source != tt.source || d.HumanWait != tt.wait || d.Outcome != tt.outcome {
+			t.Errorf("lookup %s: got %+v, %v", tt.id, d, err)
+		}
+	}
+}
+
+func TestParseRejectsTrailingAnswersWithoutEchoingThem(t *testing.T) {
+	data := append(document(choice), []byte(` "private held-out answer"`)...)
+	if _, err := decisions.Parse(data); err == nil || !strings.Contains(err.Error(), "trailing") || strings.Contains(err.Error(), "private held-out answer") {
+		t.Fatalf("expected a trailing data error without the value, got %v", err)
+	}
+}
+
+func TestReadPreservesInputErrors(t *testing.T) {
+	want := errors.New("cannot read decisions")
+	if _, err := decisions.Read(iotest.ErrReader(want)); !errors.Is(err, want) {
+		t.Fatalf("want input error, got %v", err)
+	}
+}
+
+func TestReadStopsAtTheDocumentLimit(t *testing.T) {
+	r := bytes.NewReader(make([]byte, format.MaxDocumentBytes+100))
+	if _, err := decisions.Read(r); err == nil || !strings.Contains(err.Error(), "limit") || r.Len() != 99 {
+		t.Fatalf("expected a bounded read, got %d unread bytes and %v", r.Len(), err)
+	}
+}
+
+func TestLookupRejectsAWaitLongerThanTheDecisionWindow(t *testing.T) {
+	set, err := decisions.Parse(document(choice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fixedCase()
+	c.AskedAt = "2026-01-15T12:00:59Z"
+	if _, err := set.Lookup(c); err == nil || !strings.Contains(err.Error(), "human_wait") {
+		t.Fatalf("want invalid wait, got %v", err)
+	}
+}
+
+func TestSyntheticCasesKeepLabelsOutOfAssessmentInputs(t *testing.T) {
+	dir := filepath.Join("..", "..", "examples", "backtest")
+	data, err := os.ReadFile(filepath.Join(dir, "decisions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := decisions.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := filepath.Glob(filepath.Join(dir, "cases", "*.case.json"))
+	if err != nil || len(paths) != 3 {
+		t.Fatalf("expected three cases, got %v, %v", paths, err)
+	}
+	want := map[string]string{"export": "approve", "rollout": "hold", "retention": "Keep failed deliveries for 14 days."}
+	var file decisions.File
+	if err := json.Unmarshal(data, &file); err != nil || len(file.Decisions) != len(paths) {
+		t.Fatalf("expected one decision per case, got %d, %v", len(file.Decisions), err)
+	}
+	for _, name := range paths {
+		c, err := format.ReadCaseFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := set.Lookup(c)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if want[c.ID] != d.OptionID+d.Answer {
+			t.Fatalf("%s: unexpected label", c.ID)
+		}
+		delete(want, c.ID)
+		after, err := json.Marshal(c)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("lookup modified case %q", c.ID)
+		}
+		for _, s := range []string{d.Answer, d.AskedPersonID, d.DecidedAt.Format(time.RFC3339), `"outcome"`, `"option_id"`, `"human_wait"`} {
+			if s != "" && bytes.Contains(before, []byte(s)) {
+				t.Fatalf("%s: found held-out data", c.ID)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing cases: %v", want)
+	}
+}

@@ -7,3 +7,6 @@ var CaseSchemaJSON []byte
 
 //go:embed advice.schema.json
 var AdviceSchemaJSON []byte
+
+//go:embed decisions.schema.json
+var DecisionsSchemaJSON []byte

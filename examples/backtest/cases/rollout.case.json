@@ -1,0 +1,28 @@
+{
+  "schema_version": "v1",
+  "scope": "acme",
+  "decision_kind": "plan_approval",
+  "blocker_key": "sandbox-access",
+  "id": "rollout",
+  "revision": "r1",
+  "asked_at": "2026-02-01T09:10:00Z",
+  "question": "Can we enable the new transport before the partner sandbox is available?",
+  "options": [
+    {
+      "id": "approve",
+      "label": "Approve this plan"
+    },
+    {
+      "id": "hold",
+      "label": "Hold this plan"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "gate",
+      "label": "Release checklist",
+      "ref": "https://example.com/work/rollout/r1",
+      "summary": "The rollout requires a successful sandbox delivery with the new transport. The only test result is from a local stub."
+    }
+  ]
+}
