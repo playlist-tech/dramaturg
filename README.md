@@ -70,6 +70,26 @@ that reads the prompt on standard input and prints one advice JSON object.
 Dramaturg opens no network connection itself. It writes only to `--out`, `--work-dir` and
 the run record file.
 
+## Backtest past decisions
+
+Replay three fictional cases offline with a scripted runner. Run this from the repository root.
+
+```sh
+results=$(mktemp -d)
+./dramaturg backtest --cases examples/backtest/cases \
+  --decisions examples/backtest/decisions.json \
+  --runner "sh '$PWD/examples/backtest/runner.sh'" \
+  --record "$results/runs.jsonl" --out "$results"
+cat "$results"/*.result.json
+```
+
+Expect one exact agreement, one exact disagreement and one judged agreement. The
+script deliberately gives one poor recommendation. These numbers exercise the scorer
+and say nothing about how a model would perform on real decisions.
+
+See [the backtest guide](examples/backtest/README.md) for the file format, runner
+access, scoring rules and how to resume. Results include private advice.
+
 ## Run records
 
 Each `assess` appends one JSON line to a local file, `.dramaturg/runs.jsonl` in your home
