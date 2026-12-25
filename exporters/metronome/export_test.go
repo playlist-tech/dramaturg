@@ -1578,8 +1578,16 @@ func TestExportPopulatesAsOfEvidenceRolesWithoutLeakingFutureEventsOrIdentities(
 	if !strings.Contains(planRoles[metronome.EvidenceHistory].Summary, "REFINE_SEND_BACK_INCLUDE_RETRY_AFTER") {
 		t.Errorf("plan-I10 missing prior refine send-back in history:\n%s", planRoles[metronome.EvidenceHistory].Summary)
 	}
-	if strings.Contains(rawByKey["plan-I10@seq-15"], "RateLimit-*\" (overridden") || strings.Contains(rawByKey["plan-I10@seq-15"], "REVIEW_COMMENT_NEGATIVE_REMAINING_CLAMP") {
-		t.Errorf("plan-I10 leaked post-seq-15 override or review data")
+	if _, hasPlan := planRoles[metronome.EvidencePlan]; hasPlan {
+		t.Errorf("plan-I10@seq-15 must not carry approved plan role before seq 16")
+	}
+	for _, ev := range planCase.Evidence {
+		if strings.Contains(ev.Summary, "overridden from") ||
+			strings.Contains(ev.Summary, "-> RateLimit-*") ||
+			strings.Contains(ev.Summary, "confirmed tier:") ||
+			strings.Contains(ev.Summary, "REVIEW_COMMENT_NEGATIVE_REMAINING_CLAMP") {
+			t.Errorf("plan-I10@seq-15 role %s leaked post-seq-15 approval, override or review data:\n%s", ev.ID, ev.Summary)
+		}
 	}
 
 	f12 := casesByKey["ask-F12@seq-24"]
@@ -1857,5 +1865,378 @@ func TestExportCoversRefinePathsInheritedSettingsShorteningAndRapidHumanWaits(t 
 	}
 	if typedDec.Source != "human" || typedDec.HumanWait != "250ms" || typedDec.Answer != "Agreed" {
 		t.Errorf("sub-second typed Agreed decision = %+v, want Source=human HumanWait=250ms Answer=Agreed", typedDec)
+	}
+}
+
+func TestExportAppliesLoweredRefineTiersAndResetsReplacedWithdrawnOrReworkedPRState(t *testing.T) {
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "workstream_created", At: ts("2026-04-03T10:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "item_added", At: ts("2026-04-03T10:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "I20",
+				"title":          "Lowered tier and PR lifecycle item",
+				"intent":         "Verify refine tier lowering and PR state transitions.",
+				"owner":          "pat@example.com",
+				"predicted_tier": 3,
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "refine_decided", At: ts("2026-04-03T10:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id":  "R20",
+				"item_id": "I20",
+				"flag_id": "F20",
+				"decision": map[string]any{
+					"outcome":  "go",
+					"reason":   "Scoped down to single non-breaking flag",
+					"owner":    "pat@example.com",
+					"tier":     1,
+					"criteria": []string{"Flag defaults off"},
+				},
+			}),
+		},
+		{
+			Seq: 4, ID: "E4", Type: "flag_raised", At: ts("2026-04-03T10:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F20",
+				"subject":  map[string]any{"kind": "item", "id": "I20"},
+				"ask":      "verify",
+				"question": "Refine lowered I20 tier from 3 to 1. Accept?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 5, ID: "E5", Type: "flag_resolved", At: ts("2026-04-03T10:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F20",
+				"answer":     "accepted by pat@example.com",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 6, ID: "E6", Type: "refine_accepted", At: ts("2026-04-03T10:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I20",
+				"by":      "pat@example.com",
+				"outcome": "go",
+			}),
+		},
+		{
+			Seq: 7, ID: "E7", Type: "plan_proposed", At: ts("2026-04-03T10:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I20",
+				"approver": "pat@example.com",
+				"slices": []map[string]any{{
+					"title":    "Add flag default",
+					"repo":     "acme/app",
+					"criteria": []string{"Flag defaults off"},
+				}},
+			}),
+		},
+		{
+			Seq: 8, ID: "E8", Type: "plan_approved", At: ts("2026-04-03T10:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":        "I20",
+				"revision":       7,
+				"confirmed_tier": 1,
+				"slice_ids":      []string{"I20.1"},
+			}),
+		},
+		{
+			Seq: 9, ID: "E9", Type: "pr_opened", At: ts("2026-04-03T10:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I20.1", "repo": "acme/app", "number": 100, "head_sha": "aaaa1111",
+			}),
+		},
+		{
+			Seq: 10, ID: "E10", Type: "checks_completed", At: ts("2026-04-03T10:11:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I20.1", "head_sha": "aaaa1111", "success": true, "ready": true,
+			}),
+		},
+		{
+			Seq: 11, ID: "E11", Type: "pr_approvals_recorded", At: ts("2026-04-03T10:12:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I20.1", "approvals": []string{"rev1"}, "review_decision": "APPROVED",
+			}),
+		},
+		{
+			Seq: 12, ID: "E12", Type: "pr_approved", At: ts("2026-04-03T10:12:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I20.1", "head_sha": "aaaa1111", "approved_kind": "human", "keeps_review": true,
+			}),
+		},
+		{
+			Seq: 13, ID: "E13", Type: "flag_raised", At: ts("2026-04-03T10:13:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F21",
+				"subject":  map[string]any{"kind": "slice", "id": "I20.1"},
+				"ask":      "answer",
+				"question": "Check keeps_review=true approval state?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 14, ID: "E14", Type: "flag_resolved", At: ts("2026-04-03T10:13:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F21", "answer": "Proceed", "resolution": "answered",
+			}),
+		},
+		{
+			Seq: 15, ID: "E15", Type: "approval_withdrawn", At: ts("2026-04-03T10:14:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I20.1", "clear_approved": true, "head_sha": "aaaa1111",
+			}),
+		},
+		{
+			Seq: 16, ID: "E16", Type: "flag_raised", At: ts("2026-04-03T10:14:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F22",
+				"subject":  map[string]any{"kind": "slice", "id": "I20.1"},
+				"ask":      "answer",
+				"question": "Check withdrawn approval state?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 17, ID: "E17", Type: "flag_resolved", At: ts("2026-04-03T10:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F22", "answer": "Re-review", "resolution": "answered",
+			}),
+		},
+		{
+			Seq: 18, ID: "E18", Type: "pr_changes_requested", At: ts("2026-04-03T10:16:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id":     "I20.1",
+				"comments":     []map[string]any{{"path": "flag.go", "line": 12, "text": "STALE_COMMENT_BEFORE_REWORK_FIXED"}},
+				"runner_notes": []map[string]any{{"text": "STALE_RUNNER_NOTE_BEFORE_REWORK_FIXED"}},
+			}),
+		},
+		{
+			Seq: 19, ID: "E19", Type: "rework_fixed", At: ts("2026-04-03T10:18:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I20.1", "head_sha": "aaaa2222",
+			}),
+		},
+		{
+			Seq: 20, ID: "E20", Type: "flag_raised", At: ts("2026-04-03T10:18:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F23",
+				"subject":  map[string]any{"kind": "slice", "id": "I20.1"},
+				"ask":      "answer",
+				"question": "Check cleared rework comments after rework_fixed?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 21, ID: "E21", Type: "flag_resolved", At: ts("2026-04-03T10:19:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F23", "answer": "Clean", "resolution": "answered",
+			}),
+		},
+		{
+			Seq: 22, ID: "E22", Type: "pr_approved", At: ts("2026-04-03T10:20:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I20.1", "head_sha": "aaaa2222", "approved_kind": "human",
+			}),
+		},
+		{
+			Seq: 23, ID: "E23", Type: "pr_opened", At: ts("2026-04-03T10:22:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I20.1", "repo": "acme/app", "number": 101, "head_sha": "bbbb1111",
+			}),
+		},
+		{
+			Seq: 24, ID: "E24", Type: "flag_raised", At: ts("2026-04-03T10:23:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F24",
+				"subject":  map[string]any{"kind": "slice", "id": "I20.1"},
+				"ask":      "answer",
+				"question": "Check fresh PR 101 carries no green checks or approval from PR 100?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 25, ID: "E25", Type: "flag_resolved", At: ts("2026-04-03T10:24:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F24", "answer": "Verified", "resolution": "answered",
+			}),
+		},
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decisionsPath := filepath.Join(outDir, "decisions.json")
+
+	if _, err := metronome.ExportEvents(events, metronome.Options{Workstream: "acme"}, casesDir, decisionsPath); err != nil {
+		t.Fatalf("ExportEvents failed: %v", err)
+	}
+
+	planCase, err := format.ReadCaseFile(filepath.Join(casesDir, "plan-I20-seq-7.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	planRoles := evidenceByID(planCase)
+	if !strings.Contains(planRoles[metronome.EvidenceProposal].Summary, "Predicted tier: 1") {
+		t.Errorf("expected lowered predicted tier 1 in proposal summary, got:\n%s", planRoles[metronome.EvidenceProposal].Summary)
+	}
+	if !strings.Contains(planRoles[metronome.EvidenceTierPolicy].Summary, "Item predicted tier: 1") {
+		t.Errorf("expected lowered predicted tier 1 in tier-policy summary, got:\n%s", planRoles[metronome.EvidenceTierPolicy].Summary)
+	}
+
+	f21, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F21-seq-13.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f21Roles := evidenceByID(f21)
+	if !strings.Contains(f21Roles[metronome.EvidenceSlice].Summary, "Status: approved") {
+		t.Errorf("keeps_review=true should still mark slice approved, got:\n%s", f21Roles[metronome.EvidenceSlice].Summary)
+	}
+
+	f22, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F22-seq-16.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f22Roles := evidenceByID(f22)
+	if !strings.Contains(f22Roles[metronome.EvidenceSlice].Summary, "Status: pr_open") {
+		t.Errorf("approval_withdrawn should return slice status to pr_open, got:\n%s", f22Roles[metronome.EvidenceSlice].Summary)
+	}
+	if strings.Contains(f22Roles[metronome.EvidenceReview].Summary, "APPROVED") ||
+		strings.Contains(f22Roles[metronome.EvidenceReview].Summary, "(status: approved)") ||
+		!strings.Contains(f22Roles[metronome.EvidenceReview].Summary, "(status: withdrawn)") ||
+		!strings.Contains(f22Roles[metronome.EvidenceReview].Summary, "prior_approval_withdrawn=true") {
+		t.Errorf("approval_withdrawn should render withdrawn and clear APPROVED, got:\n%s", f22Roles[metronome.EvidenceReview].Summary)
+	}
+
+	f23, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F23-seq-20.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f23Roles := evidenceByID(f23)
+	if strings.Contains(f23Roles[metronome.EvidenceReview].Summary, "STALE_COMMENT_BEFORE_REWORK_FIXED") ||
+		strings.Contains(f23Roles[metronome.EvidenceReview].Summary, "STALE_RUNNER_NOTE_BEFORE_REWORK_FIXED") {
+		t.Errorf("rework_fixed should clear stale review comments and runner notes, got:\n%s", f23Roles[metronome.EvidenceReview].Summary)
+	}
+
+	f24, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F24-seq-24.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f24Roles := evidenceByID(f24)
+	rev24 := f24Roles[metronome.EvidenceReview].Summary
+	if !strings.Contains(rev24, "acme/app#101 (status: open) head=bbbb1111") ||
+		strings.Contains(rev24, "Checks: green") ||
+		strings.Contains(rev24, "approved_head=") ||
+		strings.Contains(rev24, "APPROVED") {
+		t.Errorf("replacement PR 101 carried stale checks or approval from PR 100:\n%s", rev24)
+	}
+
+	adoptAndAmend := []metronome.Event{
+		{
+			Seq: 1, ID: "A1", Type: "workstream_created", At: ts("2026-04-04T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "A2", Type: "pr_adopted", At: ts("2026-04-04T09:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":  "acme",
+				"item_id":     "IADOPT",
+				"title":       "Adopted PR item",
+				"intent":      "Verify adopted PR slices never claim confirmed tier 0.",
+				"owner":       "pat@example.com",
+				"slice_id":    "IADOPT.1",
+				"slice_title": "Original adopted slice",
+				"repo":        "acme/app",
+				"number":      55,
+				"head_sha":    "1111aaaa",
+			}),
+		},
+		{
+			Seq: 3, ID: "A3", Type: "flag_raised", At: ts("2026-04-04T09:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "FADOPT",
+				"subject":  map[string]any{"kind": "item", "id": "IADOPT"},
+				"ask":      "answer",
+				"question": "Check adopted item plan tier wording?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 4, ID: "A4", Type: "flag_resolved", At: ts("2026-04-04T09:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "FADOPT", "answer": "Unconfirmed", "resolution": "answered",
+			}),
+		},
+		{
+			Seq: 5, ID: "A5", Type: "amend_proposed", At: ts("2026-04-04T09:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "IADOPT",
+				"approver": "pat@example.com",
+				"slices": []map[string]any{{
+					"replaces": 1,
+					"title":    "Replaced slice via amend",
+					"repo":     "acme/app",
+					"criteria": []string{"Fresh replacement slice"},
+				}},
+			}),
+		},
+		{
+			Seq: 6, ID: "A6", Type: "amend_approved", At: ts("2026-04-04T09:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":   "IADOPT",
+				"revision":  5,
+				"slice_ids": []string{"IADOPT.1"},
+			}),
+		},
+		{
+			Seq: 7, ID: "A7", Type: "flag_raised", At: ts("2026-04-04T09:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "FAMEND",
+				"subject":  map[string]any{"kind": "slice", "id": "IADOPT.1"},
+				"ask":      "answer",
+				"question": "Check replaced slice cleared old adopted PR 55?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 8, ID: "A8", Type: "flag_resolved", At: ts("2026-04-04T09:08:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "FAMEND", "answer": "Cleared", "resolution": "answered",
+			}),
+		},
+	}
+
+	adoptDir := t.TempDir()
+	adoptCases := filepath.Join(adoptDir, "cases")
+	adoptDec := filepath.Join(adoptDir, "decisions.json")
+	if _, err := metronome.ExportEvents(adoptAndAmend, metronome.Options{Workstream: "acme"}, adoptCases, adoptDec); err != nil {
+		t.Fatalf("adoptAndAmend ExportEvents failed: %v", err)
+	}
+
+	fAdopt, err := format.ReadCaseFile(filepath.Join(adoptCases, "ask-FADOPT-seq-3.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fAdoptRoles := evidenceByID(fAdopt)
+	if strings.Contains(fAdoptRoles[metronome.EvidencePlan].Summary, "Confirmed tier:") ||
+		!strings.Contains(fAdoptRoles[metronome.EvidencePlan].Summary, "Tier: unconfirmed") {
+		t.Errorf("adopted item must not report Confirmed tier, got:\n%s", fAdoptRoles[metronome.EvidencePlan].Summary)
+	}
+
+	fAmend, err := format.ReadCaseFile(filepath.Join(adoptCases, "ask-FAMEND-seq-7.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fAmendRoles := evidenceByID(fAmend)
+	if _, hasReview := fAmendRoles[metronome.EvidenceReview]; hasReview {
+		t.Errorf("amend-replaced slice IADOPT.1 retained stale PR review state:\n%s", fAmendRoles[metronome.EvidenceReview].Summary)
+	}
+	if !strings.Contains(fAmendRoles[metronome.EvidenceSlice].Summary, "Status: queued") {
+		t.Errorf("amend-replaced slice should reset to queued, got:\n%s", fAmendRoles[metronome.EvidenceSlice].Summary)
 	}
 }

@@ -326,17 +326,16 @@ func buildTierPolicyRole(ws *workstreamState, rawWorkstream string, it *itemStat
 		}
 		lines = append(lines, tierLine)
 	}
-	stages := []string{"plan", "execute", "review", "release"}
+	stageLine := "Workstream stages: plan, execute, review, release (built-in default)"
 	if ws.ownStages && len(ws.stages) > 0 {
-		stages = ws.stages
-	}
-	stageLine := "Workstream stages: " + strings.Join(stages, ", ")
-	if ws.ownStages && len(ws.stageSkips) > 0 {
-		skips := make([]string, 0, len(ws.stageSkips))
-		for _, sk := range ws.stageSkips {
-			skips = append(skips, sk.summary())
+		stageLine = "Workstream stages: " + strings.Join(ws.stages, ", ")
+		if len(ws.stageSkips) > 0 {
+			skips := make([]string, 0, len(ws.stageSkips))
+			for _, sk := range ws.stageSkips {
+				skips = append(skips, sk.summary())
+			}
+			stageLine += " (skip rules: " + strings.Join(skips, "; ") + ")"
 		}
-		stageLine += " (skip rules: " + strings.Join(skips, "; ") + ")"
 	}
 	lines = append(lines, stageLine)
 
@@ -490,7 +489,17 @@ func buildApprovedPlanRole(it *itemState, slicesByID map[string]*sliceState, red
 		return format.Evidence{}, false
 	}
 	var lines []string
-	lines = append(lines, fmt.Sprintf("Confirmed tier: %d (%d slices)", it.confirmedTier, len(it.sliceIDs)))
+	label := "Approved plan"
+	if it.tierConfirmed {
+		lines = append(lines, fmt.Sprintf("Confirmed tier: %d (%d slices)", it.confirmedTier, len(it.sliceIDs)))
+	} else {
+		label = "Adopted slices"
+		tierNote := fmt.Sprintf("predicted tier %d", it.predictedTier)
+		if it.tierDefaulted {
+			tierNote += " defaulted"
+		}
+		lines = append(lines, fmt.Sprintf("Tier: unconfirmed (%s; %d slices)", tierNote, len(it.sliceIDs)))
+	}
 	for i, sid := range it.sliceIDs {
 		sl := slicesByID[sid]
 		if sl == nil {
@@ -522,7 +531,7 @@ func buildApprovedPlanRole(it *itemState, slicesByID map[string]*sliceState, red
 		lines = append(lines, fmt.Sprintf("Decision %d: %s -> %s (%s)", i+1, d.question, d.answer, mode))
 	}
 	ref := fmt.Sprintf("urn:metronome:event:%d", it.approvedPlanSeq)
-	return finalizeEvidenceRole(EvidencePlan, "Approved plan", ref, strings.Join(lines, "\n"), redact, dig)
+	return finalizeEvidenceRole(EvidencePlan, label, ref, strings.Join(lines, "\n"), redact, dig)
 }
 
 func buildSliceRole(sl *sliceState, runs map[string]*runState, redact bool, dig digester) (format.Evidence, bool) {

@@ -1196,9 +1196,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 						it.criteria = slices.Clone(it.refinement.criteria)
 					}
 					if it.refinement.tier != nil {
-						if *it.refinement.tier > it.predictedTier || it.tierDefaulted {
-							it.predictedTier = *it.refinement.tier
-						}
+						it.predictedTier = *it.refinement.tier
 						it.tierDefaulted = false
 					}
 				}
@@ -1408,14 +1406,18 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			it.approvedDecisions = approvedDecs
 			it.sliceIDs = slices.Clone(p.SliceIDs)
 			for i, sid := range p.SliceIDs {
-				sl := ensureSlice(sid, it.id)
-				sl.status = "queued"
+				sl := &sliceState{
+					id:     sid,
+					itemID: it.id,
+					status: "queued",
+				}
 				if i < len(approvedSpecs) {
 					sl.title = approvedSpecs[i].Title
 					sl.repo = approvedSpecs[i].Repo
 					sl.notes = approvedSpecs[i].Notes
 					sl.criteria = cleanList(approvedSpecs[i].Criteria)
 				}
+				slicesByID[sid] = sl
 			}
 
 		case "plan_decided":
@@ -1540,19 +1542,27 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			for _, spec := range patchSpecs {
 				if spec.Replaces > 0 && spec.Replaces <= len(it.sliceIDs) {
 					sid := it.sliceIDs[spec.Replaces-1]
-					sl := ensureSlice(sid, it.id)
-					sl.title = spec.Title
-					sl.repo = spec.Repo
-					sl.notes = spec.Notes
-					sl.criteria = cleanList(spec.Criteria)
+					slicesByID[sid] = &sliceState{
+						id:       sid,
+						itemID:   it.id,
+						status:   "queued",
+						title:    spec.Title,
+						repo:     spec.Repo,
+						notes:    spec.Notes,
+						criteria: cleanList(spec.Criteria),
+					}
 				} else if spec.Replaces == 0 && appendedIdx < len(it.sliceIDs) {
 					sid := it.sliceIDs[appendedIdx]
 					appendedIdx++
-					sl := ensureSlice(sid, it.id)
-					sl.title = spec.Title
-					sl.repo = spec.Repo
-					sl.notes = spec.Notes
-					sl.criteria = cleanList(spec.Criteria)
+					slicesByID[sid] = &sliceState{
+						id:       sid,
+						itemID:   it.id,
+						status:   "queued",
+						title:    spec.Title,
+						repo:     spec.Repo,
+						notes:    spec.Notes,
+						criteria: cleanList(spec.Criteria),
+					}
 				}
 			}
 
@@ -1729,11 +1739,33 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				if trimBlank(sl.repo) == "" {
 					sl.repo = p.Repo
 				}
-				rv := ensureSliceReview(sl, ev.Seq)
-				rv.repo = p.Repo
-				rv.number = p.Number
-				rv.headSHA = p.HeadSHA
-				rv.status = "open"
+				sameHead := sl.review != nil &&
+					strings.EqualFold(trimBlank(sl.review.repo), trimBlank(p.Repo)) &&
+					sl.review.number == p.Number &&
+					trimBlank(sl.review.headSHA) == trimBlank(p.HeadSHA)
+				withdrawn := sameHead && sl.review.approvalWithdrawn
+				var keptComments []reviewCommentPayload
+				var keptNotes []reviewCommentPayload
+				var keptTrigger string
+				var keptOverflow int
+				if sameHead {
+					keptComments = sl.review.comments
+					keptNotes = sl.review.runnerNotes
+					keptTrigger = sl.review.reworkTrigger
+					keptOverflow = sl.review.overflowOmitted
+				}
+				sl.review = &sliceReviewState{
+					lastSeq:           ev.Seq,
+					repo:              p.Repo,
+					number:            p.Number,
+					headSHA:           p.HeadSHA,
+					status:            "open",
+					approvalWithdrawn: withdrawn,
+					reworkTrigger:     keptTrigger,
+					comments:          keptComments,
+					runnerNotes:       keptNotes,
+					overflowOmitted:   keptOverflow,
+				}
 			}
 
 		case "checks_completed":
@@ -1761,9 +1793,14 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 						sl.status = "in_review"
 						rv.status = "in_review"
 					}
-				} else if p.Failing != nil {
-					rv.failingChecks = cleanList(p.Failing.Checks)
-					rv.failingSignature = trimBlank(p.Failing.Signature)
+				} else {
+					if p.Failing != nil {
+						rv.failingChecks = cleanList(p.Failing.Checks)
+						rv.failingSignature = trimBlank(p.Failing.Signature)
+					}
+					if sl.status == "pr_open" || sl.status == "submitted" || sl.status == "in_review" {
+						sl.status = "stalled"
+					}
 				}
 			}
 
@@ -1784,18 +1821,14 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				ApprovedKind string `json:"approved_kind"`
 				SliceID      string `json:"slice_id"`
 				HeadSHA      string `json:"head_sha"`
-				KeepsReview  bool   `json:"keeps_review"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
-				if !p.KeepsReview {
-					sl.status = "approved"
-				}
+				sl.status = "approved"
 				rv := ensureSliceReview(sl, ev.Seq)
 				rv.approvedSHA = p.HeadSHA
 				rv.approvedKind = p.ApprovedKind
 				rv.approvalWithdrawn = false
-				rv.reviewDecision = "APPROVED"
 				rv.status = "approved"
 			}
 
@@ -1820,19 +1853,47 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				if sl.status == "approved" {
+					sl.status = "pr_open"
+				}
 				rv := ensureSliceReview(sl, ev.Seq)
 				rv.approvalWithdrawn = true
+				rv.reviewDecision = ""
+				rv.approvalCount = 0
 				if p.ClearApproved {
 					rv.approvedSHA = ""
 					rv.approvedKind = ""
-					if sl.status == "approved" {
-						sl.status = "in_review"
-						rv.status = "in_review"
-					}
+				}
+				if p.ClearApproved || rv.status == "approved" {
+					rv.status = "withdrawn"
 				}
 				if trimBlank(p.HeadSHA) != "" {
 					rv.headSHA = p.HeadSHA
 				}
+			}
+
+		case "pr_rework_requested":
+			var p struct {
+				SliceID string `json:"slice_id"`
+				HeadSHA string `json:"head_sha"`
+				Reason  string `json:"reason"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.status = "queued"
+				rv := ensureSliceReview(sl, ev.Seq)
+				if trimBlank(p.HeadSHA) != "" {
+					rv.headSHA = p.HeadSHA
+				}
+				rv.reviewDecision = ""
+				rv.approvalCount = 0
+				rv.approvedSHA = ""
+				rv.approvedKind = ""
+				rv.reworkTrigger = trimBlank(p.Reason)
+				rv.comments = nil
+				rv.runnerNotes = nil
+				rv.overflowOmitted = 0
+				rv.status = "rework_requested"
 			}
 
 		case "pr_changes_requested", "review_rework_requested":
@@ -1846,10 +1907,16 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
-				sl.status = "in_review"
+				sl.status = "queued"
 				rv := ensureSliceReview(sl, ev.Seq)
 				if trimBlank(p.HeadSHA) != "" {
 					rv.headSHA = p.HeadSHA
+				}
+				rv.reviewDecision = ""
+				rv.approvalCount = 0
+				if ev.Type == "pr_changes_requested" {
+					rv.approvedSHA = ""
+					rv.approvedKind = ""
 				}
 				trig := trimBlank(p.Trigger)
 				if trig == "" {
@@ -1862,6 +1929,25 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				rv.overflowOmitted = p.OverflowOmitted
 			}
 
+		case "rework_cleared":
+			var p struct {
+				SliceID string `json:"slice_id"`
+				HeadSHA string `json:"head_sha"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.status = "pr_open"
+				rv := ensureSliceReview(sl, ev.Seq)
+				if trimBlank(p.HeadSHA) != "" {
+					rv.headSHA = p.HeadSHA
+				}
+				rv.reworkTrigger = ""
+				rv.comments = nil
+				rv.runnerNotes = nil
+				rv.overflowOmitted = 0
+				rv.status = "open"
+			}
+
 		case "rework_fixed", "rework_merged":
 			var p struct {
 				SliceID string `json:"slice_id"`
@@ -1869,11 +1955,15 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				sl.status = "in_review"
 				rv := ensureSliceReview(sl, ev.Seq)
 				if trimBlank(p.HeadSHA) != "" {
 					rv.headSHA = p.HeadSHA
 				}
 				rv.reworkTrigger = ""
+				rv.comments = nil
+				rv.runnerNotes = nil
+				rv.overflowOmitted = 0
 				rv.status = "in_review"
 			}
 
