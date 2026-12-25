@@ -2542,4 +2542,128 @@ func TestExportAppliesAmendDecisionChangesGuardsStaleRefineAsksAndClearsFinished
 	if !strings.Contains(f41Roles[metronome.EvidencePlan].Summary, "Storage backend? -> postgres (overridden from \"sqlite\")") {
 		t.Errorf("amend_approved failed to apply queuedAmendChanges to approvedDecisions:\n%s", f41Roles[metronome.EvidencePlan].Summary)
 	}
+
+	sendBackRefresh := []metronome.Event{
+		{
+			Seq: 1, ID: "S1", Type: "workstream_created", At: ts("2026-04-07T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "S2", Type: "item_added", At: ts("2026-04-07T09:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "I50",
+				"title":          "Send-back refresh item",
+				"intent":         "Preserve after and prs across in-flight refresh following refine_sent_back.",
+				"after":          []string{"KEEP_DEP_AFTER_SEND_BACK"},
+				"prs":            []string{"acme/app#77"},
+				"owner":          "pat@example.com",
+				"predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 3, ID: "S3", Type: "refine_started", At: ts("2026-04-07T09:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I50", "workstream": "acme"}),
+		},
+		{
+			Seq: 4, ID: "S4", Type: "refine_claimed", At: ts("2026-04-07T09:02:10Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R50", "item_id": "I50"}),
+		},
+		{
+			Seq: 5, ID: "S5", Type: "refine_decided", At: ts("2026-04-07T09:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id":  "R50",
+				"item_id": "I50",
+				"flag_id": "F50",
+				"decision": map[string]any{
+					"outcome":  "go",
+					"reason":   "Initial refine",
+					"owner":    "pat@example.com",
+					"tier":     2,
+					"criteria": []string{"C1"},
+				},
+			}),
+		},
+		{
+			Seq: 6, ID: "S6", Type: "run_closed", At: ts("2026-04-07T09:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R50", "reason": "reported"}),
+		},
+		{
+			Seq: 7, ID: "S7", Type: "flag_raised", At: ts("2026-04-07T09:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F50",
+				"subject":  map[string]any{"kind": "item", "id": "I50"},
+				"ask":      "verify",
+				"question": "Accept initial refine?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 8, ID: "S8", Type: "flag_resolved", At: ts("2026-04-07T09:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F50",
+				"answer":     "sent back",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 9, ID: "S9", Type: "refine_sent_back", At: ts("2026-04-07T09:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I50", "reason": "Include migration check"}),
+		},
+		{
+			Seq: 10, ID: "S10", Type: "item_updated", At: ts("2026-04-07T09:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I50",
+				"title":   "Send-back refresh item updated",
+				"intent":  "Preserve after and prs across in-flight refresh following refine_sent_back.",
+				"labels":  []string{"refreshed"},
+			}),
+		},
+		{
+			Seq: 11, ID: "S11", Type: "refine_decided", At: ts("2026-04-07T09:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id":  "R51",
+				"item_id": "I50",
+				"flag_id": "F51",
+				"decision": map[string]any{
+					"outcome":  "go",
+					"reason":   "Second refine",
+					"owner":    "pat@example.com",
+					"tier":     2,
+					"criteria": []string{"C1", "C2"},
+				},
+			}),
+		},
+		{
+			Seq: 12, ID: "S12", Type: "flag_raised", At: ts("2026-04-07T09:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F51",
+				"subject":  map[string]any{"kind": "item", "id": "I50"},
+				"ask":      "verify",
+				"question": "Accept second refine?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 13, ID: "S13", Type: "flag_resolved", At: ts("2026-04-07T09:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F51", "answer": "Agreed", "resolution": "answered",
+			}),
+		},
+	}
+
+	sbDir := t.TempDir()
+	sbCases := filepath.Join(sbDir, "cases")
+	sbDec := filepath.Join(sbDir, "decisions.json")
+	if _, err := metronome.ExportEvents(sendBackRefresh, metronome.Options{Workstream: "acme"}, sbCases, sbDec); err != nil {
+		t.Fatalf("sendBackRefresh ExportEvents failed: %v", err)
+	}
+	f51, err := format.ReadCaseFile(filepath.Join(sbCases, "ask-F51-seq-12.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f51Item := evidenceByID(f51)[metronome.EvidenceItem].Summary
+	if !strings.Contains(f51Item, "KEEP_DEP_AFTER_SEND_BACK") || !strings.Contains(f51Item, "acme/app#77") {
+		t.Errorf("in-flight item_updated after refine_sent_back lost after or prs:\n%s", f51Item)
+	}
 }

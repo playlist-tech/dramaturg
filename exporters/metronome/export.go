@@ -533,29 +533,30 @@ type openAsk struct {
 }
 
 type itemState struct {
-	id                string
-	workstream        string
-	workstreamKnown   bool
-	ref               string
-	title             string
-	intent            string
-	details           string
-	criteria          []string
-	labels            []string
-	after             []string
-	prs               []string
-	rollout           *rolloutPayload
-	skippedStages     []string
-	predictedTier     int
-	tierDefaulted     bool
-	confirmedTier     int
-	tierConfirmed     bool
-	owner             string
-	status            string
-	activePlanRunID   string
-	activeRefineRunID string
-	criteriaRevised   bool
-	lastRunID         string
+	id                  string
+	workstream          string
+	workstreamKnown     bool
+	ref                 string
+	title               string
+	intent              string
+	details             string
+	criteria            []string
+	labels              []string
+	after               []string
+	prs                 []string
+	rollout             *rolloutPayload
+	skippedStages       []string
+	predictedTier       int
+	tierDefaulted       bool
+	confirmedTier       int
+	tierConfirmed       bool
+	owner               string
+	status              string
+	activePlanRunID     string
+	activeRefineRunID   string
+	hasActiveRefinement bool
+	criteriaRevised     bool
+	lastRunID           string
 
 	refinement          *refinementState
 	pendingRefineAsk    *openAsk
@@ -1053,9 +1054,16 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				it.criteria = cleanList(p.Criteria)
 			}
 			it.labels = cleanList(p.Labels)
-			planningRefresh := ev.Type == "item_updated" &&
-				((it.status == "planning" && it.activePlanRunID == "" && it.pendingPlan == nil && !it.hasApprovedPlan) ||
-					(it.status == "refining" && it.activeRefineRunID == ""))
+			hasOpenItemAsk := false
+			for _, open := range openFlags {
+				if open.itemID == it.id && strings.HasPrefix(open.subjectLabel, "item ") {
+					hasOpenItemAsk = true
+					break
+				}
+			}
+			planningRefresh := ev.Type == "item_updated" && !hasOpenItemAsk &&
+				((it.status == "planning" && it.activePlanRunID == "" && it.pendingPlan == nil && !it.hasApprovedPlan && len(it.sliceIDs) == 0) ||
+					(it.status == "refining" && it.activeRefineRunID == "" && !it.hasActiveRefinement))
 			if !planningRefresh {
 				it.after = cleanList(p.After)
 				it.prs = cleanList(p.PRs)
@@ -1199,6 +1207,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			it := ensureItem(p.ItemID)
 			it.activeRefineRunID = ""
+			it.hasActiveRefinement = true
 			it.pendingRefineAsk = nil
 			var tierCopy *int
 			if p.Decision.Tier != nil {
@@ -1241,7 +1250,6 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				}
 				switch it.refinement.outcome {
 				case "go":
-					it.status = "ready"
 					if !it.criteriaRevised && len(it.refinement.criteria) > 0 {
 						it.criteria = slices.Clone(it.refinement.criteria)
 					}
@@ -1251,7 +1259,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 					}
 				case "no_go":
 					it.status = "dropped"
-				default:
+				case "not_yet":
 					it.status = "ready"
 				}
 			} else {
@@ -1285,7 +1293,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			it := ensureItem(p.ItemID)
 			it.activeRefineRunID = ""
-			it.status = "ready"
+			it.hasActiveRefinement = false
+			it.status = "refining"
 			expectedFlagID := ""
 			if it.refinement != nil {
 				expectedFlagID = it.refinement.flagID
