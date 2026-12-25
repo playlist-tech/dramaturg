@@ -12,14 +12,38 @@ import this package and opens no network connections.
   proposal. Automatic approvals from a workstream's plan gate are recorded with
   `source: "automatic"` and no human wait time.
 - One `ask_<kind>` case for each ask answered by a person (or automatically accepted for
-  deploy retry with `source: "automatic"` and no human wait time). Timed-out, open and
+  deploy retry with `source: "automatic"` and no human wait time), including human refine
+  confirmations accepted or sent back through the tracker CLI. Timed-out, open and
   superseded asks are skipped.
-- As-of isolation: each `*.case.json` snapshot contains only item details, acceptance
-  criteria, proposed slices, prior send-backs and prior answered asks that existed at the
-  sequence number when the question was asked. The chosen answer, who was asked (recorded as
-  an opaque per-export HMAC-SHA256 `person-...` digest), observed `human_wait` and later
-  follow-up `outcome` (`clean`, `reopened`, `reverted` or `unknown`) are written only to the
-  separate `--decisions-out` file.
+- As-of isolation: each `*.case.json` snapshot contains only state that existed at the
+  sequence number when the question was asked — never later edits, reviews, policy changes,
+  deploy reports or answers. The chosen answer, who was asked (recorded as an opaque
+  per-export HMAC-SHA256 `person-...` digest), observed `human_wait` and later follow-up
+  `outcome` (`clean`, `reopened`, `reverted` or `unknown`) are written only to the separate
+  `--decisions-out` file.
+
+## Stable evidence roles
+
+Each exported case populates `evidence` using stable `id` values per role (present with a
+non-empty `summary` whenever that role exists as of the ask; roles with no as-of material
+are omitted, workstream settings that can inherit from static server configuration
+(`plan_gate`, `merge.auto_tiers`, `release.claim_tiers`, `release.deploy`) are marked
+`unknown (inherited from instance defaults)` until set by an event while built-in-only
+settings such as `stages` report their built-in default when unoverridden, and oversized
+summaries end with an explicit `[shortened: ...]` notice):
+
+| `evidence[].id` | As-of contents |
+| --- | --- |
+| `item` | Item title, intent, details, acceptance criteria, labels, dependencies, rollout plan and latest item-stage run note |
+| `tier-policy` | Workstream stages, stage skip rules, plan gate, refine/rank confirmation tiers, auto-merge tiers, release/deploy settings and item tier state |
+| `refinement` | Latest refine verdict (`go`, `no_go`, `not_yet`), reported tier, reason, proposed criteria and evidence links |
+| `proposal` | Pending plan or plan-amendment slices, dependencies and assumed planning decisions |
+| `plan` | Active approved plan slices, slice statuses, confirmed tier and answered or overridden decisions |
+| `slice` | Target slice specification, status, branch and latest execution run heartbeat or give-up note |
+| `review` | Pull request state, green or failing required checks, approval state, review comments and reviewer summary notes |
+| `deploy` | Latest deploy verdict, build, summary, adapter ask, failure repeat count, evidence links and suggested follow-ups |
+| `release` | Latest release report outcome, summary, failure reason, evidence link and planned-release status |
+| `history` | Prior plan/amend/refine send-backs and prior answered asks recorded strictly before the ask |
 
 ## Export from a Metronome event API
 
