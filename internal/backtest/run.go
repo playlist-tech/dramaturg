@@ -183,11 +183,11 @@ func readResult(path string) (Result, error) {
 		return r, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 8*format.MaxDocumentBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, MaxResultBytes+1))
 	if err != nil {
 		return r, err
 	}
-	if len(data) > 8*format.MaxDocumentBytes {
+	if len(data) > MaxResultBytes {
 		return r, errors.New("oversized checkpoint")
 	}
 	if err := json.Unmarshal(data, &r); err != nil {

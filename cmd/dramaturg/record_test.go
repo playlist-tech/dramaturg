@@ -102,20 +102,21 @@ func TestFailedAssessmentsAreRecordedWithTheirOutcome(t *testing.T) {
 	cases := map[string]struct {
 		casePath   string
 		runner     string
+		timeout    string
 		outcome    string
 		invoked    bool
 		exitStatus any
 	}{
-		"no output":      {casePath, "cat >/dev/null", "no_advice", true, float64(0)},
-		"not advice":     {casePath, "cat >/dev/null; echo 'I would approve it.'", "invalid_advice", true, float64(0)},
-		"failure status": {casePath, "cat >/dev/null; exit 3", "runner_failed", true, float64(3)},
-		"too slow":       {casePath, "sleep 30", "timeout", true, nil},
-		"unusable case":  {filepath.Join(t.TempDir(), "missing.json"), "cat >/dev/null", "invalid_case", false, nil},
+		"no output":      {casePath, "cat >/dev/null", "1m", "no_advice", true, float64(0)},
+		"not advice":     {casePath, "cat >/dev/null; echo 'I would approve it.'", "1m", "invalid_advice", true, float64(0)},
+		"failure status": {casePath, "cat >/dev/null; exit 3", "1m", "runner_failed", true, float64(3)},
+		"too slow":       {casePath, "sleep 30", "500ms", "timeout", true, nil},
+		"unusable case":  {filepath.Join(t.TempDir(), "missing.json"), "cat >/dev/null", "1m", "invalid_case", false, nil},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			recordPath := filepath.Join(t.TempDir(), "runs.jsonl")
-			code, _ := assessWithRecord(t, recordPath, "--case", tc.casePath, "--runner", fakeRunner(t, tc.runner), "--timeout", "500ms")
+			code, _ := assessWithRecord(t, recordPath, "--case", tc.casePath, "--runner", fakeRunner(t, tc.runner), "--timeout", tc.timeout)
 			if code != 1 {
 				t.Fatalf("exit %d, want 1", code)
 			}

@@ -8,6 +8,8 @@ const (
 	StatusAbstained = "abstained"
 	StatusFailed    = "failed"
 	StatusNotScored = "not_scored"
+
+	MaxResultBytes = 8 * format.MaxDocumentBytes
 )
 
 type Result struct {
