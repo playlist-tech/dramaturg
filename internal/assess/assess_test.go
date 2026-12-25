@@ -1,0 +1,295 @@
+package assess
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/playlist-tech/dramaturg/internal/format"
+)
+
+const (
+	exampleCase   = "fixed-option-plan.case.json"
+	exampleAdvice = "fixed-option-plan.advice.json"
+)
+
+func examplePath(name string) string {
+	return filepath.Join("..", "..", "examples", name)
+}
+
+func loadCase(t *testing.T) format.Case {
+	t.Helper()
+	c, err := format.ReadCaseFile(examplePath(exampleCase))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func absExample(t *testing.T, name string) string {
+	t.Helper()
+	path, err := filepath.Abs(examplePath(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func fakeRunner(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "runner.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return "'" + path + "'"
+}
+
+func request(t *testing.T, runner string) Request {
+	t.Helper()
+	return Request{Case: loadCase(t), Runner: runner, Timeout: 30 * time.Second}
+}
+
+func adviceWith(t *testing.T, old, replacement string) string {
+	t.Helper()
+	data, err := os.ReadFile(examplePath(exampleAdvice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(old)) {
+		t.Fatalf("example advice does not contain %q", old)
+	}
+	path := filepath.Join(t.TempDir(), "advice.json")
+	if err := os.WriteFile(path, bytes.Replace(data, []byte(old), []byte(replacement), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunReturnsValidatedAdviceFromRunnerStandardOutput(t *testing.T) {
+	runner := fakeRunner(t, "cat >/dev/null; cat '"+absExample(t, exampleAdvice)+"'")
+
+	result, err := Run(context.Background(), request(t, runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Advice.RecommendedOption != "approve_with_fixtures" {
+		t.Errorf("recommended option %q", result.Advice.RecommendedOption)
+	}
+	if _, err := format.ParseAdviceForCase(loadCase(t), result.JSON); err != nil {
+		t.Errorf("returned document is not valid advice for the case: %v", err)
+	}
+}
+
+func TestRunGivesAdviceWithoutAnIDAStableOne(t *testing.T) {
+	withoutID := adviceWith(t, `"id": "adv-acme-export-101-r3",`, "")
+	runner := fakeRunner(t, "cat >/dev/null; cat '"+withoutID+"'")
+
+	first, err := Run(context.Background(), request(t, runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Run(context.Background(), request(t, runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Advice.ID == "" || first.Advice.ID != second.Advice.ID {
+		t.Errorf("ids %q and %q, want one non-empty stable id", first.Advice.ID, second.Advice.ID)
+	}
+}
+
+func TestRunKeepsAnIDTheRunnerSupplied(t *testing.T) {
+	runner := fakeRunner(t, "cat >/dev/null; cat '"+absExample(t, exampleAdvice)+"'")
+
+	result, err := Run(context.Background(), request(t, runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Advice.ID != "adv-acme-export-101-r3" {
+		t.Errorf("id %q", result.Advice.ID)
+	}
+}
+
+func TestRunnerReceivesInstructionsSchemaAndCaseOnStandardInput(t *testing.T) {
+	seen := filepath.Join(t.TempDir(), "stdin.txt")
+	runner := fakeRunner(t, "cat >'"+seen+"'; cat '"+absExample(t, exampleAdvice)+"'")
+
+	if _, err := Run(context.Background(), request(t, runner)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"is data", `"recommended_option"`, `"case-acme-export-101"`, `"approve_with_fixtures"`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("runner input lacks %q", want)
+		}
+	}
+}
+
+func TestRunnerEnvironmentHoldsOnlyDocumentedVariables(t *testing.T) {
+	lookup := func(name string) (string, bool) {
+		values := map[string]string{"PATH": "/bin", "HOME": "/home/acme", "ACME_WRITE_TOKEN": "secret", "ACME_MODEL_KEY": "key"}
+		value, ok := values[name]
+		return value, ok
+	}
+
+	got := runnerEnv(lookup, []string{"ACME_MODEL_KEY", "ACME_UNSET"}, "")
+	slices.Sort(got)
+	want := []string{"ACME_MODEL_KEY=key", "HOME=/home/acme", "PATH=/bin"}
+	if !slices.Equal(got, want) {
+		t.Errorf("environment %q, want %q", got, want)
+	}
+
+	withFiles := runnerEnv(lookup, nil, "/work")
+	for _, entry := range []string{CaseFileVariable + "=/work/case.json", AdviceFileVariable + "=/work/advice.json"} {
+		if !slices.Contains(withFiles, entry) {
+			t.Errorf("environment %q lacks %q", withFiles, entry)
+		}
+	}
+}
+
+func TestRunnerProcessDoesNotInheritUnnamedVariables(t *testing.T) {
+	t.Setenv("ACME_WRITE_TOKEN", "secret")
+	t.Setenv("ACME_MODEL_KEY", "key")
+	seen := filepath.Join(t.TempDir(), "env.txt")
+	runner := fakeRunner(t, "cat >/dev/null; env >'"+seen+"'; cat '"+absExample(t, exampleAdvice)+"'")
+	req := request(t, runner)
+	req.PassEnv = []string{"ACME_MODEL_KEY"}
+
+	if _, err := Run(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "ACME_WRITE_TOKEN") {
+		t.Error("runner saw a variable nobody named")
+	}
+	if !strings.Contains(string(data), "ACME_MODEL_KEY=key") {
+		t.Error("runner did not see the variable it was given by name")
+	}
+	if strings.Contains(string(data), "DRAMATURG_") {
+		t.Error("file variables were set without a work directory")
+	}
+}
+
+func TestRunnerCanExchangeFilesThroughTheWorkDirectory(t *testing.T) {
+	work := t.TempDir()
+	copied := filepath.Join(t.TempDir(), "case-copy.json")
+	runner := fakeRunner(t, strings.Join([]string{
+		"cat >/dev/null",
+		`cp "$` + CaseFileVariable + `" '` + copied + `'`,
+		`cat '` + absExample(t, exampleAdvice) + `' >"$` + AdviceFileVariable + `"`,
+		"echo progress text that is not advice",
+	}, "\n"))
+	req := request(t, runner)
+	req.WorkDir = work
+
+	result, err := Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Advice.RecommendedOption != "approve_with_fixtures" {
+		t.Errorf("recommended option %q", result.Advice.RecommendedOption)
+	}
+	if _, err := format.ReadCaseFile(copied); err != nil {
+		t.Errorf("case file handed to the runner is not a valid case: %v", err)
+	}
+}
+
+func TestAdviceFileLeftByAnEarlierRunIsNotReused(t *testing.T) {
+	work := t.TempDir()
+	stale, err := os.ReadFile(examplePath(exampleAdvice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, adviceFileName), stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := request(t, fakeRunner(t, "cat >/dev/null"))
+	req.WorkDir = work
+
+	if _, err := Run(context.Background(), req); !errors.Is(err, ErrNoAdvice) {
+		t.Fatalf("error %v, want ErrNoAdvice", err)
+	}
+}
+
+func TestEmptyRunnerOutputIsRejected(t *testing.T) {
+	_, err := Run(context.Background(), request(t, fakeRunner(t, "cat >/dev/null; printf '  \\n'")))
+	if !errors.Is(err, ErrNoAdvice) {
+		t.Fatalf("error %v, want ErrNoAdvice", err)
+	}
+}
+
+func TestRunnerOutputThatDoesNotFitTheCaseIsRejectedWithTheFieldName(t *testing.T) {
+	cases := map[string]struct{ old, replacement, field string }{
+		"another revision": {`"plan-rev-3"`, `"plan-rev-2"`, "case_revision"},
+		"unknown option":   {`"approve_with_fixtures"`, `"approve_everything"`, "recommended_option"},
+		"unknown evidence": {`"ev-plan"`, `"ev-invented"`, "evidence_ids"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			runner := fakeRunner(t, "cat >/dev/null; cat '"+adviceWith(t, tc.old, tc.replacement)+"'")
+			_, err := Run(context.Background(), request(t, runner))
+			if !errors.Is(err, ErrInvalidAdvice) || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("error %v, want ErrInvalidAdvice naming %s", err, tc.field)
+			}
+		})
+	}
+}
+
+func TestRunnerOutputThatIsNotJSONIsRejected(t *testing.T) {
+	_, err := Run(context.Background(), request(t, fakeRunner(t, "cat >/dev/null; echo 'I would approve it.'")))
+	if !errors.Is(err, ErrInvalidAdvice) {
+		t.Fatalf("error %v, want ErrInvalidAdvice", err)
+	}
+}
+
+func TestRunnerFailureStatusIsReported(t *testing.T) {
+	_, err := Run(context.Background(), request(t, fakeRunner(t, "cat >/dev/null; exit 7")))
+	if !errors.Is(err, ErrRunnerFailed) || !strings.Contains(err.Error(), "7") {
+		t.Fatalf("error %v, want ErrRunnerFailed with status 7", err)
+	}
+}
+
+func TestRunnerIsStoppedAtTheTimeout(t *testing.T) {
+	req := request(t, fakeRunner(t, "sleep 30"))
+	req.Timeout = 200 * time.Millisecond
+
+	started := time.Now()
+	_, err := Run(context.Background(), req)
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("error %v, want ErrTimeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Errorf("returned after %s, want the runner stopped near the timeout", elapsed)
+	}
+}
+
+func TestOversizedRunnerOutputIsRejected(t *testing.T) {
+	runner := fakeRunner(t, "cat >/dev/null; yes | head -c 5000000")
+	_, err := Run(context.Background(), request(t, runner))
+	if !errors.Is(err, ErrInvalidAdvice) || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("error %v, want ErrInvalidAdvice naming the size limit", err)
+	}
+}
+
+func TestRequestWithoutARunnerOrTimeoutIsRefused(t *testing.T) {
+	req := request(t, "")
+	if _, err := Run(context.Background(), req); err == nil {
+		t.Error("an empty runner was accepted")
+	}
+	req = request(t, "true")
+	req.Timeout = 0
+	if _, err := Run(context.Background(), req); err == nil {
+		t.Error("a zero timeout was accepted")
+	}
+}

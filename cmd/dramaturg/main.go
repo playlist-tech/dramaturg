@@ -10,7 +10,8 @@ import (
 	"github.com/playlist-tech/dramaturg/internal/format"
 )
 
-const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FILE] [--advice FILE]\n"
+const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FILE] [--advice FILE]\n" +
+	"  dramaturg assess --case FILE --runner CMD [--out FILE] [--timeout DURATION] [--runner-env NAME]... [--work-dir DIR]\n"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -30,6 +31,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runVersion(stdout, stderr)
 	case "validate":
 		return runValidate(args[1:], stderr)
+	case "assess":
+		return runAssess(args[1:], stdout, stderr)
 	default:
 		fmt.Fprint(stderr, usageText)
 		return 2
