@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/decisions.schema.json",
+  "title": "Dramaturg recorded decisions",
+  "description": "Held-out answers and follow-up outcomes for scoring. Never include this file in an assessment.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "decisions"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "v1" },
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["case_id", "case_revision", "source", "decided_at"],
+        "properties": {
+          "case_id": { "type": "string", "pattern": "\\S" },
+          "case_revision": { "type": "string", "pattern": "\\S" },
+          "scope": { "type": "string", "pattern": "\\S" },
+          "source": { "type": "string", "enum": ["human", "automatic"] },
+          "decided_at": { "type": "string", "format": "date-time" },
+          "option_id": { "type": "string", "pattern": "\\S" },
+          "answer": { "type": "string", "pattern": "\\S" },
+          "asked_person_id": { "type": "string", "pattern": "\\S" },
+          "human_wait": {
+            "type": "string",
+            "pattern": "\\S",
+            "description": "Observed, nonnegative Go duration. Omit if unknown or automatic."
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["clean", "reopened", "reverted", "rolled_back", "unknown"]
+          }
+        },
+        "oneOf": [
+          { "required": ["option_id"], "not": { "required": ["answer"] } },
+          { "required": ["answer"], "not": { "required": ["option_id"] } }
+        ],
+        "if": { "properties": { "source": { "const": "automatic" } } },
+        "then": {
+          "allOf": [
+            { "not": { "required": ["asked_person_id"] } },
+            { "not": { "required": ["human_wait"] } }
+          ]
+        }
+      }
+    }
+  }
+}
