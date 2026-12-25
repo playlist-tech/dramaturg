@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/schemas"
@@ -349,6 +351,38 @@ func TestValidationRejectsDeeplyNestedJSONBeforeStackOverflow(t *testing.T) {
 	deepObjects := strings.Repeat(`{"a":`, 128) + `{}` + strings.Repeat(`}`, 128)
 	if _, err := format.ParseAdvice([]byte(deepObjects)); err == nil || !strings.Contains(err.Error(), "depth") {
 		t.Fatalf("expected deep object nesting error, got %v", err)
+	}
+}
+
+func TestValidationHandlesHugeKeyWithManyElementsWithoutQuadraticPathAllocation(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteString(`{"`)
+	buf.WriteString(strings.Repeat("k", 512*1024))
+	buf.WriteString(`":[`)
+	for i := range 100000 {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		buf.WriteByte('0')
+	}
+	buf.WriteString(`]}`)
+	payload := buf.Bytes()
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	_, err := format.ParseCase(payload)
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+
+	if err == nil {
+		t.Fatal("expected invalid huge-key payload to fail validation")
+	}
+	if allocDelta := after.TotalAlloc - before.TotalAlloc; allocDelta > 64<<20 {
+		t.Fatalf("expected linear path allocation under 64 MiB, allocated %d MiB", allocDelta>>20)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected linear-time rejection under 2s, took %s", elapsed)
 	}
 }
 
