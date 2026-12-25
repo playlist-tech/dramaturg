@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
@@ -16,6 +17,7 @@ import (
 )
 
 type Config struct {
+	Jobs                            int
 	CasesDir, DecisionsFile, OutDir string
 	RecordFile                      string
 	Resume                          bool
@@ -40,27 +42,49 @@ func Run(ctx context.Context, cfg Config) (Summary, error) {
 	if err != nil {
 		return summary, err
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	queue := make(chan item)
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	for range min(len(items), max(1, cfg.Jobs)) {
+		workers.Go(func() {
+			for it := range queue {
+				if ctx.Err() != nil {
+					return
+				}
+				it.result.score(ctx, it.snapshot, it.decision, cfg.Invoke)
+				if ctx.Err() != nil {
+					return
+				}
+				if err := save(it.path, it.result); err != nil {
+					cancel(err)
+					return
+				}
+				mu.Lock()
+				summary.Completed++
+				if it.result.Status == StatusFailed {
+					summary.Failed++
+				}
+				mu.Unlock()
+			}
+		})
+	}
+dispatch:
 	for _, it := range items {
-		if err := ctx.Err(); err != nil {
-			return summary, err
-		}
 		if it.path == "" {
 			summary.Resumed++
 			continue
 		}
-		it.result.score(ctx, it.snapshot, it.decision, cfg.Invoke)
-		if err := ctx.Err(); err != nil {
-			return summary, err
-		}
-		if err := save(it.path, it.result); err != nil {
-			return summary, err
-		}
-		summary.Completed++
-		if it.result.Status == StatusFailed {
-			summary.Failed++
+		select {
+		case queue <- it:
+		case <-ctx.Done():
+			break dispatch
 		}
 	}
-	return summary, nil
+	close(queue)
+	workers.Wait()
+	return summary, context.Cause(ctx)
 }
 
 func prepare(cfg Config) ([]item, error) {

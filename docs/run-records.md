@@ -7,7 +7,9 @@ what it cost. Nothing is sent anywhere.
 A backtest writes a record per assessment and another for each free-text comparison.
 Both use command `backtest`. The comparison has decision kind `answer_comparison`.
 Use the [result file](../examples/backtest/README.md#reading-the-results) to join the
-two run IDs. Reusing a completed result writes no new records.
+two run IDs. Reusing a completed result writes no new records. With multiple
+workers the order of records can vary. A failed runner's [diagnostic file](../examples/backtest/README.md#diagnosing-a-failed-call)
+is a separate local artifact. Turning off telemetry leaves diagnostics enabled.
 
 ## Where they go
 
