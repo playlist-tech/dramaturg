@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -616,7 +615,7 @@ func (s *compiledSchema) validate(val any, segments []pathSegment) []FieldError 
 			issues = append(issues, FieldError{Field: formatPath(segments), Message: "must not be blank"})
 		}
 		if s.format == "date-time" {
-			if _, err := time.Parse(time.RFC3339Nano, str); err != nil {
+			if _, err := ParseRFC3339DateTime(str); err != nil {
 				issues = append(issues, FieldError{Field: formatPath(segments), Message: "must be an RFC 3339 timestamp"})
 			}
 		}

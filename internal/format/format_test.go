@@ -576,3 +576,87 @@ func TestCheckedInExamplesValidateAndUseOnlySyntheticDomains(t *testing.T) {
 		}
 	}
 }
+
+func TestValidationEnforcesStrictRFC3339DateTimeGrammar(t *testing.T) {
+	caseWithAskedAt := func(ts string) []byte {
+		return []byte(`{
+			"schema_version":"v1",
+			"id":"case-1",
+			"revision":"r1",
+			"decision_kind":"plan_approval",
+			"question":"Proceed?",
+			"asked_at":"` + ts + `",
+			"evidence":[{"id":"e1","label":"Spec","ref":"https://example.com/spec"}]
+		}`)
+	}
+
+	valid := []string{
+		"2026-03-14T16:20:00Z",
+		"2026-03-14t16:20:00z",
+		"2026-03-14t16:20:00.123456789123z",
+		"2024-02-29T00:00:00+00:00",
+		"1990-12-31T23:59:60Z",
+		"1990-12-31t15:59:60-08:00",
+		"1991-01-01T08:59:60+09:00",
+		"1937-01-01T12:00:27.87+00:20",
+	}
+	for _, ts := range valid {
+		if _, err := format.ParseCase(caseWithAskedAt(ts)); err != nil {
+			t.Errorf("expected valid RFC 3339 date-time %q to pass, got %v", ts, err)
+		}
+	}
+
+	invalid := []string{
+		"2026-03-14T16:20:00,5Z",
+		"2026-03-14T6:20:00Z",
+		"2026-3-14T16:20:00Z",
+		"2026-03-4T16:20:00Z",
+		"2026-03-14 16:20:00Z",
+		"2026-03-14T16:20:00",
+		"2026-03-14T16:20:00.",
+		"2026-03-14T16:20:00.Z",
+		"2026-02-29T12:00:00Z",
+		"2100-02-29T12:00:00Z",
+		"2026-04-31T12:00:00Z",
+		"2026-03-14T24:00:00Z",
+		"2026-03-14T16:60:00Z",
+		"1990-12-31T23:59:61Z",
+		"1990-12-31T23:58:60Z",
+		"1990-12-31T15:59:60-07:00",
+		"2026-03-14T16:20:00+24:00",
+		"2026-03-14T16:20:00+00:60",
+		"2026-03-14T16:20:00+8:00",
+	}
+	for _, ts := range invalid {
+		if _, err := format.ParseCase(caseWithAskedAt(ts)); err == nil || !strings.Contains(err.Error(), "asked_at") {
+			t.Errorf("expected non-RFC 3339 date-time %q to fail on asked_at, got %v", ts, err)
+		}
+	}
+
+	ordered := []string{
+		"1990-12-31T23:59:59.5Z",
+		"1990-12-31T23:59:60.0Z",
+		"1990-12-31t15:59:60.4-08:00",
+		"1991-01-01T00:00:00.0Z",
+		"1991-01-01T00:00:00.5Z",
+		"1998-12-31T23:59:60.2Z",
+	}
+	for i := range ordered {
+		for j := range ordered {
+			ab, err := format.RFC3339Elapsed(ordered[i], ordered[j])
+			if err != nil {
+				t.Fatalf("RFC3339Elapsed(%q, %q): %v", ordered[i], ordered[j], err)
+			}
+			ba, err := format.RFC3339Elapsed(ordered[j], ordered[i])
+			if err != nil {
+				t.Fatalf("RFC3339Elapsed(%q, %q): %v", ordered[j], ordered[i], err)
+			}
+			if ab != -ba {
+				t.Fatalf("asymmetric elapsed(%q, %q) = %s vs -%s", ordered[i], ordered[j], ab, ba)
+			}
+			if i < j && ab <= 0 {
+				t.Fatalf("expected positive elapsed(%q, %q), got %s", ordered[i], ordered[j], ab)
+			}
+		}
+	}
+}
