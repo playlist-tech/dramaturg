@@ -27,16 +27,18 @@ const (
 	OutcomeRunnerFailed  = "runner_failed"
 	OutcomeNoAdvice      = "no_advice"
 	OutcomeInvalidAdvice = "invalid_advice"
+	OutcomeOutputFailed  = "output_failed"
 	OutcomeError         = "error"
 
 	maxTokenLength = 128
 )
 
 var (
-	outcomes    = []string{OutcomeAdvice, OutcomeInvalidCase, OutcomeTimeout, OutcomeRunnerFailed, OutcomeNoAdvice, OutcomeInvalidAdvice, OutcomeError}
-	verdicts    = []string{"recommend", "abstain"}
-	confidences = []string{"low", "medium", "high"}
-	plainToken  = regexp.MustCompile(`^[A-Za-z0-9._:/+-]+$`)
+	outcomes      = []string{OutcomeAdvice, OutcomeInvalidCase, OutcomeTimeout, OutcomeRunnerFailed, OutcomeNoAdvice, OutcomeInvalidAdvice, OutcomeOutputFailed, OutcomeError}
+	verdicts      = []string{"recommend", "abstain"}
+	confidences   = []string{"low", "medium", "high"}
+	homeVariables = []string{"HOME", "USERPROFILE"}
+	plainToken    = regexp.MustCompile(`^[A-Za-z0-9._:/+-]+$`)
 )
 
 type Run struct {
@@ -81,6 +83,13 @@ func Token(value string) string {
 	if len(value) <= maxTokenLength && plainToken.MatchString(value) {
 		return value
 	}
+	return Opaque(value)
+}
+
+func Opaque(value string) string {
+	if value == "" {
+		return ""
+	}
 	sum := sha256.Sum256([]byte(value))
 	return "sha256:" + hex.EncodeToString(sum[:16])
 }
@@ -103,11 +112,12 @@ func Location(flag string, lookup func(string) (string, bool)) (string, bool, er
 	if value, _ := lookup(FileVariable); value != "" {
 		return value, true, nil
 	}
-	home, _ := lookup("HOME")
-	if home == "" {
-		return "", false, errors.New("no home directory to keep run records in; set " + FileVariable)
+	for _, name := range homeVariables {
+		if home, _ := lookup(name); home != "" {
+			return filepath.Join(home, ".dramaturg", "runs.jsonl"), true, nil
+		}
 	}
-	return filepath.Join(home, ".dramaturg", "runs.jsonl"), true, nil
+	return "", false, errors.New("no home directory to keep run records in; set " + FileVariable)
 }
 
 func Append(path string, run Run) error {
@@ -146,9 +156,10 @@ func normalize(run Run) Run {
 	for _, field := range []*string{
 		&run.RunID, &run.Command, &run.CaseID, &run.CaseRevision, &run.Scope, &run.DecisionKind,
 		&run.CaseSchemaVersion, &run.AdviceSchemaVersion, &run.ContractDigest, &run.PlaybookDigest,
-		&run.RunnerLabel, &run.AdviceID,
+		&run.RunnerLabel,
 	} {
 		*field = Token(*field)
 	}
+	run.AdviceID = Opaque(run.AdviceID)
 	return run
 }

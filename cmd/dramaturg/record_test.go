@@ -68,7 +68,7 @@ func TestAssessAppendsARunRecordWithIdentifiersAndNoText(t *testing.T) {
 	want := map[string]any{
 		"schema_version": "v1", "command": "assess", "outcome": "advice", "case_id": "case-acme-export-101",
 		"case_revision": "plan-rev-3", "runner_label": "fake-runner", "runner_invoked": true,
-		"runner_exit_status": float64(0), "advice_valid": true, "advice_id": "adv-acme-export-101-r3",
+		"runner_exit_status": float64(0), "advice_valid": true, "advice_id": record.Opaque("adv-acme-export-101-r3"),
 		"verdict": "recommend", "confidence": "high", "case_schema_version": "v1", "advice_schema_version": "v1",
 	}
 	for name, value := range want {
@@ -228,5 +228,60 @@ func TestAnEmailAddressUsedAsARunnerLabelIsNotStoredAsWritten(t *testing.T) {
 	fields, line := onlyRecord(t, recordPath)
 	if strings.Contains(line, "example.com") || !strings.HasPrefix(fields["runner_label"].(string), "sha256:") {
 		t.Errorf("runner_label = %v", fields["runner_label"])
+	}
+}
+
+func TestAdviceIDChosenByTheRunnerIsRecordedOnlyAsADigest(t *testing.T) {
+	advice, err := os.ReadFile(examplePath(t, "fixed-option-plan.advice.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	smuggled := filepath.Join(t.TempDir(), "advice.json")
+	rewritten := strings.Replace(string(advice), "adv-acme-export-101-r3", "approve-with-fixtures-because-sandbox-is-down", 1)
+	if rewritten == string(advice) {
+		t.Fatal("the example advice id changed")
+	}
+	if err := os.WriteFile(smuggled, []byte(rewritten), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recordPath := filepath.Join(t.TempDir(), "runs.jsonl")
+	runner := fakeRunner(t, "cat >/dev/null; cat '"+smuggled+"'")
+	if code, stderr := assessWithRecord(t, recordPath, "--case", examplePath(t, "fixed-option-plan.case.json"), "--runner", runner); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if _, line := onlyRecord(t, recordPath); strings.Contains(line, "sandbox-is-down") {
+		t.Errorf("record carries the runner's advice id: %s", line)
+	}
+}
+
+func TestAdviceThatCouldNotBeDeliveredIsNotRecordedAsAdvice(t *testing.T) {
+	recordPath := filepath.Join(t.TempDir(), "runs.jsonl")
+	missingDir := filepath.Join(t.TempDir(), "missing", "advice.json")
+	code, _ := assessWithRecord(t, recordPath,
+		"--case", examplePath(t, "fixed-option-plan.case.json"), "--runner", goodRunner(t), "--out", missingDir)
+	if code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	fields, _ := onlyRecord(t, recordPath)
+	if fields["outcome"] != "output_failed" || fields["advice_valid"] != true {
+		t.Errorf("outcome %v, advice_valid %v", fields["outcome"], fields["advice_valid"])
+	}
+}
+
+func TestUsageIsRecordedForARunnerThatReportsItAndThenFails(t *testing.T) {
+	runner := fakeRunner(t, strings.Join([]string{
+		"cat >/dev/null",
+		`printf '{"input_tokens": 900, "cost_usd": 0.01}' >"$DRAMATURG_USAGE_FILE"`,
+		"exit 4",
+	}, "\n"))
+	recordPath := filepath.Join(t.TempDir(), "runs.jsonl")
+	code, _ := assessWithRecord(t, recordPath,
+		"--case", examplePath(t, "fixed-option-plan.case.json"), "--runner", runner, "--work-dir", t.TempDir())
+	if code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	fields, _ := onlyRecord(t, recordPath)
+	if fields["outcome"] != "runner_failed" || fields["input_tokens"] != float64(900) || fields["cost_usd"] != 0.01 {
+		t.Errorf("record %v", fields)
 	}
 }

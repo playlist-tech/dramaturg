@@ -109,6 +109,9 @@ func Run(ctx context.Context, req Request) (Result, error) {
 
 	runErr := cmd.Run()
 	res.RunnerInvoked = cmd.Process != nil
+	if workDir != "" && res.RunnerInvoked {
+		res.Usage = readUsage(filepath.Join(workDir, usageFileName))
+	}
 	stopLeftovers(cmd)
 	if errors.Is(runErr, exec.ErrWaitDelay) {
 		runErr = nil
@@ -130,9 +133,6 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	}
 	status := 0
 	res.ExitStatus = &status
-	if workDir != "" {
-		res.Usage = readUsage(filepath.Join(workDir, usageFileName))
-	}
 
 	output, err := runnerOutput(workDir, stdout)
 	if err != nil {
