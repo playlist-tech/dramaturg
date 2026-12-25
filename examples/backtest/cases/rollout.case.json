@@ -5,7 +5,7 @@
   "blocker_key": "sandbox-access",
   "id": "rollout",
   "revision": "r1",
-  "asked_at": "2026-02-01T09:10:00Z",
+  "asked_at": "2026-02-01T09:15:00Z",
   "question": "Can we enable the new transport before the partner sandbox is available?",
   "options": [
     {

@@ -6,7 +6,7 @@
       "case_id": "rollout",
       "case_revision": "r1",
       "source": "human",
-      "decided_at": "2026-02-01T10:10:00Z",
+      "decided_at": "2026-02-01T10:15:00Z",
       "asked_person_id": "owner-a",
       "human_wait": "1h",
       "option_id": "hold",

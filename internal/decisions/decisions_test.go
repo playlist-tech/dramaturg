@@ -64,6 +64,7 @@ func TestLookupUsesExactScopeIDAndRevision(t *testing.T) {
 }
 
 func TestParseRejectsInvalidDecisionFiles(t *testing.T) {
+	automatic := strings.Replace(choice, `"human"`, `"automatic"`, 1)
 	change := func(from, to string) []byte {
 		return document(strings.Replace(choice, from, to, 1))
 	}
@@ -88,7 +89,9 @@ func TestParseRejectsInvalidDecisionFiles(t *testing.T) {
 		{"blank answer", change(`"option_id":"hold"`, `"answer":" "`), "answer"},
 		{"invalid wait", change("1m", "soon"), "human_wait"},
 		{"negative wait", change("1m", "-1m"), "human_wait"},
-		{"automatic with wait", change(`"human"`, `"automatic"`), "human_wait"},
+		{"automatic with wait", document(automatic), "human_wait"},
+		{"automatic with wait only", document(strings.Replace(automatic, `"asked_person_id":"p1",`, "", 1)), "human_wait"},
+		{"automatic with person only", document(strings.Replace(automatic, `"human_wait":"1m",`, "", 1)), "asked_person_id"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if _, err := decisions.Parse(tt.data); err == nil || !strings.Contains(err.Error(), tt.field) {
@@ -191,6 +194,10 @@ func TestSyntheticCasesKeepLabelsOutOfAssessmentInputs(t *testing.T) {
 	if err := json.Unmarshal(data, &file); err != nil || len(file.Decisions) != len(paths) {
 		t.Fatalf("expected one decision per case, got %d, %v", len(file.Decisions), err)
 	}
+	heldOut := []string{`"outcome"`, `"option_id"`, `"answer"`, `"human_wait"`, `"asked_person_id"`, `"decided_at"`}
+	for _, d := range file.Decisions {
+		heldOut = append(heldOut, d.Answer, d.AskedPersonID, d.DecidedAt.Format(time.RFC3339))
+	}
 	for _, name := range paths {
 		c, err := format.ReadCaseFile(name)
 		if err != nil {
@@ -212,7 +219,7 @@ func TestSyntheticCasesKeepLabelsOutOfAssessmentInputs(t *testing.T) {
 		if err != nil || !bytes.Equal(before, after) {
 			t.Fatalf("lookup modified case %q", c.ID)
 		}
-		for _, s := range []string{d.Answer, d.AskedPersonID, d.DecidedAt.Format(time.RFC3339), `"outcome"`, `"option_id"`, `"human_wait"`} {
+		for _, s := range heldOut {
 			if s != "" && bytes.Contains(before, []byte(s)) {
 				t.Fatalf("%s: found held-out data", c.ID)
 			}
