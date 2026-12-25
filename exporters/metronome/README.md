@@ -11,14 +11,15 @@ import this package and opens no network connections.
 - One `plan_approval` case (`approve` or `send_back`) for each decided plan or plan-amendment
   proposal. Automatic approvals from a workstream's plan gate are recorded with
   `source: "automatic"` and no human wait time.
-- One `ask_<kind>` case for each ask answered by a person. Timed-out, open and superseded asks
-  are skipped.
+- One `ask_<kind>` case for each ask answered by a person (or automatically accepted for
+  deploy retry with `source: "automatic"` and no human wait time). Timed-out, open and
+  superseded asks are skipped.
 - As-of isolation: each `*.case.json` snapshot contains only item details, acceptance
   criteria, proposed slices, prior send-backs and prior answered asks that existed at the
   sequence number when the question was asked. The chosen answer, who was asked (recorded as
   an opaque per-export HMAC-SHA256 `person-...` digest), observed `human_wait` and later
-  follow-up `outcome` (`clean`, `reopened` or `unknown`) are written only to the separate
-  `--decisions-out` file.
+  follow-up `outcome` (`clean`, `reopened`, `reverted` or `unknown`) are written only to the
+  separate `--decisions-out` file.
 
 ## Export from a Metronome event API
 

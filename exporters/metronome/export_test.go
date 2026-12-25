@@ -977,3 +977,168 @@ func TestFetchEventsContinuesWhenServerClampsPageSizeBelowRequestedLimit(t *test
 		t.Fatalf("requests = %d, want paged reads until empty page", requests)
 	}
 }
+
+func TestExportHandlesAutomaticDeployRetryAndPreservesRevertedPriorDecisions(t *testing.T) {
+	basePlan := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "item_added", At: ts("2026-03-08T12:01:00Z"), Actor: "owner",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "workstream": "acme", "title": "Synthetic title",
+				"ref": "https://example.com/work/1", "owner": "owner@example.com",
+			}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "plan_proposed", At: ts("2026-03-08T12:02:00Z"), Actor: "planner",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "approver": "owner@example.com",
+				"slices": []map[string]any{{"title": "Synthetic slice", "repo": "acme/adapter", "criteria": []string{"Check output"}}},
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "plan_approved", At: ts("2026-03-08T12:03:00Z"), Actor: "owner",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "revision": 2, "confirmed_tier": 1, "slice_ids": []string{"I1.1"},
+			}),
+		},
+	}
+
+	for _, redact := range []bool{false, true} {
+		autoEvents := append(append([]metronome.Event{}, basePlan...),
+			metronome.Event{
+				Seq: 4, ID: "E4", Type: "flag_raised", At: ts("2026-03-08T12:04:00Z"), Actor: "deployer",
+				Data: mustRawJSON(t, map[string]any{
+					"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+					"ask": "decide", "owner": "owner@example.com", "question": "Synthetic deploy question",
+				}),
+			},
+			metronome.Event{
+				Seq: 5, ID: "E5", Type: "flag_resolved", At: ts("2026-03-08T12:04:00Z"), Actor: "metronome",
+				Data: mustRawJSON(t, map[string]any{
+					"flag_id":    "F1",
+					"answer":     "run-again: accepted automatically on the recommendation of deploy run R1: input check",
+					"resolution": "answered",
+				}),
+			},
+			metronome.Event{
+				Seq: 6, ID: "E6", Type: "deploy_run_again_accepted", At: ts("2026-03-08T12:04:00Z"), Actor: "metronome",
+				Data: mustRawJSON(t, map[string]any{
+					"item_id": "I1", "flag_id": "F1", "run_id": "R1", "reason": "input check",
+				}),
+			},
+		)
+
+		autoDir := t.TempDir()
+		autoDecPath := filepath.Join(autoDir, "decisions.json")
+		if _, err := metronome.ExportEvents(autoEvents, metronome.Options{Workstream: "acme", Redact: redact}, filepath.Join(autoDir, "cases"), autoDecPath); err != nil {
+			t.Fatalf("auto ExportEvents(redact=%v): %v", redact, err)
+		}
+		var autoFile decisions.File
+		rawAuto, err := os.ReadFile(autoDecPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rawAuto, &autoFile); err != nil {
+			t.Fatal(err)
+		}
+		if len(autoFile.Decisions) != 2 {
+			t.Fatalf("auto decisions len = %d, want 2", len(autoFile.Decisions))
+		}
+		retryDec := autoFile.Decisions[1]
+		if retryDec.Source != "automatic" || retryDec.AskedPersonID != "" || retryDec.HumanWait != "" {
+			t.Fatalf("redact=%v: expected automatic deploy retry without person or wait, got %+v", redact, retryDec)
+		}
+
+		revertEvents := append(append([]metronome.Event{}, basePlan...),
+			metronome.Event{
+				Seq: 4, ID: "E4", Type: "flag_raised", At: ts("2026-03-08T12:04:00Z"), Actor: "deployer",
+				Data: mustRawJSON(t, map[string]any{
+					"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+					"ask": "decide", "owner": "owner@example.com", "question": "Synthetic deploy question",
+				}),
+			},
+			metronome.Event{
+				Seq: 5, ID: "E5", Type: "flag_resolved", At: ts("2026-03-08T12:05:00Z"), Actor: "owner",
+				Data: mustRawJSON(t, map[string]any{
+					"flag_id": "F1", "answer": "revert: restore version", "resolution": "answered",
+				}),
+			},
+			metronome.Event{
+				Seq: 6, ID: "E6", Type: "deploy_revert", At: ts("2026-03-08T12:06:00Z"), Actor: "owner",
+				Data: mustRawJSON(t, map[string]any{
+					"item_id": "I1", "flag_id": "F1", "by": "owner", "reason": "restore version", "reverts": []string{"adapter#1"},
+				}),
+			},
+			metronome.Event{
+				Seq: 7, ID: "E7", Type: "item_done", At: ts("2026-03-08T12:07:00Z"), Actor: "metronome",
+				Data: mustRawJSON(t, map[string]any{"item_id": "I1"}),
+			},
+		)
+
+		revDir := t.TempDir()
+		revDecPath := filepath.Join(revDir, "decisions.json")
+		if _, err := metronome.ExportEvents(revertEvents, metronome.Options{Workstream: "acme", Redact: redact}, filepath.Join(revDir, "cases"), revDecPath); err != nil {
+			t.Fatalf("revert ExportEvents(redact=%v): %v", redact, err)
+		}
+		var revFile decisions.File
+		rawRev, err := os.ReadFile(revDecPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rawRev, &revFile); err != nil {
+			t.Fatal(err)
+		}
+		if len(revFile.Decisions) != 2 {
+			t.Fatalf("revert decisions len = %d, want 2", len(revFile.Decisions))
+		}
+		if revFile.Decisions[0].Outcome != "reverted" {
+			t.Fatalf("redact=%v: original plan outcome = %q, want reverted", redact, revFile.Decisions[0].Outcome)
+		}
+		if revFile.Decisions[1].Outcome != "clean" {
+			t.Fatalf("redact=%v: revert decision outcome = %q, want clean", redact, revFile.Decisions[1].Outcome)
+		}
+	}
+}
+
+func TestDecodeRejectsNonArrayHTTPPagesAndInvalidFileEnvelopes(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty object":      `{}`,
+		"error object":      `{"error":"upstream unavailable"}`,
+		"tail envelope":     `{"events":[],"context":[],"truncated":false}`,
+		"null payload":      `null`,
+		"trailing document": `[][]`,
+	} {
+		t.Run("http_"+name, func(t *testing.T) {
+			client := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			})
+			_, err := metronome.FetchEvents(context.Background(), metronome.HTTPRequest{
+				BaseURL: "https://metronome.example.com",
+				Token:   "test-token",
+				Client:  client,
+			})
+			if err == nil {
+				t.Fatalf("expected FetchEvents to reject HTTP 200 body %s", body)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"empty object":  `{}`,
+		"error object":  `{"error":"bad"}`,
+		"null events":   `{"events":null}`,
+		"unknown field": `{"events":[],"unexpected":1}`,
+		"null top":      `null`,
+	} {
+		t.Run("file_"+name, func(t *testing.T) {
+			path := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := metronome.ReadEventsFile(path); err == nil {
+				t.Fatalf("expected ReadEventsFile to reject %s", body)
+			}
+		})
+	}
+}

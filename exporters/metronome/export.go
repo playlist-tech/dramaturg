@@ -210,7 +210,7 @@ func fetchEventsPage(ctx context.Context, client *http.Client, endpoint, token s
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("Metronome event API returned HTTP %d", resp.StatusCode)
 	}
-	return decodeEventsPayload(body)
+	return decodeEventsArray(body)
 }
 
 func ReadEventsFile(path string) ([]Event, error) {
@@ -231,8 +231,31 @@ func ReadEventsFile(path string) ([]Event, error) {
 }
 
 type tailEnvelope struct {
-	Events  []Event `json:"events"`
-	Context []Event `json:"context"`
+	Events    *[]Event `json:"events"`
+	Context   []Event  `json:"context"`
+	Truncated *bool    `json:"truncated"`
+}
+
+func decodeEventsArray(data []byte) ([]Event, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, errors.New("empty events payload")
+	}
+	if trimmed[0] != '[' {
+		return nil, errors.New("expected JSON array from Metronome event API")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var list []Event
+	if err := dec.Decode(&list); err != nil {
+		return nil, fmt.Errorf("decode events array: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("unexpected trailing JSON data after events array")
+	}
+	if list == nil {
+		return nil, errors.New("expected JSON array of events")
+	}
+	return list, nil
 }
 
 func decodeEventsPayload(data []byte) ([]Event, error) {
@@ -241,24 +264,32 @@ func decodeEventsPayload(data []byte) ([]Event, error) {
 		return nil, errors.New("empty events payload")
 	}
 	if trimmed[0] == '[' {
-		var list []Event
-		if err := json.Unmarshal(trimmed, &list); err != nil {
-			return nil, fmt.Errorf("decode events array: %w", err)
-		}
-		return list, nil
+		return decodeEventsArray(trimmed)
 	}
+	if trimmed[0] != '{' {
+		return nil, errors.New("expected JSON array or events envelope object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
 	var env tailEnvelope
-	if err := json.Unmarshal(trimmed, &env); err != nil {
+	if err := dec.Decode(&env); err != nil {
 		return nil, fmt.Errorf("decode events envelope: %w", err)
 	}
-	bySeq := make(map[int64]Event, len(env.Context)+len(env.Events))
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("unexpected trailing JSON data after events envelope")
+	}
+	if env.Events == nil {
+		return nil, errors.New("events envelope is missing required events array")
+	}
+	events := *env.Events
+	bySeq := make(map[int64]Event, len(env.Context)+len(events))
 	for _, ev := range env.Context {
 		if _, dup := bySeq[ev.Seq]; dup {
 			return nil, fmt.Errorf("duplicate event seq %d", ev.Seq)
 		}
 		bySeq[ev.Seq] = ev
 	}
-	for _, ev := range env.Events {
+	for _, ev := range events {
 		if _, dup := bySeq[ev.Seq]; dup {
 			return nil, fmt.Errorf("duplicate event seq %d", ev.Seq)
 		}
@@ -449,6 +480,7 @@ func normalizeEvents(events []Event) ([]Event, error) {
 type exportedRecord struct {
 	rawWorkstream string
 	itemID        string
+	rawFlagID     string
 	decidedSeq    int64
 	caseDoc       format.Case
 	decision      decisions.Decision
@@ -547,6 +579,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 	openFlags := map[string]*openAsk{}
 	pairedApprovalFlags := map[string]bool{}
 	autoNoticeFlags := map[string]bool{}
+	resolvedAskIdx := map[string]int{}
 	var records []exportedRecord
 
 	ensureItem := func(id string) *itemState {
@@ -562,13 +595,16 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 		return it
 	}
 
-	markItemOutcome := func(itemID string, afterSeq int64, outcome string, onlyIfUnknown bool) {
+	markItemOutcome := func(itemID string, afterSeq int64, excludeFlagID, outcome string, onlyIfUnknown bool) {
 		it := items[itemID]
 		if it == nil {
 			return
 		}
 		for _, idx := range it.decisionIndices {
 			if records[idx].decidedSeq >= afterSeq {
+				continue
+			}
+			if excludeFlagID != "" && records[idx].rawFlagID == excludeFlagID {
 				continue
 			}
 			cur := records[idx].decision.Outcome
@@ -1179,10 +1215,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			records = append(records, exportedRecord{
 				rawWorkstream: open.rawWorkstream,
 				itemID:        open.itemID,
+				rawFlagID:     p.FlagID,
 				decidedSeq:    ev.Seq,
 				caseDoc:       open.caseDoc,
 				decision:      dec,
 			})
+			resolvedAskIdx[p.FlagID] = idx
 			if trimBlank(open.itemID) != "" {
 				it := ensureItem(open.itemID)
 				it.decisionIndices = append(it.decisionIndices, idx)
@@ -1190,6 +1228,25 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 					flagID:   p.FlagID,
 					question: open.rawQuestion,
 					answer:   trimmedAnswer,
+				})
+			}
+
+		case "deploy_run_again_accepted":
+			var p struct {
+				ItemID string `json:"item_id"`
+				FlagID string `json:"flag_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if idx, ok := resolvedAskIdx[p.FlagID]; ok {
+				records[idx].decision.Source = "automatic"
+				records[idx].decision.AskedPersonID = ""
+				records[idx].decision.HumanWait = ""
+			}
+			if it := items[p.ItemID]; it != nil && p.FlagID != "" {
+				it.priorAsks = slices.DeleteFunc(it.priorAsks, func(a priorAnsweredAsk) bool {
+					return a.flagID == p.FlagID
 				})
 			}
 
@@ -1207,18 +1264,34 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.SliceID != "" {
 				if sl := slicesByID[p.SliceID]; sl != nil {
-					markItemOutcome(sl.itemID, ev.Seq, "reopened", false)
+					markItemOutcome(sl.itemID, ev.Seq, "", "reopened", false)
 				} else if prefix, _, ok := strings.Cut(p.SliceID, "."); ok {
-					markItemOutcome(prefix, ev.Seq, "reopened", false)
+					markItemOutcome(prefix, ev.Seq, "", "reopened", false)
 				}
+			}
+
+		case "deploy_revert":
+			var p struct {
+				ItemID string `json:"item_id"`
+				FlagID string `json:"flag_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if trimBlank(p.ItemID) != "" {
+				markItemOutcome(p.ItemID, ev.Seq, p.FlagID, "reverted", false)
 			}
 
 		case "deploy_fix_forward", "release_fix_forward":
 			var p struct {
 				ItemID string `json:"item_id"`
+				FlagID string `json:"flag_id"`
 			}
-			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
-				markItemOutcome(p.ItemID, ev.Seq, "reopened", false)
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if trimBlank(p.ItemID) != "" {
+				markItemOutcome(p.ItemID, ev.Seq, p.FlagID, "reopened", false)
 			}
 
 		case "item_done", "release_done", "deploy_recorded":
@@ -1226,7 +1299,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				ItemID string `json:"item_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
-				markItemOutcome(p.ItemID, ev.Seq, "clean", true)
+				markItemOutcome(p.ItemID, ev.Seq, "", "clean", true)
 			}
 		}
 	}
