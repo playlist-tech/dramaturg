@@ -1,0 +1,46 @@
+{
+  "schema_version": "v1",
+  "id": "case-acme-export-101",
+  "revision": "plan-rev-3",
+  "decision_kind": "plan_approval",
+  "question": "Approve the ledger CSV export slice to verify contract behavior with local fixtures while external sandbox credentials are provisioned?",
+  "scope": "acme-ledger",
+  "asked_at": "2026-03-14T16:20:00Z",
+  "blocker_key": "partner-sandbox-credentials",
+  "options": [
+    {
+      "id": "approve_with_fixtures",
+      "label": "Approve slice using local contract fixtures"
+    },
+    {
+      "id": "wait_for_sandbox",
+      "label": "Wait until live partner sandbox access is granted"
+    },
+    {
+      "id": "send_back",
+      "label": "Send plan back for revision"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "ev-criteria",
+      "label": "acceptance-criteria",
+      "ref": "https://example.com/work/acme-ledger/items/101#criteria",
+      "summary": "Tier-1 export slices may verify wire format against recorded fixtures before live integration."
+    },
+    {
+      "id": "ev-plan",
+      "label": "proposed-plan",
+      "ref": "https://example.com/work/acme-ledger/items/101/plans/3",
+      "summary": "Touches formatter and unit tests only; live transport remains behind an off-by-default flag."
+    }
+  ],
+  "context": "Three sibling export slices are waiting on the same partner sandbox credentials.",
+  "playbook": [
+    {
+      "id": "pb-offline-fixtures",
+      "rule": "Prefer recorded contract fixtures for tier-1 formatting slices when external credentials are pending.",
+      "scope": "acme-ledger"
+    }
+  ]
+}

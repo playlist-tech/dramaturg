@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/advice.schema.json",
+  "title": "Dramaturg Advice",
+  "description": "Versioned assessment output recommending an action or abstaining for one case revision.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "case_id",
+    "case_revision",
+    "verdict",
+    "reason",
+    "confidence"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "case_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "case_revision": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["recommend", "abstain"]
+    },
+    "recommended_option": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "recommended_answer": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": ["low", "medium", "high"]
+    },
+    "evidence_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "missing_facts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "pattern": "\\S"
+      }
+    },
+    "owner_questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["owner", "question"],
+        "properties": {
+          "owner": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "blocker_key": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "candidate_lessons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scope", "summary"],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "verdict": { "const": "abstain" }
+        },
+        "required": ["verdict"]
+      },
+      "then": {
+        "allOf": [
+          { "not": { "required": ["recommended_option"] } },
+          { "not": { "required": ["recommended_answer"] } }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "verdict": { "const": "recommend" }
+        },
+        "required": ["verdict"]
+      },
+      "then": {
+        "oneOf": [
+          {
+            "required": ["recommended_option"],
+            "not": { "required": ["recommended_answer"] }
+          },
+          {
+            "required": ["recommended_answer"],
+            "not": { "required": ["recommended_option"] }
+          }
+        ]
+      }
+    }
+  ]
+}

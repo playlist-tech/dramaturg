@@ -1,0 +1,13 @@
+{
+  "schema_version": "v1",
+  "id": "adv-acme-webhook-204-r1",
+  "case_id": "case-acme-webhook-204",
+  "case_revision": "ask-rev-1",
+  "verdict": "recommend",
+  "recommended_answer": "Use exponential backoff starting at 30 seconds capped at 15 minutes, and retain dead-letter deliveries for 14 days.",
+  "reason": "Matches the service reliability standard for idempotent async notification workers.",
+  "confidence": "medium",
+  "evidence_ids": [
+    "ev-ops-guide"
+  ]
+}
