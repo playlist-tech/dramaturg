@@ -229,3 +229,51 @@ func TestSyntheticCasesKeepLabelsOutOfAssessmentInputs(t *testing.T) {
 		t.Fatalf("missing cases: %v", want)
 	}
 }
+
+func TestDecisionsEnforceStrictRFC3339DateTimeOnDecidedAtAndAskedAt(t *testing.T) {
+	for _, validDecided := range []string{
+		"2026-03-14t16:25:00z",
+		"1990-12-31T23:59:60Z",
+		"1990-12-31t15:59:60-08:00",
+	} {
+		doc := []byte(`{"schema_version":"v1","decisions":[{"case_id":"c1","case_revision":"r1","source":"human","decided_at":"` + validDecided + `","answer":"ok"}]}`)
+		set, err := decisions.Parse(doc)
+		if err != nil {
+			t.Fatalf("expected valid RFC 3339 decided_at %q to pass, got %v", validDecided, err)
+		}
+		c := format.Case{ID: "c1", Revision: "r1", AskedAt: validDecided}
+		if _, err := set.Lookup(c); err != nil {
+			t.Fatalf("Lookup with asked_at=%q and decided_at=%q failed: %v", validDecided, validDecided, err)
+		}
+	}
+
+	nextSecondDoc := []byte(`{"schema_version":"v1","decisions":[{"case_id":"c1","case_revision":"r1","source":"human","decided_at":"1991-01-01T00:00:00Z","human_wait":"1s","answer":"ok"}]}`)
+	nextSecondSet, err := decisions.Parse(nextSecondDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nextSecondSet.Lookup(format.Case{ID: "c1", Revision: "r1", AskedAt: "1990-12-31T23:59:60Z"}); err != nil {
+		t.Fatalf("expected 1s wait from 23:59:60Z leap second to 00:00:00Z to succeed, got %v", err)
+	}
+
+	inLeapDoc := []byte(`{"schema_version":"v1","decisions":[{"case_id":"c1","case_revision":"r1","source":"human","decided_at":"1990-12-31T23:59:60.1Z","answer":"ok"}]}`)
+	inLeapSet, err := decisions.Parse(inLeapDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inLeapSet.Lookup(format.Case{ID: "c1", Revision: "r1", AskedAt: "1990-12-31T23:59:60.9Z"}); err == nil {
+		t.Fatal("expected decided_at 23:59:60.1Z before asked_at 23:59:60.9Z to fail")
+	}
+
+	for _, invalidDecided := range []string{
+		"2026-03-14T16:25:00,5Z",
+		"2026-03-14T6:25:00Z",
+		"1990-12-31T23:58:60Z",
+		"1990-12-31T15:59:60-07:00",
+	} {
+		doc := []byte(`{"schema_version":"v1","decisions":[{"case_id":"c1","case_revision":"r1","source":"human","decided_at":"` + invalidDecided + `","answer":"ok"}]}`)
+		if _, err := decisions.Parse(doc); err == nil || !strings.Contains(err.Error(), "decided_at") {
+			t.Errorf("expected invalid RFC 3339 decided_at %q to fail on decided_at, got %v", invalidDecided, err)
+		}
+	}
+}

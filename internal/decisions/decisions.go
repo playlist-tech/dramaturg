@@ -1,6 +1,7 @@
 package decisions
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,43 @@ type Decision struct {
 	AskedPersonID string    `json:"asked_person_id,omitempty"`
 	HumanWait     string    `json:"human_wait,omitempty"`
 	Outcome       string    `json:"outcome,omitempty"`
+	rawDecidedAt  string
+}
+
+func (d *Decision) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Scope         string `json:"scope,omitempty"`
+		CaseID        string `json:"case_id"`
+		CaseRevision  string `json:"case_revision"`
+		Source        string `json:"source"`
+		DecidedAt     string `json:"decided_at"`
+		OptionID      string `json:"option_id,omitempty"`
+		Answer        string `json:"answer,omitempty"`
+		AskedPersonID string `json:"asked_person_id,omitempty"`
+		HumanWait     string `json:"human_wait,omitempty"`
+		Outcome       string `json:"outcome,omitempty"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	decidedAt, err := format.ParseRFC3339DateTime(raw.DecidedAt)
+	if err != nil {
+		return fmt.Errorf("decided_at: %w", err)
+	}
+	*d = Decision{
+		Scope:         raw.Scope,
+		CaseID:        raw.CaseID,
+		CaseRevision:  raw.CaseRevision,
+		Source:        raw.Source,
+		DecidedAt:     decidedAt,
+		OptionID:      raw.OptionID,
+		Answer:        raw.Answer,
+		AskedPersonID: raw.AskedPersonID,
+		HumanWait:     raw.HumanWait,
+		Outcome:       raw.Outcome,
+		rawDecidedAt:  raw.DecidedAt,
+	}
+	return nil
 }
 
 type key struct {
@@ -78,13 +116,23 @@ func (s Set) Lookup(c format.Case) (Decision, error) {
 		return Decision{}, ErrNotFound
 	}
 	if c.AskedAt != "" {
-		asked, err := time.Parse(time.RFC3339Nano, c.AskedAt)
-		if err != nil || d.DecidedAt.Before(asked) {
-			return Decision{}, errors.New("decided_at must be at or after a valid asked_at")
+		var elapsed time.Duration
+		if d.rawDecidedAt != "" {
+			var err error
+			elapsed, err = format.RFC3339Elapsed(c.AskedAt, d.rawDecidedAt)
+			if err != nil || elapsed < 0 {
+				return Decision{}, errors.New("decided_at must be at or after a valid asked_at")
+			}
+		} else {
+			asked, err := format.ParseRFC3339DateTime(c.AskedAt)
+			if err != nil || d.DecidedAt.Before(asked) {
+				return Decision{}, errors.New("decided_at must be at or after a valid asked_at")
+			}
+			elapsed = d.DecidedAt.Sub(asked)
 		}
 		if d.HumanWait != "" {
 			wait, err := time.ParseDuration(d.HumanWait)
-			if err != nil || wait > d.DecidedAt.Sub(asked) {
+			if err != nil || wait > elapsed {
 				return Decision{}, errors.New("human_wait exceeds time from asked_at to decided_at")
 			}
 		}
