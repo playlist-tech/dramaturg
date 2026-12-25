@@ -1,0 +1,1176 @@
+package metronome_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/playlist-tech/dramaturg/exporters/metronome"
+	"github.com/playlist-tech/dramaturg/internal/backtest"
+	"github.com/playlist-tech/dramaturg/internal/decisions"
+	"github.com/playlist-tech/dramaturg/internal/format"
+	"github.com/playlist-tech/dramaturg/internal/record"
+)
+
+type handlerTransport http.HandlerFunc
+
+func (h handlerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	return rec.Result(), nil
+}
+
+func inMemoryClient(handler http.HandlerFunc) *http.Client {
+	return &http.Client{Transport: handlerTransport(handler)}
+}
+
+func mustRawJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func ts(value string) time.Time {
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		panic(err)
+	}
+	return parsed
+}
+
+func syntheticTrackerHistory(t *testing.T) []metronome.Event {
+	t.Helper()
+	return []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "workstream_created", At: ts("2026-02-10T08:00:00Z"), Actor: "pat@example.com",
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "workstream_created", At: ts("2026-02-10T08:01:00Z"), Actor: "lee@example.com",
+			Data: mustRawJSON(t, map[string]any{"workstream": "other"}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "item_added", At: ts("2026-02-10T08:30:00Z"), Actor: "intake",
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "I1",
+				"ref":            "https://example.com/acme/issues/101",
+				"title":          "Export delivery retries",
+				"intent":         "Persist failed webhook deliveries for replay.",
+				"details":        "Keep payloads encrypted at rest.",
+				"criteria":       []string{"Failed deliveries can be replayed", "Expired records are purged"},
+				"owner":          "pat@example.com",
+				"predicted_tier": 1,
+			}),
+		},
+		{
+			Seq: 4, ID: "E4", Type: "flag_raised", At: ts("2026-02-10T09:00:00Z"), Actor: "runner-plan",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F1",
+				"subject":  map[string]any{"kind": "item", "id": "I1"},
+				"ask":      "decide",
+				"question": "How many days should failed webhook deliveries be retained?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 5, ID: "E5", Type: "flag_resolved", At: ts("2026-02-10T09:12:00Z"), Actor: "pat@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F1",
+				"owner":      "pat@example.com",
+				"answer":     "Retain failed deliveries for 14 days.",
+				"resolution": "answered",
+			}),
+		},
+		{
+			Seq: 6, ID: "E6", Type: "item_updated", At: ts("2026-02-10T09:20:00Z"), Actor: "pat@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I1",
+				"title":    "Export delivery retries",
+				"intent":   "Persist failed webhook deliveries for replay with 14-day TTL.",
+				"details":  "LATER_UPDATE_AFTER_F1_MUST_NOT_LEAK_INTO_F1",
+				"criteria": []string{"Failed deliveries can be replayed for 14 days", "Expired records are purged"},
+			}),
+		},
+		{
+			Seq: 7, ID: "E7", Type: "plan_proposed", At: ts("2026-02-10T09:25:00Z"), Actor: "runner-plan",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":   "I1",
+				"run_id":    "R1",
+				"runner_id": "planner-1",
+				"approver":  "pat@example.com",
+				"source":    "run",
+				"slices": []map[string]any{
+					{
+						"title":    "Add schema and worker in one slice",
+						"repo":     "acme/webhooks",
+						"notes":    "Combines migration and worker.",
+						"criteria": []string{"Migration and worker ship together"},
+					},
+				},
+				"decisions": []map[string]any{
+					{
+						"question": "Use daily batch purge?",
+						"options":  []string{"daily", "hourly"},
+						"assumed":  "daily",
+					},
+				},
+			}),
+		},
+		{
+			Seq: 8, ID: "E8", Type: "flag_raised", At: ts("2026-02-10T09:25:00Z"), Actor: "runner-plan",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F2",
+				"subject":  map[string]any{"kind": "item", "id": "I1"},
+				"ask":      "approve",
+				"question": "Approve the plan for Export delivery retries (1 slices) and confirm tier 1?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 9, ID: "E9", Type: "flag_resolved", At: ts("2026-02-10T09:30:00Z"), Actor: "pat@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F2",
+				"answer":     "closed: the plan was declined",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 10, ID: "E10", Type: "plan_declined", At: ts("2026-02-10T09:30:00Z"), Actor: "pat@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I1",
+				"revision": 7,
+				"reason":   "SEND_BACK_REASON_SPLIT_MIGRATION_FIRST",
+			}),
+		},
+		{
+			Seq: 11, ID: "E11", Type: "plan_proposed", At: ts("2026-02-10T09:40:00Z"), Actor: "runner-plan",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":   "I1",
+				"run_id":    "R2",
+				"runner_id": "planner-1",
+				"approver":  "pat@example.com",
+				"source":    "run",
+				"slices": []map[string]any{
+					{"title": "Add retry table migration", "repo": "acme/webhooks", "criteria": []string{"Table exists"}},
+					{"title": "Add replay worker", "repo": "acme/webhooks", "after": []int{1}, "criteria": []string{"Worker replays failed rows"}},
+				},
+			}),
+		},
+		{
+			Seq: 12, ID: "E12", Type: "flag_raised", At: ts("2026-02-10T09:40:00Z"), Actor: "runner-plan",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F3",
+				"subject":  map[string]any{"kind": "item", "id": "I1"},
+				"ask":      "approve",
+				"question": "Approve the plan for Export delivery retries (2 slices) and confirm tier 1?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 13, ID: "E13", Type: "flag_resolved", At: ts("2026-02-10T09:46:00Z"), Actor: "pat@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F3",
+				"answer":     "plan approved",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 14, ID: "E14", Type: "plan_approved", At: ts("2026-02-10T09:46:00Z"), Actor: "pat@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":        "I1",
+				"revision":       11,
+				"confirmed_tier": 1,
+				"slice_ids":      []string{"I1.1", "I1.2"},
+			}),
+		},
+		{
+			Seq: 15, ID: "E15", Type: "item_done", At: ts("2026-02-10T11:00:00Z"), Actor: "metronome",
+			Data: mustRawJSON(t, map[string]any{"item_id": "I1"}),
+		},
+		{
+			Seq: 16, ID: "E16", Type: "item_added", At: ts("2026-02-10T12:00:00Z"), Actor: "intake",
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "I2",
+				"ref":            "https://example.com/acme/issues/102",
+				"title":          "Update CLI help text",
+				"intent":         "Clarify timeout flag wording.",
+				"criteria":       []string{"Help output names default duration"},
+				"owner":          "sam@example.com",
+				"predicted_tier": 0,
+			}),
+		},
+		{
+			Seq: 17, ID: "E17", Type: "plan_proposed", At: ts("2026-02-10T12:05:00Z"), Actor: "runner-plan",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":   "I2",
+				"run_id":    "R3",
+				"runner_id": "planner-1",
+				"approver":  "sam@example.com",
+				"source":    "run",
+				"slices": []map[string]any{
+					{"title": "Edit usage banner", "repo": "acme/cli", "criteria": []string{"Usage text updated"}},
+				},
+			}),
+		},
+		{
+			Seq: 18, ID: "E18", Type: "flag_raised", At: ts("2026-02-10T12:05:00Z"), Actor: "runner-plan",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F4",
+				"subject":  map[string]any{"kind": "item", "id": "I2"},
+				"ask":      "approve",
+				"question": "Approve the plan for Update CLI help text (1 slices) and confirm tier 0?",
+				"owner":    "sam@example.com",
+			}),
+		},
+		{
+			Seq: 19, ID: "E19", Type: "flag_resolved", At: ts("2026-02-10T12:05:00Z"), Actor: "metronome",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F4",
+				"answer":     "approved automatically by the workstream's plan gate",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 20, ID: "E20", Type: "plan_approved", At: ts("2026-02-10T12:05:00Z"), Actor: "metronome",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":        "I2",
+				"confirmed_tier": 0,
+				"slice_ids":      []string{"I2.1"},
+			}),
+		},
+		{
+			Seq: 21, ID: "E21", Type: "flag_raised", At: ts("2026-02-10T12:05:00Z"), Actor: "metronome",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F5",
+				"subject":  map[string]any{"kind": "item", "id": "I2"},
+				"ask":      "verify",
+				"question": "The plan for Update CLI help text was approved automatically. Answer to acknowledge.",
+				"owner":    "sam@example.com",
+			}),
+		},
+		{
+			Seq: 22, ID: "E22", Type: "plan_auto_approved", At: ts("2026-02-10T12:05:00Z"), Actor: "metronome",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":   "I2",
+				"run_id":    "R3",
+				"tier":      0,
+				"notice_id": "F5",
+			}),
+		},
+		{
+			Seq: 23, ID: "E23", Type: "flag_resolved", At: ts("2026-02-10T12:15:00Z"), Actor: "sam@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F5",
+				"answer":     "sent back",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 24, ID: "E24", Type: "plan_sent_back", At: ts("2026-02-10T12:15:00Z"), Actor: "sam@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":   "I2",
+				"revision":  17,
+				"reason":    "Also update man page generation.",
+				"slice_ids": []string{"I2.1"},
+			}),
+		},
+		{
+			Seq: 25, ID: "E25", Type: "item_added", At: ts("2026-02-10T13:00:00Z"), Actor: "intake",
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "I3",
+				"ref":            "https://example.com/acme/issues/103",
+				"title":          "Switch transport framing",
+				"intent":         "Move framing header to v2.",
+				"criteria":       []string{"Framing v2 passes local suite"},
+				"owner":          "sam@example.com",
+				"predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 26, ID: "E26", Type: "plan_proposed", At: ts("2026-02-10T13:01:00Z"), Actor: "runner-plan",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I3",
+				"approver": "sam@example.com",
+				"slices": []map[string]any{{
+					"title":    "Ship v2 header",
+					"repo":     "acme/transport",
+					"notes":    "SLICE_SPEC_NOTES_FOR_I3_1",
+					"criteria": []string{"v2 active"},
+				}},
+			}),
+		},
+		{
+			Seq: 27, ID: "E27", Type: "plan_approved", At: ts("2026-02-10T13:03:00Z"), Actor: "sam@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":        "I3",
+				"revision":       26,
+				"confirmed_tier": 2,
+				"slice_ids":      []string{"I3.1"},
+			}),
+		},
+		{
+			Seq: 28, ID: "E28", Type: "flag_raised", At: ts("2026-02-10T13:10:00Z"), Actor: "runner-exec",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F6",
+				"subject":  map[string]any{"kind": "slice", "id": "I3.1"},
+				"ask":      "answer",
+				"question": "Keep v1 fallback reader enabled during rollout?",
+				"owner":    "sam@example.com",
+			}),
+		},
+		{
+			Seq: 29, ID: "E29", Type: "flag_resolved", At: ts("2026-02-10T13:14:00Z"), Actor: "sam@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F6",
+				"owner":      "sam@example.com",
+				"answer":     "Disable v1 immediately.",
+				"resolution": "answered",
+			}),
+		},
+		{
+			Seq: 30, ID: "E30", Type: "deploy_fix_forward", At: ts("2026-02-10T14:00:00Z"), Actor: "sam@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I3",
+				"reason":  "Old clients failed without v1 reader.",
+			}),
+		},
+		{
+			Seq: 31, ID: "E31", Type: "flag_raised", At: ts("2026-02-10T14:05:00Z"), Actor: "runner-exec",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F7",
+				"subject":  map[string]any{"kind": "item", "id": "I3"},
+				"ask":      "answer",
+				"question": "Unanswered timed-out question",
+				"owner":    "sam@example.com",
+			}),
+		},
+		{
+			Seq: 32, ID: "E32", Type: "flag_timed_out", At: ts("2026-02-10T15:05:00Z"), Actor: "metronome",
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F7"}),
+		},
+		{
+			Seq: 33, ID: "E33", Type: "item_added", At: ts("2026-02-10T15:10:00Z"), Actor: "intake",
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "other",
+				"item_id":    "I9",
+				"ref":        "https://example.com/other/issues/9",
+				"title":      "Other workstream item",
+				"intent":     "Excluded when filtering to acme.",
+				"owner":      "lee@example.com",
+			}),
+		},
+		{
+			Seq: 34, ID: "E34", Type: "flag_raised", At: ts("2026-02-10T15:11:00Z"), Actor: "runner-other",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F9",
+				"subject":  map[string]any{"kind": "item", "id": "I9"},
+				"ask":      "answer",
+				"question": "Question in other workstream?",
+				"owner":    "lee@example.com",
+			}),
+		},
+		{
+			Seq: 35, ID: "E35", Type: "flag_resolved", At: ts("2026-02-10T15:12:00Z"), Actor: "lee@example.com",
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F9",
+				"answer":     "Yes.",
+				"resolution": "answered",
+			}),
+		},
+	}
+}
+
+func TestExportBuildsCasesAndDecisionsFromPagedEventAPI(t *testing.T) {
+	allEvents := syntheticTrackerHistory(t)
+	var requests int
+	client := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method != http.MethodGet {
+			t.Errorf("method %s, want GET", r.Method)
+		}
+		if r.URL.Path != "/subpath/v1/events" {
+			http.NotFound(w, r)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer test-secret-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 4 {
+			limit = 4
+		}
+		var page []metronome.Event
+		for _, ev := range allEvents {
+			if ev.Seq > after {
+				page = append(page, ev)
+				if len(page) == limit {
+					break
+				}
+			}
+		}
+		if page == nil {
+			page = []metronome.Event{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(page)
+	})
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decisionsPath := filepath.Join(outDir, "decisions.json")
+
+	summary, err := metronome.ExportHTTP(context.Background(), metronome.HTTPRequest{
+		BaseURL:  "https://metronome.example.com/subpath",
+		Token:    "test-secret-token",
+		PageSize: 4,
+		Client:   client,
+		Options: metronome.Options{
+			Workstream: "acme",
+		},
+	}, casesDir, decisionsPath)
+	if err != nil {
+		t.Fatalf("ExportHTTP failed: %v", err)
+	}
+	if requests < 8 {
+		t.Fatalf("expected paged fetches across history, got %d requests", requests)
+	}
+	if summary.CasesWritten != 6 {
+		t.Fatalf("CasesWritten = %d, want 6", summary.CasesWritten)
+	}
+
+	decisionsBytes, err := os.ReadFile(decisionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(decisionsBytes), "pat@example.com") || strings.Contains(string(decisionsBytes), "sam@example.com") {
+		t.Fatalf("decisions file leaked raw person identifiers:\n%s", decisionsBytes)
+	}
+	set, err := decisions.Parse(decisionsBytes)
+	if err != nil {
+		t.Fatalf("decisions.Parse failed: %v", err)
+	}
+
+	entries, err := os.ReadDir(casesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 6 {
+		t.Fatalf("wrote %d case files, want 6", len(entries))
+	}
+
+	byKey := map[string]struct {
+		c   format.Case
+		raw string
+		d   decisions.Decision
+	}{}
+	for _, entry := range entries {
+		path := filepath.Join(casesDir, entry.Name())
+		rawBytes, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := format.ReadCaseFile(path)
+		if err != nil {
+			t.Fatalf("%s invalid case: %v", entry.Name(), err)
+		}
+		if c.Scope != "acme" {
+			t.Fatalf("%s scope = %q, want acme", entry.Name(), c.Scope)
+		}
+		d, err := set.Lookup(c)
+		if err != nil {
+			t.Fatalf("%s missing matching decision: %v", entry.Name(), err)
+		}
+		byKey[c.ID+"@"+c.Revision] = struct {
+			c   format.Case
+			raw string
+			d   decisions.Decision
+		}{c: c, raw: string(rawBytes), d: d}
+	}
+
+	f1, ok := byKey["ask-F1@seq-4"]
+	if !ok {
+		t.Fatalf("missing ask-F1@seq-4 in %v", keysOf(byKey))
+	}
+	if strings.Contains(f1.raw, "LATER_UPDATE_AFTER_F1_MUST_NOT_LEAK_INTO_F1") || strings.Contains(f1.raw, "Retain failed deliveries for 14 days.") {
+		t.Errorf("ask-F1 leaked post-ask data:\n%s", f1.raw)
+	}
+	if strings.Contains(f1.raw, "pat@example.com") {
+		t.Errorf("ask-F1 leaked raw owner email:\n%s", f1.raw)
+	}
+	if f1.d.Source != "human" || (f1.d.HumanWait != "12m0s" && f1.d.HumanWait != "12m") || f1.d.Answer != "Retain failed deliveries for 14 days." {
+		t.Errorf("ask-F1 decision = %+v", f1.d)
+	}
+	if !strings.HasPrefix(f1.d.AskedPersonID, "person-") {
+		t.Errorf("ask-F1 AskedPersonID = %q, want opaque person-* digest", f1.d.AskedPersonID)
+	}
+
+	planDeclined, ok := byKey["plan-I1@seq-7"]
+	if !ok {
+		t.Fatalf("missing plan-I1@seq-7 in %v", keysOf(byKey))
+	}
+	if strings.Contains(planDeclined.raw, "SEND_BACK_REASON_SPLIT_MIGRATION_FIRST") {
+		t.Errorf("plan-I1@seq-7 leaked its own send-back reason:\n%s", planDeclined.raw)
+	}
+	if planDeclined.d.OptionID != "send_back" || planDeclined.d.Source != "human" {
+		t.Errorf("plan-I1@seq-7 decision = %+v, want human send_back", planDeclined.d)
+	}
+
+	planApproved, ok := byKey["plan-I1@seq-11"]
+	if !ok {
+		t.Fatalf("missing plan-I1@seq-11 in %v", keysOf(byKey))
+	}
+	if !strings.Contains(planApproved.raw, "SEND_BACK_REASON_SPLIT_MIGRATION_FIRST") {
+		t.Errorf("plan-I1@seq-11 should carry the prior send-back known at seq 11:\n%s", planApproved.raw)
+	}
+	if planApproved.d.OptionID != "approve" || planApproved.d.Outcome != "clean" {
+		t.Errorf("plan-I1@seq-11 decision = %+v, want approve with clean outcome", planApproved.d)
+	}
+
+	autoPlan, ok := byKey["plan-I2@seq-17"]
+	if !ok {
+		t.Fatalf("missing plan-I2@seq-17 in %v", keysOf(byKey))
+	}
+	if autoPlan.d.Source != "automatic" || autoPlan.d.OptionID != "approve" || autoPlan.d.AskedPersonID != "" || autoPlan.d.HumanWait != "" || autoPlan.d.Outcome != "reopened" {
+		t.Errorf("plan-I2@seq-17 automatic decision = %+v, want automatic approve with empty wait/person and reopened outcome", autoPlan.d)
+	}
+
+	sliceAsk, ok := byKey["ask-F6@seq-28"]
+	if !ok {
+		t.Fatalf("missing ask-F6@seq-28 in %v", keysOf(byKey))
+	}
+	if !strings.Contains(sliceAsk.raw, "SLICE_SPEC_NOTES_FOR_I3_1") {
+		t.Errorf("ask-F6@seq-28 missing slice context from approved plan:\n%s", sliceAsk.raw)
+	}
+	if sliceAsk.d.Outcome != "reopened" {
+		t.Errorf("ask-F6@seq-28 outcome = %q, want reopened after deploy_fix_forward", sliceAsk.d.Outcome)
+	}
+}
+
+func keysOf[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestExportRedactsAllFreeTextAndIdentifiersWhenRequested(t *testing.T) {
+	canaries := []string{
+		"CANARY_WORKSTREAM",
+		"CANARY_ITEM_ID",
+		"https://internal.example.com/secret-ticket/77",
+		"CANARY_TITLE_TEXT",
+		"CANARY_INTENT_TEXT",
+		"CANARY_DETAILS_TEXT",
+		"CANARY_CRITERION_ONE",
+		"CANARY_SLICE_TITLE",
+		"canary-org/canary-repo",
+		"CANARY_SLICE_NOTES",
+		"CANARY_ASSUMED_DECISION",
+		"CANARY_ASK_QUESTION",
+		"CANARY_HUMAN_ANSWER",
+		"CANARY_SEND_BACK_REASON",
+		"canary.person@example.com",
+	}
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "workstream_created", At: ts("2026-02-11T08:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "CANARY_WORKSTREAM"}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "item_added", At: ts("2026-02-11T08:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "CANARY_WORKSTREAM",
+				"item_id":        "CANARY_ITEM_ID",
+				"ref":            "https://internal.example.com/secret-ticket/77",
+				"title":          "CANARY_TITLE_TEXT",
+				"intent":         "CANARY_INTENT_TEXT",
+				"details":        "CANARY_DETAILS_TEXT",
+				"criteria":       []string{"CANARY_CRITERION_ONE", "\ufeff"},
+				"owner":          "canary.person@example.com",
+				"predicted_tier": 1,
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "flag_raised", At: ts("2026-02-11T08:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F_CANARY",
+				"subject":  map[string]any{"kind": "item", "id": "CANARY_ITEM_ID"},
+				"ask":      "answer",
+				"question": "CANARY_ASK_QUESTION",
+				"owner":    "canary.person@example.com",
+			}),
+		},
+		{
+			Seq: 4, ID: "E4", Type: "flag_resolved", At: ts("2026-02-11T08:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F_CANARY",
+				"answer":     "CANARY_HUMAN_ANSWER",
+				"resolution": "answered",
+			}),
+		},
+		{
+			Seq: 5, ID: "E5", Type: "plan_proposed", At: ts("2026-02-11T08:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "CANARY_ITEM_ID",
+				"approver": "canary.person@example.com",
+				"slices": []map[string]any{
+					{
+						"title":    "CANARY_SLICE_TITLE",
+						"repo":     "canary-org/canary-repo",
+						"notes":    "CANARY_SLICE_NOTES",
+						"criteria": []string{"CANARY_CRITERION_ONE"},
+					},
+				},
+				"decisions": []map[string]any{
+					{"question": "CANARY_ASSUMED_DECISION", "assumed": "CANARY_ASSUMED_DECISION"},
+				},
+			}),
+		},
+		{
+			Seq: 6, ID: "E6", Type: "plan_declined", At: ts("2026-02-11T08:12:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "CANARY_ITEM_ID",
+				"revision": 5,
+				"reason":   "CANARY_SEND_BACK_REASON",
+			}),
+		},
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decisionsPath := filepath.Join(outDir, "decisions.json")
+
+	res, err := metronome.ExportEvents(events, metronome.Options{
+		Workstream: "CANARY_WORKSTREAM",
+		Redact:     true,
+	}, casesDir, decisionsPath)
+	if err != nil {
+		t.Fatalf("ExportEvents failed: %v", err)
+	}
+	if res.CasesWritten != 2 {
+		t.Fatalf("CasesWritten = %d, want 2", res.CasesWritten)
+	}
+
+	decBytes, err := os.ReadFile(decisionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, canary := range canaries {
+		if strings.Contains(string(decBytes), canary) {
+			t.Errorf("redacted decisions.json leaked %q:\n%s", canary, decBytes)
+		}
+	}
+	set, err := decisions.Parse(decBytes)
+	if err != nil {
+		t.Fatalf("redacted decisions invalid: %v", err)
+	}
+
+	entries, err := os.ReadDir(casesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		for _, canary := range canaries {
+			if strings.Contains(entry.Name(), canary) {
+				t.Errorf("redacted filename %q leaked %q", entry.Name(), canary)
+			}
+		}
+		path := filepath.Join(casesDir, entry.Name())
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, canary := range canaries {
+			if strings.Contains(string(raw), canary) {
+				t.Errorf("redacted case %s leaked %q:\n%s", entry.Name(), canary, raw)
+			}
+		}
+		c, err := format.ReadCaseFile(path)
+		if err != nil {
+			t.Fatalf("redacted case %s invalid: %v", entry.Name(), err)
+		}
+		if _, err := set.Lookup(c); err != nil {
+			t.Fatalf("redacted lookup %s failed: %v", entry.Name(), err)
+		}
+	}
+}
+
+func TestExportRefusesCleartextRemoteTokenRedirectsAndStuckPagination(t *testing.T) {
+	outDir := t.TempDir()
+	_, err := metronome.ExportHTTP(context.Background(), metronome.HTTPRequest{
+		BaseURL: "http://example.com",
+		Token:   "super-secret-bearer-value",
+	}, filepath.Join(outDir, "cases"), filepath.Join(outDir, "decisions.json"))
+	if err == nil {
+		t.Fatal("expected cleartext remote HTTP with bearer token to be rejected")
+	}
+	if strings.Contains(err.Error(), "super-secret-bearer-value") {
+		t.Fatalf("error leaked secret token: %v", err)
+	}
+
+	redirectClient := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://other.example.com/v1/events", http.StatusFound)
+	})
+	_, err = metronome.ExportHTTP(context.Background(), metronome.HTTPRequest{
+		BaseURL: "https://metronome.example.com",
+		Token:   "super-secret-bearer-value",
+		Client:  redirectClient,
+	}, filepath.Join(outDir, "cases2"), filepath.Join(outDir, "decisions2.json"))
+	if err == nil || !strings.Contains(err.Error(), "redirect") {
+		t.Fatalf("expected HTTP redirect on event API to be refused, got %v", err)
+	}
+	if strings.Contains(err.Error(), "super-secret-bearer-value") {
+		t.Fatalf("redirect error leaked secret token: %v", err)
+	}
+
+	stuckClient := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"seq":1,"id":"E1","type":"workstream_created","at":"2026-02-10T08:00:00Z","data":{"workstream":"acme"}}]`))
+	})
+	_, err = metronome.ExportHTTP(context.Background(), metronome.HTTPRequest{
+		BaseURL:  "http://127.0.0.1:8080",
+		Token:    "local-token",
+		PageSize: 1,
+		Client:   stuckClient,
+	}, filepath.Join(outDir, "cases3"), filepath.Join(outDir, "decisions3.json"))
+	if err == nil || !strings.Contains(err.Error(), "advance") {
+		t.Fatalf("expected non-advancing pagination error, got %v", err)
+	}
+}
+
+func TestReadEventsFileAcceptsTailEnvelopeAndSanitizesPathTraversal(t *testing.T) {
+	envelope := map[string]any{
+		"context": []map[string]any{
+			{
+				"seq": 1, "id": "E1", "type": "workstream_created", "at": "2026-02-12T08:00:00Z",
+				"data": map[string]any{"workstream": "acme"},
+			},
+			{
+				"seq": 2, "id": "E2", "type": "item_added", "at": "2026-02-12T08:01:00Z",
+				"data": map[string]any{
+					"workstream": "acme",
+					"item_id":    "../../outside-item",
+					"ref":        "\ufeff",
+					"title":      "Check path safety",
+					"intent":     "Ensure untrusted IDs cannot escape casesDir.",
+					"owner":      "pat@example.com",
+				},
+			},
+		},
+		"events": []map[string]any{
+			{
+				"seq": 3, "id": "E3", "type": "flag_raised", "at": "2026-02-12T08:02:00Z",
+				"data": map[string]any{
+					"flag_id":  "../../outside-flag",
+					"subject":  map[string]any{"kind": "item", "id": "../../outside-item"},
+					"ask":      "answer",
+					"question": "Does this stay inside casesDir?",
+					"owner":    "pat@example.com",
+				},
+			},
+			{
+				"seq": 4, "id": "E4", "type": "item_owner_changed", "at": "2026-02-12T08:02:30Z",
+				"data": map[string]any{
+					"item_id": "../../outside-item",
+					"owner":   "sam@example.com",
+					"flags":   []string{"../../outside-flag"},
+				},
+			},
+			{
+				"seq": 5, "id": "E5", "type": "flag_resolved", "at": "2026-02-12T08:03:00Z",
+				"data": map[string]any{
+					"flag_id":    "../../outside-flag",
+					"answer":     "Yes.",
+					"resolution": "answered",
+				},
+			},
+		},
+	}
+
+	root := t.TempDir()
+	eventsPath := filepath.Join(root, "tail.json")
+	rawEnv, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, rawEnv, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	events, err := metronome.ReadEventsFile(eventsPath)
+	if err != nil {
+		t.Fatalf("ReadEventsFile failed: %v", err)
+	}
+
+	casesDir := filepath.Join(root, "nested", "cases")
+	decisionsPath := filepath.Join(root, "nested", "decisions.json")
+
+	res, err := metronome.ExportEvents(events, metronome.Options{}, casesDir, decisionsPath)
+	if err != nil {
+		t.Fatalf("ExportEvents failed: %v", err)
+	}
+	if res.CasesWritten != 1 {
+		t.Fatalf("CasesWritten = %d, want 1", res.CasesWritten)
+	}
+	entries, err := os.ReadDir(casesDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %v, err = %v", entries, err)
+	}
+	c, err := format.ReadCaseFile(filepath.Join(casesDir, entries[0].Name()))
+	if err != nil {
+		t.Fatalf("exported case invalid: %v", err)
+	}
+	if strings.Contains(c.ID, "..") || strings.Contains(c.ID, "/") {
+		t.Fatalf("unsafe case ID %q", c.ID)
+	}
+}
+
+func TestOpaquePersonIDsAndRedactedPlaceholdersUsePerExportHMACKeyByDefault(t *testing.T) {
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "item_added", At: ts("2026-02-14T08:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I1", "ref": "https://example.com/1",
+				"title": "First", "intent": "Check HMAC", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "flag_raised", At: ts("2026-02-14T08:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+				"ask": "answer", "question": "Proceed?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "flag_resolved", At: ts("2026-02-14T08:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F1", "answer": "Yes", "resolution": "answered",
+			}),
+		},
+	}
+
+	dir1, dir2 := t.TempDir(), t.TempDir()
+	dec1 := filepath.Join(dir1, "decisions.json")
+	dec2 := filepath.Join(dir2, "decisions.json")
+	if _, err := metronome.ExportEvents(events, metronome.Options{Redact: true}, filepath.Join(dir1, "cases"), dec1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := metronome.ExportEvents(events, metronome.Options{Redact: true}, filepath.Join(dir2, "cases"), dec2); err != nil {
+		t.Fatal(err)
+	}
+	raw1, err := os.ReadFile(dec1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw2, err := os.ReadFile(dec2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw1) == string(raw2) {
+		t.Fatalf("expected distinct per-export HMAC digests across unkeyed runs, got identical:\n%s", raw1)
+	}
+}
+
+func TestExportedDatasetRunsDirectlyThroughBacktest(t *testing.T) {
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decisionsPath := filepath.Join(outDir, "decisions.json")
+	resultsDir := filepath.Join(outDir, "results")
+
+	expSummary, err := metronome.ExportEvents(syntheticTrackerHistory(t), metronome.Options{Workstream: "acme"}, casesDir, decisionsPath)
+	if err != nil {
+		t.Fatalf("ExportEvents: %v", err)
+	}
+	if expSummary.CasesWritten != 6 {
+		t.Fatalf("CasesWritten = %d, want 6", expSummary.CasesWritten)
+	}
+
+	btSummary, err := backtest.Run(context.Background(), backtest.Config{
+		CasesDir:      casesDir,
+		DecisionsFile: decisionsPath,
+		OutDir:        resultsDir,
+		Invoke: func(_ context.Context, c format.Case, judge bool) (format.Advice, record.Run) {
+			adv := format.Advice{
+				SchemaVersion: format.SchemaVersionV1,
+				CaseID:        c.ID,
+				CaseRevision:  c.Revision,
+				Verdict:       format.VerdictRecommend,
+				Reason:        "Supported by case evidence.",
+				Confidence:    format.ConfidenceHigh,
+			}
+			if judge {
+				adv.RecommendedOption = "agree"
+			} else if len(c.Options) > 0 {
+				adv.RecommendedOption = c.Options[0].ID
+			} else {
+				adv.RecommendedAnswer = "Retain failed deliveries for 14 days."
+			}
+			return adv, record.Run{
+				RunID:       record.NewRunID(),
+				Outcome:     record.OutcomeAdvice,
+				AdviceValid: true,
+				Verdict:     adv.Verdict,
+				Confidence:  adv.Confidence,
+				DurationMS:  15,
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("backtest.Run over exported dataset failed: %v", err)
+	}
+	if btSummary.Completed != 6 || btSummary.Failed != 0 {
+		t.Fatalf("backtest summary = %+v, want Completed=6 Failed=0", btSummary)
+	}
+}
+
+func TestFetchEventsContinuesWhenServerClampsPageSizeBelowRequestedLimit(t *testing.T) {
+	allEvents := syntheticTrackerHistory(t)
+	var requests int
+	serverClampedClient := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		var page []metronome.Event
+		for _, ev := range allEvents {
+			if ev.Seq > after {
+				page = append(page, ev)
+				if len(page) == 3 {
+					break
+				}
+			}
+		}
+		if page == nil {
+			page = []metronome.Event{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(page)
+	})
+
+	events, err := metronome.FetchEvents(context.Background(), metronome.HTTPRequest{
+		BaseURL:  "https://metronome.example.com",
+		Token:    "test-token",
+		PageSize: 500,
+		Client:   serverClampedClient,
+	})
+	if err != nil {
+		t.Fatalf("FetchEvents failed: %v", err)
+	}
+	if len(events) != len(allEvents) {
+		t.Fatalf("fetched %d events when server clamped limit to 3 (requested 500), want all %d", len(events), len(allEvents))
+	}
+	if requests < 12 {
+		t.Fatalf("requests = %d, want paged reads until empty page", requests)
+	}
+}
+
+func TestExportHandlesAutomaticDeployRetryAndPreservesRevertedPriorDecisions(t *testing.T) {
+	basePlan := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "item_added", At: ts("2026-03-08T12:01:00Z"), Actor: "owner",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "workstream": "acme", "title": "Synthetic title",
+				"ref": "https://example.com/work/1", "owner": "owner@example.com",
+			}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "plan_proposed", At: ts("2026-03-08T12:02:00Z"), Actor: "planner",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "approver": "owner@example.com",
+				"slices": []map[string]any{{"title": "Synthetic slice", "repo": "acme/adapter", "criteria": []string{"Check output"}}},
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "plan_approved", At: ts("2026-03-08T12:03:00Z"), Actor: "owner",
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "revision": 2, "confirmed_tier": 1, "slice_ids": []string{"I1.1"},
+			}),
+		},
+	}
+
+	for _, redact := range []bool{false, true} {
+		autoEvents := append(append([]metronome.Event{}, basePlan...),
+			metronome.Event{
+				Seq: 4, ID: "E4", Type: "flag_raised", At: ts("2026-03-08T12:04:00Z"), Actor: "deployer",
+				Data: mustRawJSON(t, map[string]any{
+					"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+					"ask": "decide", "owner": "owner@example.com", "question": "Synthetic deploy question",
+				}),
+			},
+			metronome.Event{
+				Seq: 5, ID: "E5", Type: "flag_resolved", At: ts("2026-03-08T12:04:00Z"), Actor: "metronome",
+				Data: mustRawJSON(t, map[string]any{
+					"flag_id":    "F1",
+					"answer":     "run-again: accepted automatically on the recommendation of deploy run R1: input check",
+					"resolution": "answered",
+				}),
+			},
+			metronome.Event{
+				Seq: 6, ID: "E6", Type: "deploy_run_again_accepted", At: ts("2026-03-08T12:04:00Z"), Actor: "metronome",
+				Data: mustRawJSON(t, map[string]any{
+					"item_id": "I1", "flag_id": "F1", "run_id": "R1", "reason": "input check",
+				}),
+			},
+		)
+
+		autoDir := t.TempDir()
+		autoDecPath := filepath.Join(autoDir, "decisions.json")
+		if _, err := metronome.ExportEvents(autoEvents, metronome.Options{Workstream: "acme", Redact: redact}, filepath.Join(autoDir, "cases"), autoDecPath); err != nil {
+			t.Fatalf("auto ExportEvents(redact=%v): %v", redact, err)
+		}
+		var autoFile decisions.File
+		rawAuto, err := os.ReadFile(autoDecPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rawAuto, &autoFile); err != nil {
+			t.Fatal(err)
+		}
+		if len(autoFile.Decisions) != 2 {
+			t.Fatalf("auto decisions len = %d, want 2", len(autoFile.Decisions))
+		}
+		retryDec := autoFile.Decisions[1]
+		if retryDec.Source != "automatic" || retryDec.AskedPersonID != "" || retryDec.HumanWait != "" {
+			t.Fatalf("redact=%v: expected automatic deploy retry without person or wait, got %+v", redact, retryDec)
+		}
+
+		revertEvents := append(append([]metronome.Event{}, basePlan...),
+			metronome.Event{
+				Seq: 4, ID: "E4", Type: "flag_raised", At: ts("2026-03-08T12:04:00Z"), Actor: "deployer",
+				Data: mustRawJSON(t, map[string]any{
+					"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+					"ask": "decide", "owner": "owner@example.com", "question": "Synthetic deploy question",
+				}),
+			},
+			metronome.Event{
+				Seq: 5, ID: "E5", Type: "flag_resolved", At: ts("2026-03-08T12:05:00Z"), Actor: "owner",
+				Data: mustRawJSON(t, map[string]any{
+					"flag_id": "F1", "answer": "revert: restore version", "resolution": "answered",
+				}),
+			},
+			metronome.Event{
+				Seq: 6, ID: "E6", Type: "deploy_revert", At: ts("2026-03-08T12:06:00Z"), Actor: "owner",
+				Data: mustRawJSON(t, map[string]any{
+					"item_id": "I1", "flag_id": "F1", "by": "owner", "reason": "restore version", "reverts": []string{"adapter#1"},
+				}),
+			},
+			metronome.Event{
+				Seq: 7, ID: "E7", Type: "item_done", At: ts("2026-03-08T12:07:00Z"), Actor: "metronome",
+				Data: mustRawJSON(t, map[string]any{"item_id": "I1"}),
+			},
+		)
+
+		revDir := t.TempDir()
+		revDecPath := filepath.Join(revDir, "decisions.json")
+		if _, err := metronome.ExportEvents(revertEvents, metronome.Options{Workstream: "acme", Redact: redact}, filepath.Join(revDir, "cases"), revDecPath); err != nil {
+			t.Fatalf("revert ExportEvents(redact=%v): %v", redact, err)
+		}
+		var revFile decisions.File
+		rawRev, err := os.ReadFile(revDecPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rawRev, &revFile); err != nil {
+			t.Fatal(err)
+		}
+		if len(revFile.Decisions) != 2 {
+			t.Fatalf("revert decisions len = %d, want 2", len(revFile.Decisions))
+		}
+		if revFile.Decisions[0].Outcome != "reverted" {
+			t.Fatalf("redact=%v: original plan outcome = %q, want reverted", redact, revFile.Decisions[0].Outcome)
+		}
+		if revFile.Decisions[1].Outcome != "clean" {
+			t.Fatalf("redact=%v: revert decision outcome = %q, want clean", redact, revFile.Decisions[1].Outcome)
+		}
+	}
+}
+
+func TestDecodeRejectsNonArrayHTTPPagesAndInvalidFileEnvelopes(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty object":      `{}`,
+		"error object":      `{"error":"upstream unavailable"}`,
+		"tail envelope":     `{"events":[],"context":[],"truncated":false}`,
+		"null payload":      `null`,
+		"trailing document": `[][]`,
+	} {
+		t.Run("http_"+name, func(t *testing.T) {
+			client := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			})
+			_, err := metronome.FetchEvents(context.Background(), metronome.HTTPRequest{
+				BaseURL: "https://metronome.example.com",
+				Token:   "test-token",
+				Client:  client,
+			})
+			if err == nil {
+				t.Fatalf("expected FetchEvents to reject HTTP 200 body %s", body)
+			}
+		})
+	}
+
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"empty object":  `{}`,
+		"error object":  `{"error":"bad"}`,
+		"null events":   `{"events":null}`,
+		"unknown field": `{"events":[],"unexpected":1}`,
+		"null top":      `null`,
+	} {
+		t.Run("file_"+name, func(t *testing.T) {
+			path := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".json")
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := metronome.ReadEventsFile(path); err == nil {
+				t.Fatalf("expected ReadEventsFile to reject %s", body)
+			}
+		})
+	}
+}
+
+func TestRejectsTruncatedTailSnapshotsAndUnresolvedItemWorkstreams(t *testing.T) {
+	dir := t.TempDir()
+	truncatedPath := filepath.Join(dir, "truncated-tail.json")
+	truncatedBody := `{"truncated":true,"context":[{"seq":2,"id":"E2","type":"flag_raised","at":"2026-03-08T12:02:00Z","data":{"flag_id":"F1","subject":{"kind":"item","id":"I1"},"ask":"decide","question":"Q?"}}],"events":[{"seq":3,"id":"E3","type":"flag_resolved","at":"2026-03-08T12:03:00Z","data":{"flag_id":"F1","resolution":"answered","answer":"A"}}]}`
+	if err := os.WriteFile(truncatedPath, []byte(truncatedBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := metronome.ReadEventsFile(truncatedPath); err == nil || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("expected ReadEventsFile to reject truncated tail envelope, got %v", err)
+	}
+
+	partialEvents := []metronome.Event{
+		{
+			Seq: 2, ID: "E2", Type: "flag_raised", At: ts("2026-03-08T12:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+				"ask": "decide", "question": "Q?", "owner": "owner@example.com",
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "flag_resolved", At: ts("2026-03-08T12:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F1", "resolution": "answered", "answer": "A",
+			}),
+		},
+	}
+	_, err := metronome.ExportEvents(partialEvents, metronome.Options{Workstream: "default"}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+	if err == nil {
+		t.Fatal("expected ExportEvents to reject ask on unresolved item without item_added context rather than defaulting to default workstream")
+	}
+}

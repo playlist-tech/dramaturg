@@ -128,20 +128,36 @@ func TestProductionCodeImportsNoNetworkPackages(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+		if entry.IsDir() || !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+		inExporter := strings.HasPrefix(slashRel, "exporters/") || strings.HasPrefix(slashRel, "cmd/dramaturg-metronome-export/")
+		if inExporter {
 			return nil
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
 		if err != nil {
 			return err
 		}
+		isTest := strings.HasSuffix(path, "_test.go")
 		for _, spec := range file.Imports {
 			name, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
 				return err
 			}
-			if name == "net" || strings.HasPrefix(name, "net/") {
-				t.Errorf("%s imports %s", path, name)
+			if name == "github.com/playlist-tech/dramaturg/exporters" ||
+				strings.HasPrefix(name, "github.com/playlist-tech/dramaturg/exporters/") ||
+				name == "github.com/playlist-tech/dramaturg/cmd/dramaturg-metronome-export" ||
+				strings.HasPrefix(name, "github.com/playlist-tech/dramaturg/cmd/dramaturg-metronome-export/") {
+				t.Errorf("core file %s imports exporter package %s", slashRel, name)
+			}
+			if !isTest && (name == "net" || strings.HasPrefix(name, "net/")) {
+				t.Errorf("core production file %s imports %s", slashRel, name)
 			}
 		}
 		return nil
