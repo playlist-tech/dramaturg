@@ -30,6 +30,7 @@ Each case lands in exactly one group, and the groups add up to the cases of the 
 | Disagreed | the recommendation was compared and did not agree. |
 | Abstained | Dramaturg declined to recommend. |
 | Failed | no valid advice was produced. |
+| Comparison abstained | a free-text answer was compared with the person's answer and the comparison declined to judge. |
 | Not scored | there was no decision to compare with. |
 
 Every rate is a share of all the cases of that kind. Abstentions, failures and unscored cases

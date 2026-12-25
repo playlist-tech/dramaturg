@@ -54,15 +54,16 @@ type Report struct {
 }
 
 type Kind struct {
-	DecisionKind string `json:"decision_kind"`
-	Cases        int    `json:"cases"`
-	EnoughData   bool   `json:"enough_data"`
-	ExactMatch   Group  `json:"exact_match"`
-	JudgedMatch  Group  `json:"judged_match"`
-	Disagreed    Group  `json:"disagreed"`
-	Abstained    Group  `json:"abstained"`
-	Failed       Group  `json:"failed"`
-	NotScored    Group  `json:"not_scored"`
+	DecisionKind        string `json:"decision_kind"`
+	Cases               int    `json:"cases"`
+	EnoughData          bool   `json:"enough_data"`
+	ExactMatch          Group  `json:"exact_match"`
+	JudgedMatch         Group  `json:"judged_match"`
+	Disagreed           Group  `json:"disagreed"`
+	Abstained           Group  `json:"abstained"`
+	Failed              Group  `json:"failed"`
+	ComparisonAbstained Group  `json:"comparison_abstained"`
+	NotScored           Group  `json:"not_scored"`
 }
 
 type Group struct {
@@ -161,6 +162,9 @@ func readResult(path string) (backtest.Result, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&result); err != nil {
 		return result, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return result, errors.New("data after the result object")
 	}
 	return result, check(result)
 }
@@ -320,6 +324,8 @@ func kinds(results []backtest.Result, minCases int) []Kind {
 			kind.Abstained.Count++
 		case result.Status == backtest.StatusFailed:
 			kind.Failed.Count++
+		case result.JudgeRunID != "":
+			kind.ComparisonAbstained.Count++
 		default:
 			kind.NotScored.Count++
 		}
@@ -328,7 +334,7 @@ func kinds(results []backtest.Result, minCases int) []Kind {
 	for _, kind := range byKind {
 		kind.EnoughData = kind.Cases >= minCases
 		if kind.EnoughData {
-			for _, group := range []*Group{&kind.ExactMatch, &kind.JudgedMatch, &kind.Disagreed, &kind.Abstained, &kind.Failed, &kind.NotScored} {
+			for _, group := range []*Group{&kind.ExactMatch, &kind.JudgedMatch, &kind.Disagreed, &kind.Abstained, &kind.Failed, &kind.ComparisonAbstained, &kind.NotScored} {
 				rate := float64(group.Count) / float64(kind.Cases)
 				group.Rate = &rate
 			}
