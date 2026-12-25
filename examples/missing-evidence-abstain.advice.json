@@ -1,0 +1,13 @@
+{
+  "schema_version": "v1",
+  "id": "adv-acme-migration-309-r1",
+  "case_id": "case-acme-migration-309",
+  "case_revision": "plan-rev-1",
+  "verdict": "abstain",
+  "reason": "Destructive column removal cannot be assessed without reader verification and rollback evidence.",
+  "confidence": "low",
+  "missing_facts": [
+    "Confirmation that all deployed readers stopped querying invoice_status in the prior release",
+    "Rollback and backup recovery procedure for acme-invoicing"
+  ]
+}

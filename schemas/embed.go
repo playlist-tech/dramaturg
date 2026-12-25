@@ -1,0 +1,9 @@
+package schemas
+
+import _ "embed"
+
+//go:embed case.schema.json
+var CaseSchemaJSON []byte
+
+//go:embed advice.schema.json
+var AdviceSchemaJSON []byte

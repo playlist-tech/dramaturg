@@ -1,0 +1,442 @@
+package format_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/playlist-tech/dramaturg/internal/format"
+	"github.com/playlist-tech/dramaturg/schemas"
+)
+
+func TestCaseValidationAcceptsFixedOptionAndFreeTextCases(t *testing.T) {
+	fixedJSON := []byte(`{
+		"schema_version": "v1",
+		"id": "case-acme-101",
+		"revision": "rev-4",
+		"decision_kind": "plan_approval",
+		"question": "Approve the billing export slice using offline fixtures while sandbox access is pending?",
+		"scope": "acme-billing",
+		"asked_at": "2026-04-12T09:30:00Z",
+		"blocker_key": "billing-sandbox-access",
+		"options": [
+			{"id": "approve_offline", "label": "Approve with offline fixtures"},
+			{"id": "hold_for_sandbox", "label": "Hold until live sandbox is ready"},
+			{"id": "send_back", "label": "Send back for revision"}
+		],
+		"evidence": [
+			{"id": "ev-criteria", "label": "acceptance-criteria", "ref": "https://example.com/items/101#criteria", "summary": "Offline contract replay is accepted below tier 2."},
+			{"id": "ev-plan", "label": "proposed-plan", "ref": "https://example.com/items/101/plan/4"}
+		],
+		"context": "No production schema or public endpoint changes in this slice.",
+		"playbook": [
+			{"id": "pb-offline-tier1", "rule": "Prefer offline fixtures for tier-1 slices when live dependencies are external.", "scope": "acme-billing"}
+		]
+	}`)
+
+	parsedFixed, err := format.ParseCase(fixedJSON)
+	if err != nil {
+		t.Fatalf("expected fixed-option case to validate, got %v", err)
+	}
+	if parsedFixed.ID != "case-acme-101" || parsedFixed.BlockerKey != "billing-sandbox-access" || len(parsedFixed.Options) != 3 {
+		t.Fatalf("unexpected parsed fixed case: %+v", parsedFixed)
+	}
+
+	freeTextJSON := []byte(`{
+		"schema_version": "v1",
+		"id": "case-acme-102",
+		"revision": "rev-1",
+		"decision_kind": "owner_question",
+		"question": "What retention window should failed webhook deliveries use in the staging replay queue?",
+		"evidence": []
+	}`)
+
+	parsedFree, err := format.ParseCase(freeTextJSON)
+	if err != nil {
+		t.Fatalf("expected free-text case to validate, got %v", err)
+	}
+	if len(parsedFree.Options) != 0 || parsedFree.Question == "" {
+		t.Fatalf("unexpected parsed free-text case: %+v", parsedFree)
+	}
+}
+
+func TestCaseValidationRejectsInvalidFieldsAndNamesEachField(t *testing.T) {
+	cases := []struct {
+		name      string
+		payload   string
+		wantField string
+	}{
+		{
+			name:      "missing question",
+			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"plan_approval","evidence":[]}`,
+			wantField: "question",
+		},
+		{
+			name:      "wrong schema version",
+			payload:   `{"schema_version":"v9","id":"c1","revision":"r1","decision_kind":"plan_approval","question":"Approve?","evidence":[]}`,
+			wantField: "schema_version",
+		},
+		{
+			name:      "whitespace only id",
+			payload:   `{"schema_version":"v1","id":"   ","revision":"r1","decision_kind":"plan_approval","question":"Approve?","evidence":[]}`,
+			wantField: "id",
+		},
+		{
+			name:      "empty options array",
+			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"plan_approval","question":"Approve?","options":[],"evidence":[]}`,
+			wantField: "options",
+		},
+		{
+			name:      "duplicate option ids",
+			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"plan_approval","question":"Approve?","options":[{"id":"yes","label":"Yes"},{"id":"yes","label":"Approve"}],"evidence":[]}`,
+			wantField: "options[1].id",
+		},
+		{
+			name:      "duplicate evidence ids",
+			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"plan_approval","question":"Approve?","evidence":[{"id":"e1","label":"plan","ref":"acme#1"},{"id":"e1","label":"diff","ref":"acme#2"}]}`,
+			wantField: "evidence[1].id",
+		},
+		{
+			name:      "duplicate playbook ids",
+			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"plan_approval","question":"Approve?","evidence":[],"playbook":[{"id":"p1","rule":"One"},{"id":"p1","rule":"Two"}]}`,
+			wantField: "playbook[1].id",
+		},
+		{
+			name:      "invalid asked_at timestamp",
+			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"plan_approval","question":"Approve?","asked_at":"not-a-date","evidence":[]}`,
+			wantField: "asked_at",
+		},
+		{
+			name:      "unknown property",
+			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"plan_approval","question":"Approve?","evidence":[],"human_decision":"approve"}`,
+			wantField: "human_decision",
+		},
+		{
+			name:      "duplicate json key",
+			payload:   `{"schema_version":"v1","id":"c1","id":"c2","revision":"r1","decision_kind":"plan_approval","question":"Approve?","evidence":[]}`,
+			wantField: "id",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := format.ParseCase([]byte(tc.payload))
+			if err == nil {
+				t.Fatalf("expected error naming %q, got nil", tc.wantField)
+			}
+			if !strings.Contains(err.Error(), tc.wantField) {
+				t.Fatalf("expected error to name field %q, got %q", tc.wantField, err.Error())
+			}
+		})
+	}
+}
+
+func TestAdviceValidationEnforcesRecommendAndAbstainInvariants(t *testing.T) {
+	validRecommendOption := []byte(`{
+		"schema_version": "v1",
+		"id": "adv-101",
+		"case_id": "case-acme-101",
+		"case_revision": "rev-4",
+		"verdict": "recommend",
+		"recommended_option": "approve_offline",
+		"reason": "Acceptance criteria allow offline fixture verification below tier 2.",
+		"confidence": "high",
+		"evidence_ids": ["ev-criteria"],
+		"missing_facts": [],
+		"owner_questions": [
+			{"owner": "platform-sandbox-team", "question": "Can staging sandbox credentials be enabled for acme-billing?", "blocker_key": "billing-sandbox-access"}
+		],
+		"candidate_lessons": [
+			{"scope": "acme-billing", "summary": "Document offline fixture eligibility in planning guidance for tier-1 export slices."}
+		]
+	}`)
+	if _, err := format.ParseAdvice(validRecommendOption); err != nil {
+		t.Fatalf("expected option recommendation advice to validate, got %v", err)
+	}
+
+	validAbstain := []byte(`{
+		"schema_version": "v1",
+		"case_id": "case-acme-103",
+		"case_revision": "rev-2",
+		"verdict": "abstain",
+		"reason": "No rollback plan or migration verification evidence is attached.",
+		"confidence": "low",
+		"missing_facts": ["Rollback verification steps for the ledger index migration"]
+	}`)
+	if _, err := format.ParseAdvice(validAbstain); err != nil {
+		t.Fatalf("expected abstention advice to validate, got %v", err)
+	}
+
+	invalid := []struct {
+		name      string
+		payload   string
+		wantField string
+	}{
+		{
+			name:      "abstain with recommended_option",
+			payload:   `{"schema_version":"v1","case_id":"c1","case_revision":"r1","verdict":"abstain","recommended_option":"approve","reason":"Missing tests.","confidence":"low"}`,
+			wantField: "recommended_option",
+		},
+		{
+			name:      "abstain with recommended_answer",
+			payload:   `{"schema_version":"v1","case_id":"c1","case_revision":"r1","verdict":"abstain","recommended_answer":"Proceed anyway.","reason":"Missing tests.","confidence":"low"}`,
+			wantField: "recommended_answer",
+		},
+		{
+			name:      "recommend with neither option nor answer",
+			payload:   `{"schema_version":"v1","case_id":"c1","case_revision":"r1","verdict":"recommend","reason":"Looks ready.","confidence":"medium"}`,
+			wantField: "recommended_option",
+		},
+		{
+			name:      "recommend with both option and answer",
+			payload:   `{"schema_version":"v1","case_id":"c1","case_revision":"r1","verdict":"recommend","recommended_option":"approve","recommended_answer":"Use 7 days.","reason":"Looks ready.","confidence":"medium"}`,
+			wantField: "recommended_answer",
+		},
+		{
+			name:      "duplicate evidence_ids",
+			payload:   `{"schema_version":"v1","case_id":"c1","case_revision":"r1","verdict":"recommend","recommended_option":"approve","reason":"Looks ready.","confidence":"medium","evidence_ids":["ev-1","ev-1"]}`,
+			wantField: "evidence_ids[1]",
+		},
+		{
+			name:      "invalid confidence level",
+			payload:   `{"schema_version":"v1","case_id":"c1","case_revision":"r1","verdict":"abstain","reason":"Missing evidence.","confidence":"certain"}`,
+			wantField: "confidence",
+		},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := format.ParseAdvice([]byte(tc.payload))
+			if err == nil {
+				t.Fatalf("expected error naming %q, got nil", tc.wantField)
+			}
+			if !strings.Contains(err.Error(), tc.wantField) {
+				t.Fatalf("expected error to name field %q, got %q", tc.wantField, err.Error())
+			}
+		})
+	}
+}
+
+func TestAdviceAgainstCaseRejectsUnknownOptionsMismatchedIDsStaleRevisionsAndUnknownEvidence(t *testing.T) {
+	fixedCase, err := format.ParseCase([]byte(`{
+		"schema_version": "v1",
+		"id": "case-acme-200",
+		"revision": "rev-7",
+		"decision_kind": "plan_approval",
+		"question": "Approve slice 2?",
+		"options": [
+			{"id": "approve", "label": "Approve"},
+			{"id": "send_back", "label": "Send back"}
+		],
+		"evidence": [
+			{"id": "ev-1", "label": "plan", "ref": "https://example.com/plan/7"}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("unexpected case error: %v", err)
+	}
+
+	freeCase, err := format.ParseCase([]byte(`{
+		"schema_version": "v1",
+		"id": "case-acme-201",
+		"revision": "rev-1",
+		"decision_kind": "owner_question",
+		"question": "Which queue retry backoff should apply?",
+		"evidence": []
+	}`))
+	if err != nil {
+		t.Fatalf("unexpected free case error: %v", err)
+	}
+
+	checks := []struct {
+		name      string
+		target    format.Case
+		advice    string
+		wantField string
+	}{
+		{
+			name:      "different case id",
+			target:    fixedCase,
+			advice:    `{"schema_version":"v1","case_id":"case-acme-999","case_revision":"rev-7","verdict":"recommend","recommended_option":"approve","reason":"Ready.","confidence":"high"}`,
+			wantField: "case_id",
+		},
+		{
+			name:      "different case revision",
+			target:    fixedCase,
+			advice:    `{"schema_version":"v1","case_id":"case-acme-200","case_revision":"rev-6","verdict":"recommend","recommended_option":"approve","reason":"Ready.","confidence":"high"}`,
+			wantField: "case_revision",
+		},
+		{
+			name:      "unknown option id",
+			target:    fixedCase,
+			advice:    `{"schema_version":"v1","case_id":"case-acme-200","case_revision":"rev-7","verdict":"recommend","recommended_option":"ship_immediately","reason":"Ready.","confidence":"high"}`,
+			wantField: "recommended_option",
+		},
+		{
+			name:      "free-text answer given for fixed-option case",
+			target:    fixedCase,
+			advice:    `{"schema_version":"v1","case_id":"case-acme-200","case_revision":"rev-7","verdict":"recommend","recommended_answer":"Approve with note","reason":"Ready.","confidence":"high"}`,
+			wantField: "recommended_option",
+		},
+		{
+			name:      "option id given for free-text case",
+			target:    freeCase,
+			advice:    `{"schema_version":"v1","case_id":"case-acme-201","case_revision":"rev-1","verdict":"recommend","recommended_option":"approve","reason":"Use exponential backoff.","confidence":"medium"}`,
+			wantField: "recommended_option",
+		},
+		{
+			name:      "evidence_ids referencing unknown case evidence",
+			target:    fixedCase,
+			advice:    `{"schema_version":"v1","case_id":"case-acme-200","case_revision":"rev-7","verdict":"recommend","recommended_option":"approve","reason":"Ready.","confidence":"high","evidence_ids":["ev-missing"]}`,
+			wantField: "evidence_ids[0]",
+		},
+	}
+
+	for _, tc := range checks {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := format.ParseAdviceForCase(tc.target, []byte(tc.advice))
+			if err == nil {
+				t.Fatalf("expected cross-validation error naming %q, got nil", tc.wantField)
+			}
+			if !strings.Contains(err.Error(), tc.wantField) {
+				t.Fatalf("expected error to name %q, got %q", tc.wantField, err.Error())
+			}
+		})
+	}
+
+	if err := format.ValidateAdviceForCase(fixedCase, format.Advice{
+		CaseID:            fixedCase.ID,
+		CaseRevision:      fixedCase.Revision,
+		Verdict:           format.VerdictAbstain,
+		RecommendedOption: "approve",
+		Reason:            "Contradictory struct",
+		Confidence:        format.ConfidenceLow,
+	}); err == nil || !strings.Contains(err.Error(), "recommended_option") {
+		t.Fatalf("expected ValidateAdviceForCase to reject recommended_option on abstain struct, got %v", err)
+	}
+}
+
+func TestValidationRejectsInvalidUTF8TrailingTokensAndOversizedFiles(t *testing.T) {
+	if _, err := format.ParseCase([]byte{0xff, 0xfe}); err == nil {
+		t.Fatal("expected invalid UTF-8 to fail")
+	}
+	if _, err := format.ParseCase([]byte(`{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"k","question":"q","evidence":[]} {}`)); err == nil {
+		t.Fatal("expected trailing JSON value to fail")
+	}
+
+	oversizedPath := filepath.Join(t.TempDir(), "oversized.json")
+	if err := os.WriteFile(oversizedPath, bytes.Repeat([]byte(" "), format.MaxDocumentBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := format.ReadCaseFile(oversizedPath); err == nil {
+		t.Fatal("expected oversized case file to fail")
+	}
+}
+
+func TestEmbeddedSchemasMatchGoStructTagsWithoutDrift(t *testing.T) {
+	assertSchemaMatchesStruct(t, schemas.CaseSchemaJSON, reflect.TypeOf(format.Case{}))
+	assertSchemaMatchesStruct(t, schemas.AdviceSchemaJSON, reflect.TypeOf(format.Advice{}))
+}
+
+func assertSchemaMatchesStruct(t *testing.T, rawSchema []byte, typ reflect.Type) {
+	t.Helper()
+	var doc struct {
+		Required   []string                   `json:"required"`
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(rawSchema, &doc); err != nil {
+		t.Fatalf("unmarshal schema for %s: %v", typ.Name(), err)
+	}
+
+	structFields := map[string]reflect.StructField{}
+	for i := 0; i < typ.NumField(); i++ {
+		sf := typ.Field(i)
+		tag := strings.Split(sf.Tag.Get("json"), ",")[0]
+		if tag != "" && tag != "-" {
+			structFields[tag] = sf
+		}
+	}
+
+	for prop, propRaw := range doc.Properties {
+		sf, ok := structFields[prop]
+		if !ok {
+			t.Errorf("schema property %q missing from Go struct %s", prop, typ.Name())
+			continue
+		}
+		hasOmitEmpty := strings.Contains(sf.Tag.Get("json"), "omitempty")
+		isRequired := slices.Contains(doc.Required, prop)
+		if isRequired && hasOmitEmpty {
+			t.Errorf("required schema property %q on %s should not carry omitempty", prop, typ.Name())
+		}
+		if !isRequired && !hasOmitEmpty {
+			t.Errorf("optional schema property %q on %s must carry omitempty", prop, typ.Name())
+		}
+
+		if sf.Type.Kind() == reflect.Slice && sf.Type.Elem().Kind() == reflect.Struct {
+			var arrDoc struct {
+				Items json.RawMessage `json:"items"`
+			}
+			if err := json.Unmarshal(propRaw, &arrDoc); err != nil {
+				t.Fatalf("unmarshal array property %q: %v", prop, err)
+			}
+			assertSchemaMatchesStruct(t, arrDoc.Items, sf.Type.Elem())
+		}
+	}
+
+	for field := range structFields {
+		if _, ok := doc.Properties[field]; !ok {
+			t.Errorf("Go struct %s field %q missing from JSON Schema", typ.Name(), field)
+		}
+	}
+}
+
+func TestCheckedInExamplesValidateAndUseOnlySyntheticDomains(t *testing.T) {
+	examplesDir := filepath.Join("..", "..", "examples")
+	caseFiles, err := filepath.Glob(filepath.Join(examplesDir, "*.case.json"))
+	if err != nil {
+		t.Fatalf("glob examples: %v", err)
+	}
+	if len(caseFiles) < 3 {
+		t.Fatalf("expected at least 3 example case files, found %d", len(caseFiles))
+	}
+
+	urlPattern := regexp.MustCompile(`https?://[^\s"]+`)
+
+	for _, casePath := range caseFiles {
+		base := strings.TrimSuffix(casePath, ".case.json")
+		advicePath := base + ".advice.json"
+
+		caseBytes, err := os.ReadFile(casePath)
+		if err != nil {
+			t.Fatalf("read %s: %v", casePath, err)
+		}
+		adviceBytes, err := os.ReadFile(advicePath)
+		if err != nil {
+			t.Fatalf("read %s: %v", advicePath, err)
+		}
+
+		for _, raw := range [][]byte{caseBytes, adviceBytes} {
+			for _, rawURL := range urlPattern.FindAllString(string(raw), -1) {
+				parsedURL, err := url.Parse(rawURL)
+				if err != nil || parsedURL.Hostname() != "example.com" {
+					t.Errorf("example URL %q must use example.com", rawURL)
+				}
+			}
+		}
+
+		c, err := format.ParseCase(caseBytes)
+		if err != nil {
+			t.Fatalf("validate %s: %v", casePath, err)
+		}
+		if _, err := format.ParseAdviceForCase(c, adviceBytes); err != nil {
+			t.Fatalf("cross-validate %s and %s: %v", casePath, advicePath, err)
+		}
+	}
+}

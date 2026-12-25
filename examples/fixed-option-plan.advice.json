@@ -1,0 +1,27 @@
+{
+  "schema_version": "v1",
+  "id": "adv-acme-export-101-r3",
+  "case_id": "case-acme-export-101",
+  "case_revision": "plan-rev-3",
+  "verdict": "recommend",
+  "recommended_option": "approve_with_fixtures",
+  "reason": "The slice touches only tier-1 formatting code behind a disabled flag, and both the acceptance criteria and playbook allow recorded fixture checks while sandbox access is pending.",
+  "confidence": "high",
+  "evidence_ids": [
+    "ev-criteria",
+    "ev-plan"
+  ],
+  "owner_questions": [
+    {
+      "owner": "partner-platform-owners",
+      "question": "When will staging sandbox credentials be enabled for the acme-ledger export integration check?",
+      "blocker_key": "partner-sandbox-credentials"
+    }
+  ],
+  "candidate_lessons": [
+    {
+      "scope": "acme-ledger",
+      "summary": "State recorded-fixture eligibility explicitly in planning guidance for flag-guarded export slices."
+    }
+  ]
+}

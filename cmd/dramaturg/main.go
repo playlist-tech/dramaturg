@@ -1,22 +1,42 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"runtime/debug"
+
+	"github.com/playlist-tech/dramaturg/internal/format"
 )
+
+const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FILE] [--advice FILE]\n"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 1 || args[0] != "version" {
-		fmt.Fprintln(stderr, "usage: dramaturg version")
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usageText)
 		return 2
 	}
+	switch args[0] {
+	case "version":
+		if len(args) != 1 {
+			fmt.Fprint(stderr, usageText)
+			return 2
+		}
+		return runVersion(stdout, stderr)
+	case "validate":
+		return runValidate(args[1:], stderr)
+	default:
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+}
 
+func runVersion(stdout, stderr io.Writer) int {
 	version := "dev"
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
 		version = info.Main.Version
@@ -24,6 +44,47 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if _, err := fmt.Fprintln(stdout, "dramaturg", version); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	return 0
+}
+
+func runValidate(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var casePath, advicePath string
+	fs.StringVar(&casePath, "case", "", "path to case JSON file")
+	fs.StringVar(&advicePath, "advice", "", "path to advice JSON file")
+
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (casePath == "" && advicePath == "") {
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+
+	var parsedCase format.Case
+	if casePath != "" {
+		var err error
+		parsedCase, err = format.ReadCaseFile(casePath)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+
+	var parsedAdvice format.Advice
+	if advicePath != "" {
+		var err error
+		parsedAdvice, err = format.ReadAdviceFile(advicePath)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+
+	if casePath != "" && advicePath != "" {
+		if err := format.ValidateAdviceForCase(parsedCase, parsedAdvice); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	return 0
 }

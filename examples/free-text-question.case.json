@@ -1,0 +1,18 @@
+{
+  "schema_version": "v1",
+  "id": "case-acme-webhook-204",
+  "revision": "ask-rev-1",
+  "decision_kind": "owner_question",
+  "question": "What retry backoff and dead-letter retention period should failed webhook deliveries use in the notification worker?",
+  "scope": "acme-notifications",
+  "asked_at": "2026-03-15T11:05:00Z",
+  "evidence": [
+    {
+      "id": "ev-ops-guide",
+      "label": "operations-guide",
+      "ref": "https://example.com/docs/acme-notifications/reliability",
+      "summary": "Async workers use capped exponential backoff up to 15 minutes and retain dead-letter payloads for 14 days."
+    }
+  ],
+  "context": "The worker processes outbound customer webhook events with idempotency keys."
+}

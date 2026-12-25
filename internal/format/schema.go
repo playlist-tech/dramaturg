@@ -1,0 +1,693 @@
+package format
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/playlist-tech/dramaturg/schemas"
+)
+
+const MaxDocumentBytes = 4 << 20
+
+var (
+	compiledOnce   sync.Once
+	caseSchema     *compiledSchema
+	adviceSchema   *compiledSchema
+	compileFailure error
+)
+
+func loadSchemas() error {
+	compiledOnce.Do(func() {
+		caseSchema, compileFailure = compileSchema(schemas.CaseSchemaJSON)
+		if compileFailure != nil {
+			return
+		}
+		adviceSchema, compileFailure = compileSchema(schemas.AdviceSchemaJSON)
+	})
+	return compileFailure
+}
+
+func ReadCaseFile(path string) (Case, error) {
+	data, err := readBoundedFile(path)
+	if err != nil {
+		return Case{}, err
+	}
+	return ParseCase(data)
+}
+
+func ReadAdviceFile(path string) (Advice, error) {
+	data, err := readBoundedFile(path)
+	if err != nil {
+		return Advice{}, err
+	}
+	return ParseAdvice(data)
+}
+
+func readBoundedFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxDocumentBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxDocumentBytes {
+		return nil, fmt.Errorf("%s exceeds %d byte limit", path, MaxDocumentBytes)
+	}
+	return data, nil
+}
+
+func ParseCase(data []byte) (Case, error) {
+	if err := loadSchemas(); err != nil {
+		return Case{}, err
+	}
+	val, err := parseStrictJSON(data)
+	if err != nil {
+		return Case{}, err
+	}
+	issues := caseSchema.validate(val, "")
+	if len(issues) > 0 {
+		return Case{}, &ValidationError{Issues: issues}
+	}
+
+	var c Case
+	if err := json.Unmarshal(data, &c); err != nil {
+		return Case{}, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
+	}
+
+	issues = append(issues, checkUniqueIDs("options", len(c.Options), func(i int) string { return c.Options[i].ID })...)
+	issues = append(issues, checkUniqueIDs("evidence", len(c.Evidence), func(i int) string { return c.Evidence[i].ID })...)
+	issues = append(issues, checkUniqueIDs("playbook", len(c.Playbook), func(i int) string { return c.Playbook[i].ID })...)
+	if len(issues) > 0 {
+		return Case{}, &ValidationError{Issues: issues}
+	}
+	return c, nil
+}
+
+func ParseAdvice(data []byte) (Advice, error) {
+	if err := loadSchemas(); err != nil {
+		return Advice{}, err
+	}
+	val, err := parseStrictJSON(data)
+	if err != nil {
+		return Advice{}, err
+	}
+	issues := adviceSchema.validate(val, "")
+	if len(issues) > 0 {
+		return Advice{}, &ValidationError{Issues: issues}
+	}
+
+	var a Advice
+	if err := json.Unmarshal(data, &a); err != nil {
+		return Advice{}, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
+	}
+	return a, nil
+}
+
+func ParseAdviceForCase(c Case, data []byte) (Advice, error) {
+	a, err := ParseAdvice(data)
+	if err != nil {
+		return Advice{}, err
+	}
+	if err := ValidateAdviceForCase(c, a); err != nil {
+		return Advice{}, err
+	}
+	return a, nil
+}
+
+func ValidateAdviceForCase(c Case, a Advice) error {
+	var issues []FieldError
+	if a.CaseID != c.ID {
+		issues = append(issues, FieldError{
+			Field:   "case_id",
+			Message: fmt.Sprintf("got %q, want %q", a.CaseID, c.ID),
+		})
+	}
+	if a.CaseRevision != c.Revision {
+		issues = append(issues, FieldError{
+			Field:   "case_revision",
+			Message: fmt.Sprintf("got %q, want %q", a.CaseRevision, c.Revision),
+		})
+	}
+
+	knownEvidence := make(map[string]bool, len(c.Evidence))
+	for _, ev := range c.Evidence {
+		knownEvidence[ev.ID] = true
+	}
+	for i, evID := range a.EvidenceIDs {
+		if !knownEvidence[evID] {
+			issues = append(issues, FieldError{
+				Field:   fmt.Sprintf("evidence_ids[%d]", i),
+				Message: fmt.Sprintf("unknown evidence id %q", evID),
+			})
+		}
+	}
+
+	switch a.Verdict {
+	case VerdictAbstain:
+		if a.RecommendedOption != "" {
+			issues = append(issues, FieldError{
+				Field:   "recommended_option",
+				Message: "must not be set when verdict is abstain",
+			})
+		}
+		if a.RecommendedAnswer != "" {
+			issues = append(issues, FieldError{
+				Field:   "recommended_answer",
+				Message: "must not be set when verdict is abstain",
+			})
+		}
+	case VerdictRecommend:
+		if len(c.Options) > 0 {
+			if a.RecommendedAnswer != "" {
+				issues = append(issues, FieldError{
+					Field:   "recommended_option",
+					Message: "case has fixed options; set recommended_option instead of recommended_answer",
+				})
+			} else if a.RecommendedOption == "" {
+				issues = append(issues, FieldError{
+					Field:   "recommended_option",
+					Message: "required when case has fixed options",
+				})
+			} else if !caseHasOption(c, a.RecommendedOption) {
+				issues = append(issues, FieldError{
+					Field:   "recommended_option",
+					Message: fmt.Sprintf("option %q is not defined on case %q", a.RecommendedOption, c.ID),
+				})
+			}
+		} else {
+			if a.RecommendedOption != "" {
+				issues = append(issues, FieldError{
+					Field:   "recommended_option",
+					Message: "case defines no fixed options; set recommended_answer instead",
+				})
+			} else if a.RecommendedAnswer == "" {
+				issues = append(issues, FieldError{
+					Field:   "recommended_answer",
+					Message: "required when case has no fixed options",
+				})
+			}
+		}
+	default:
+		issues = append(issues, FieldError{
+			Field:   "verdict",
+			Message: fmt.Sprintf("must be %q or %q", VerdictRecommend, VerdictAbstain),
+		})
+	}
+
+	if len(issues) > 0 {
+		return &ValidationError{Issues: issues}
+	}
+	return nil
+}
+
+func caseHasOption(c Case, id string) bool {
+	for _, opt := range c.Options {
+		if opt.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func checkUniqueIDs(prefix string, n int, idAt func(int) string) []FieldError {
+	seen := make(map[string]bool, n)
+	var issues []FieldError
+	for i := range n {
+		id := idAt(i)
+		if seen[id] {
+			issues = append(issues, FieldError{
+				Field:   fmt.Sprintf("%s[%d].id", prefix, i),
+				Message: fmt.Sprintf("duplicate id %q", id),
+			})
+			continue
+		}
+		seen[id] = true
+	}
+	return issues
+}
+
+func parseStrictJSON(data []byte) (any, error) {
+	if !utf8.Valid(data) {
+		return nil, &ValidationError{Issues: []FieldError{{Message: "invalid UTF-8"}}}
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	val, issues, err := readJSONValue(dec, "")
+	if err != nil {
+		return nil, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
+	}
+	if extra, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
+		}
+		return nil, &ValidationError{Issues: []FieldError{{Message: fmt.Sprintf("unexpected trailing JSON token %v", extra)}}}
+	}
+	if len(issues) > 0 {
+		return nil, &ValidationError{Issues: issues}
+	}
+	return val, nil
+}
+
+func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, nil, err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil, nil
+	}
+	switch delim {
+	case '{':
+		obj := map[string]any{}
+		var issues []FieldError
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, nil, err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return nil, nil, fmt.Errorf("expected string key at %s", path)
+			}
+			childPath := joinPath(path, key)
+			if _, exists := obj[key]; exists {
+				issues = append(issues, FieldError{Field: childPath, Message: "duplicate field"})
+			}
+			childVal, childIssues, err := readJSONValue(dec, childPath)
+			if err != nil {
+				return nil, nil, err
+			}
+			issues = append(issues, childIssues...)
+			obj[key] = childVal
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, nil, err
+		}
+		return obj, issues, nil
+	case '[':
+		var arr []any
+		var issues []FieldError
+		for i := 0; dec.More(); i++ {
+			childPath := fmt.Sprintf("%s[%d]", path, i)
+			if path == "" {
+				childPath = fmt.Sprintf("[%d]", i)
+			}
+			childVal, childIssues, err := readJSONValue(dec, childPath)
+			if err != nil {
+				return nil, nil, err
+			}
+			issues = append(issues, childIssues...)
+			arr = append(arr, childVal)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, nil, err
+		}
+		return arr, issues, nil
+	default:
+		return nil, nil, fmt.Errorf("unexpected delimiter %q", delim)
+	}
+}
+
+var supportedSchemaKeywords = map[string]bool{
+	"$schema":              true,
+	"$id":                  true,
+	"title":                true,
+	"description":          true,
+	"type":                 true,
+	"const":                true,
+	"enum":                 true,
+	"pattern":              true,
+	"format":               true,
+	"minLength":            true,
+	"maxLength":            true,
+	"required":             true,
+	"properties":           true,
+	"additionalProperties": true,
+	"items":                true,
+	"minItems":             true,
+	"uniqueItems":          true,
+	"not":                  true,
+	"allOf":                true,
+	"oneOf":                true,
+	"if":                   true,
+	"then":                 true,
+	"else":                 true,
+}
+
+type rawSchemaNode struct {
+	Type                 string                     `json:"type"`
+	Const                *string                    `json:"const"`
+	Enum                 []string                   `json:"enum"`
+	Pattern              *string                    `json:"pattern"`
+	Format               *string                    `json:"format"`
+	MinLength            *int                       `json:"minLength"`
+	MaxLength            *int                       `json:"maxLength"`
+	Required             []string                   `json:"required"`
+	Properties           map[string]json.RawMessage `json:"properties"`
+	AdditionalProperties *bool                      `json:"additionalProperties"`
+	Items                json.RawMessage            `json:"items"`
+	MinItems             *int                       `json:"minItems"`
+	UniqueItems          bool                       `json:"uniqueItems"`
+	Not                  json.RawMessage            `json:"not"`
+	AllOf                []json.RawMessage          `json:"allOf"`
+	OneOf                []json.RawMessage          `json:"oneOf"`
+	If                   json.RawMessage            `json:"if"`
+	Then                 json.RawMessage            `json:"then"`
+	Else                 json.RawMessage            `json:"else"`
+}
+
+type compiledSchema struct {
+	typ                string
+	constVal           *string
+	enum               []string
+	pattern            *regexp.Regexp
+	format             string
+	minLength          *int
+	maxLength          *int
+	required           []string
+	properties         map[string]*compiledSchema
+	disallowAdditional bool
+	items              *compiledSchema
+	minItems           *int
+	uniqueItems        bool
+	not                *compiledSchema
+	allOf              []*compiledSchema
+	oneOf              []*compiledSchema
+	ifSchema           *compiledSchema
+	thenSchema         *compiledSchema
+	elseSchema         *compiledSchema
+}
+
+func compileSchema(raw []byte) (*compiledSchema, error) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil {
+		return nil, err
+	}
+	for k := range rawMap {
+		if !supportedSchemaKeywords[k] {
+			return nil, fmt.Errorf("unsupported schema keyword %q", k)
+		}
+	}
+
+	var node rawSchemaNode
+	if err := json.Unmarshal(raw, &node); err != nil {
+		return nil, err
+	}
+	cs := &compiledSchema{
+		typ:         node.Type,
+		constVal:    node.Const,
+		enum:        node.Enum,
+		minLength:   node.MinLength,
+		maxLength:   node.MaxLength,
+		required:    node.Required,
+		minItems:    node.MinItems,
+		uniqueItems: node.UniqueItems,
+	}
+	if node.AdditionalProperties != nil {
+		if *node.AdditionalProperties {
+			return nil, errors.New("additionalProperties: true is not supported")
+		}
+		cs.disallowAdditional = true
+	}
+	if node.Pattern != nil {
+		re, err := regexp.Compile(*node.Pattern)
+		if err != nil {
+			return nil, err
+		}
+		cs.pattern = re
+	}
+	if node.Format != nil {
+		if *node.Format != "date-time" {
+			return nil, fmt.Errorf("unsupported format %q", *node.Format)
+		}
+		cs.format = *node.Format
+	}
+	if len(node.Properties) > 0 {
+		cs.properties = make(map[string]*compiledSchema, len(node.Properties))
+		for name, childRaw := range node.Properties {
+			child, err := compileSchema(childRaw)
+			if err != nil {
+				return nil, err
+			}
+			cs.properties[name] = child
+		}
+	}
+	if len(node.Items) > 0 {
+		child, err := compileSchema(node.Items)
+		if err != nil {
+			return nil, err
+		}
+		cs.items = child
+	}
+	if len(node.Not) > 0 {
+		child, err := compileSchema(node.Not)
+		if err != nil {
+			return nil, err
+		}
+		cs.not = child
+	}
+	for _, elem := range node.AllOf {
+		child, err := compileSchema(elem)
+		if err != nil {
+			return nil, err
+		}
+		cs.allOf = append(cs.allOf, child)
+	}
+	for _, elem := range node.OneOf {
+		child, err := compileSchema(elem)
+		if err != nil {
+			return nil, err
+		}
+		cs.oneOf = append(cs.oneOf, child)
+	}
+	if len(node.If) > 0 {
+		child, err := compileSchema(node.If)
+		if err != nil {
+			return nil, err
+		}
+		cs.ifSchema = child
+	}
+	if len(node.Then) > 0 {
+		child, err := compileSchema(node.Then)
+		if err != nil {
+			return nil, err
+		}
+		cs.thenSchema = child
+	}
+	if len(node.Else) > 0 {
+		child, err := compileSchema(node.Else)
+		if err != nil {
+			return nil, err
+		}
+		cs.elseSchema = child
+	}
+	return cs, nil
+}
+
+func (s *compiledSchema) validate(val any, path string) []FieldError {
+	var issues []FieldError
+
+	switch s.typ {
+	case "":
+	case "object":
+		if _, ok := val.(map[string]any); !ok {
+			return []FieldError{{Field: path, Message: "must be a JSON object"}}
+		}
+	case "array":
+		if _, ok := val.([]any); !ok {
+			return []FieldError{{Field: path, Message: "must be a JSON array"}}
+		}
+	case "string":
+		if _, ok := val.(string); !ok {
+			return []FieldError{{Field: path, Message: "must be a string"}}
+		}
+	default:
+		return []FieldError{{Field: path, Message: fmt.Sprintf("unsupported type %q", s.typ)}}
+	}
+
+	if str, ok := val.(string); ok {
+		if s.constVal != nil && str != *s.constVal {
+			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must equal %q", *s.constVal)})
+		}
+		if len(s.enum) > 0 && !slices.Contains(s.enum, str) {
+			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must be one of %v", s.enum)})
+		}
+		runes := utf8.RuneCountInString(str)
+		if s.minLength != nil && runes < *s.minLength {
+			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must have length at least %d", *s.minLength)})
+		}
+		if s.maxLength != nil && runes > *s.maxLength {
+			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must have length at most %d", *s.maxLength)})
+		}
+		if s.pattern != nil && !s.pattern.MatchString(str) {
+			issues = append(issues, FieldError{Field: path, Message: "must not be blank"})
+		}
+		if s.format == "date-time" {
+			if _, err := time.Parse(time.RFC3339Nano, str); err != nil {
+				issues = append(issues, FieldError{Field: path, Message: "must be an RFC 3339 timestamp"})
+			}
+		}
+	}
+
+	if obj, ok := val.(map[string]any); ok {
+		for _, req := range s.required {
+			if _, present := obj[req]; !present {
+				issues = append(issues, FieldError{Field: joinPath(path, req), Message: "required field is missing"})
+			}
+		}
+		if s.disallowAdditional {
+			var extras []string
+			for k := range obj {
+				if _, allowed := s.properties[k]; !allowed {
+					extras = append(extras, k)
+				}
+			}
+			sort.Strings(extras)
+			for _, k := range extras {
+				issues = append(issues, FieldError{Field: joinPath(path, k), Message: "unexpected field"})
+			}
+		}
+		var keys []string
+		for k := range s.properties {
+			if _, present := obj[k]; present {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			issues = append(issues, s.properties[k].validate(obj[k], joinPath(path, k))...)
+		}
+	}
+
+	if arr, ok := val.([]any); ok {
+		if s.minItems != nil && len(arr) < *s.minItems {
+			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must contain at least %d item(s)", *s.minItems)})
+		}
+		if s.uniqueItems {
+			seen := map[string]bool{}
+			for i, elem := range arr {
+				encoded, _ := json.Marshal(elem)
+				key := string(encoded)
+				if seen[key] {
+					issues = append(issues, FieldError{Field: fmt.Sprintf("%s[%d]", path, i), Message: "duplicate array element"})
+					continue
+				}
+				seen[key] = true
+			}
+		}
+		if s.items != nil {
+			for i, elem := range arr {
+				elemPath := fmt.Sprintf("%s[%d]", path, i)
+				if path == "" {
+					elemPath = fmt.Sprintf("[%d]", i)
+				}
+				issues = append(issues, s.items.validate(elem, elemPath)...)
+			}
+		}
+	}
+
+	if s.not != nil && len(s.not.validate(val, path)) == 0 {
+		notField := path
+		if len(s.not.required) == 1 {
+			notField = joinPath(path, s.not.required[0])
+		}
+		issues = append(issues, FieldError{Field: notField, Message: "must not be set"})
+	}
+
+	for _, sub := range s.allOf {
+		issues = append(issues, sub.validate(val, path)...)
+	}
+
+	if len(s.oneOf) > 0 {
+		matches := 0
+		var branchErrors [][]FieldError
+		for _, sub := range s.oneOf {
+			subIssues := sub.validate(val, path)
+			if len(subIssues) == 0 {
+				matches++
+			} else {
+				branchErrors = append(branchErrors, subIssues)
+			}
+		}
+		if matches != 1 {
+			issues = append(issues, summarizeOneOfFailure(val, path, s.oneOf, branchErrors)...)
+		}
+	}
+
+	if s.ifSchema != nil {
+		if len(s.ifSchema.validate(val, path)) == 0 {
+			if s.thenSchema != nil {
+				issues = append(issues, s.thenSchema.validate(val, path)...)
+			}
+		} else if s.elseSchema != nil {
+			issues = append(issues, s.elseSchema.validate(val, path)...)
+		}
+	}
+
+	return issues
+}
+
+func summarizeOneOfFailure(val any, path string, branches []*compiledSchema, branchErrors [][]FieldError) []FieldError {
+	obj, isObj := val.(map[string]any)
+	if isObj {
+		var presentForbidden []string
+		var candidateRequired []string
+		for _, b := range branches {
+			for _, r := range b.required {
+				if !slices.Contains(candidateRequired, r) {
+					candidateRequired = append(candidateRequired, r)
+				}
+			}
+			if b.not != nil {
+				for _, nr := range b.not.required {
+					if _, ok := obj[nr]; ok && !slices.Contains(presentForbidden, nr) {
+						presentForbidden = append(presentForbidden, nr)
+					}
+				}
+			}
+		}
+		if len(presentForbidden) > 1 {
+			sort.Strings(presentForbidden)
+			out := make([]FieldError, len(presentForbidden))
+			for i, f := range presentForbidden {
+				out[i] = FieldError{
+					Field:   joinPath(path, f),
+					Message: fmt.Sprintf("only one of %v may be set", presentForbidden),
+				}
+			}
+			return out
+		}
+		if len(candidateRequired) > 0 {
+			return []FieldError{{
+				Field:   joinPath(path, candidateRequired[0]),
+				Message: fmt.Sprintf("exactly one of %v is required", candidateRequired),
+			}}
+		}
+	}
+	if len(branchErrors) > 0 && len(branchErrors[0]) > 0 {
+		return branchErrors[0]
+	}
+	return []FieldError{{Field: path, Message: "must match exactly one schema branch"}}
+}
+
+func joinPath(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+	return prefix + "." + key
+}
