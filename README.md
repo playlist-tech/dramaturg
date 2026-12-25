@@ -83,7 +83,8 @@ predicted the next one. This reads local files and prints a summary without a ru
 
 The example has two plan approvals. The first has no history. The second differs from
 the earlier decision, so the baseline gets zero of its one prediction right.
-Use `--format json` for the same counts in a script.
+Add `--require-evidence plan_approval=review` to count plans missing a review
+summary. Use `--format json` for the same counts in a script.
 
 ## Backtest past decisions
 

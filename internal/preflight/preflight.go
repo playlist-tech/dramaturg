@@ -17,26 +17,28 @@ import (
 )
 
 type Summary struct {
-	SchemaVersion string  `json:"schema_version"`
-	Cases         int     `json:"cases"`
-	InvalidCases  int     `json:"invalid_cases"`
-	Groups        []Group `json:"groups"`
+	UnmatchedKinds []string `json:"unmatched_evidence_kinds,omitempty"`
+	SchemaVersion  string   `json:"schema_version"`
+	Cases          int      `json:"cases"`
+	InvalidCases   int      `json:"invalid_cases"`
+	Groups         []Group  `json:"groups"`
 }
 
 type Group struct {
-	Scope               string   `json:"scope"`
-	DecisionKind        string   `json:"decision_kind"`
-	Cases               int      `json:"cases"`
-	HumanFixed          int      `json:"human_fixed"`
-	HumanText           int      `json:"human_text"`
-	Automatic           int      `json:"automatic"`
-	Unmatched           int      `json:"unmatched"`
-	InvalidDecisions    int      `json:"invalid_decisions"`
-	WithEvidence        int      `json:"with_evidence"`
-	WithBlockerKey      int      `json:"with_blocker_key"`
-	DistinctBlockerKeys int      `json:"distinct_blocker_keys"`
-	HumanWait           Wait     `json:"human_wait"`
-	Majority            Majority `json:"majority"`
+	EvidenceCheck       *EvidenceCheck `json:"evidence_check,omitempty"`
+	Scope               string         `json:"scope"`
+	DecisionKind        string         `json:"decision_kind"`
+	Cases               int            `json:"cases"`
+	HumanFixed          int            `json:"human_fixed"`
+	HumanText           int            `json:"human_text"`
+	Automatic           int            `json:"automatic"`
+	Unmatched           int            `json:"unmatched"`
+	InvalidDecisions    int            `json:"invalid_decisions"`
+	WithEvidence        int            `json:"with_evidence"`
+	WithBlockerKey      int            `json:"with_blocker_key"`
+	DistinctBlockerKeys int            `json:"distinct_blocker_keys"`
+	HumanWait           Wait           `json:"human_wait"`
+	Majority            Majority       `json:"majority"`
 }
 
 type Wait struct {
@@ -61,7 +63,7 @@ type cohort struct {
 	histories map[string][]choice
 }
 
-func Inspect(dir, decisionsPath string) (Summary, error) {
+func Inspect(dir, decisionsPath string, rules Requirements) (Summary, error) {
 	f, err := os.Open(decisionsPath)
 	if err != nil {
 		return Summary{}, err
@@ -101,7 +103,11 @@ func Inspect(dir, decisionsPath string) (Summary, error) {
 		g := groups[key]
 		if g == nil {
 			g = &cohort{
-				Group:     Group{Scope: record.Token(c.Scope), DecisionKind: record.Token(c.DecisionKind)},
+				Group: Group{
+					Scope:         record.Token(c.Scope),
+					DecisionKind:  record.Token(c.DecisionKind),
+					EvidenceCheck: newEvidenceCheck(rules[c.DecisionKind]),
+				},
 				keys:      map[string]bool{},
 				histories: map[string][]choice{},
 			}
@@ -112,9 +118,17 @@ func Inspect(dir, decisionsPath string) (Summary, error) {
 	if result.Cases == 0 {
 		return Summary{}, errors.New("no *.case.json files in cases directory")
 	}
-	for _, g := range groups {
+	seenKinds := map[string]bool{}
+	for key, g := range groups {
+		seenKinds[key[1]] = true
 		result.Groups = append(result.Groups, g.finish())
 	}
+	for kind := range rules {
+		if !seenKinds[kind] {
+			result.UnmatchedKinds = append(result.UnmatchedKinds, record.Token(kind))
+		}
+	}
+	slices.Sort(result.UnmatchedKinds)
 	slices.SortFunc(result.Groups, func(a, b Group) int {
 		return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.DecisionKind, b.DecisionKind))
 	})
@@ -146,6 +160,9 @@ func (g *cohort) add(c format.Case, set decisions.Set) {
 	if d.Source == "automatic" {
 		g.Automatic++
 		return
+	}
+	if g.EvidenceCheck != nil {
+		g.EvidenceCheck.observe(c.Evidence)
 	}
 	if d.HumanWait != "" {
 		duration, _ := time.ParseDuration(d.HumanWait)

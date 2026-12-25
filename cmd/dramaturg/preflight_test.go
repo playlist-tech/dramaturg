@@ -81,3 +81,59 @@ func TestPreflightMakesCohortTotalsComparableInMarkdown(t *testing.T) {
 		}
 	}
 }
+
+func TestPreflightChecksEachRequiredSummaryForTheRightKind(t *testing.T) {
+	args := []string{"preflight", "--cases", "../../examples/backtest/cases", "--decisions", "../../examples/backtest/decisions.json", "--require-evidence", "plan_approval=review", "--require-evidence", "plan_approval=criteria", "--require-evidence", "plan_approval=criteria"}
+	var stdout, stderr bytes.Buffer
+	if code := run(args, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "| `acme` | `plan_approval` | 0/2 | `review` | 2 | 0 | 0 |") {
+		t.Fatalf("missing review counts in %s", stdout.String())
+	}
+	stdout.Reset()
+	if code := run(append(args, "--format", "json"), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var summary struct {
+		Groups []struct {
+			Evidence *struct {
+				Checked, Covered int
+				Requirements     []struct {
+					ID      string
+					Missing int
+				}
+			} `json:"evidence_check"`
+		}
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Groups) != 2 || summary.Groups[0].Evidence != nil {
+		t.Fatalf("unexpected groups %s", stdout.String())
+	}
+	check := summary.Groups[1].Evidence
+	if check == nil || check.Checked != 2 || check.Covered != 0 || len(check.Requirements) != 2 || check.Requirements[0].ID != "criteria" || check.Requirements[0].Missing != 1 || check.Requirements[1].ID != "review" || check.Requirements[1].Missing != 2 {
+		t.Fatalf("wrong evidence counts in %s", stdout.String())
+	}
+}
+
+func TestPreflightRejectsMalformedEvidenceRequirements(t *testing.T) {
+	for _, rule := range []string{"", "approval", "=plan", "kind=", "kind=  "} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"preflight", "--cases", "../../examples/backtest/cases", "--decisions", "../../examples/backtest/decisions.json", "--require-evidence", rule}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--require-evidence") {
+			t.Fatalf("rule %q exit %d stderr %q", rule, code, stderr.String())
+		}
+	}
+}
+
+func TestPreflightSurfacesRequirementsForAnAbsentKind(t *testing.T) {
+	for _, output := range []string{"markdown", "json"} {
+		var stdout, stderr bytes.Buffer
+		args := []string{"preflight", "--cases", "../../examples/backtest/cases", "--decisions", "../../examples/backtest/decisions.json", "--format", output, "--require-evidence", "missing_kind=review"}
+		if code := run(args, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "missing_kind") {
+			t.Errorf("absent kind was silently dropped: exit %d: %s", code, stderr.String())
+		}
+	}
+}

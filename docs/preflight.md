@@ -4,7 +4,7 @@ Use preflight to find a decision kind that keeps people waiting and has enough c
 choices to evaluate. It also shows how much a simple rule can predict from earlier decisions.
 
 ```sh
-dramaturg preflight --cases DIR --decisions FILE [--format markdown|json]
+dramaturg preflight --cases DIR --decisions FILE [--require-evidence KIND=ID]... [--format markdown|json]
 ```
 
 Use the same [case directory and decisions file](../examples/backtest/README.md) as
@@ -38,6 +38,38 @@ The median averages the middle two values for an even sample. P90 uses nearest r
 An empty directory, unreadable input, duplicate case identity or invalid decisions file
 fails the command. Inspect invalid and unmatched counts even when it succeeds. Decisions
 without a corresponding case file are outside the sample.
+
+## Check the evidence available to the runner
+
+A case can describe an item yet omit the review that the question asks about. Use a
+stable evidence ID for each role. Repeat `--require-evidence` for every summary a
+decision kind needs. In the example, one plan has criteria and neither has a review.
+
+```sh
+dramaturg preflight --cases examples/backtest/cases \
+  --decisions examples/backtest/decisions.json \
+  --require-evidence plan_approval=criteria \
+  --require-evidence plan_approval=review
+```
+
+For each scope and configured kind, `evidence_check.checked` counts valid human
+decisions. The `covered` count includes only cases with a nonempty inline summary
+for every required ID. Each required ID has three gap counts.
+
+| Gap | What the runner would see |
+| --- | --- |
+| `missing` | No entry with that ID |
+| `reference_only` | A reference without an inline summary |
+| `redacted` | A placeholder such as `[redacted]` or `[redacted summary abc123]` |
+
+A case can have gaps for several IDs. Repeating a rule has no effect. A kind with
+no requirements has no coverage assessment. The report lists configured kinds
+absent from the input under `unmatched_evidence_kinds`. Rules leave the baseline
+and all case counts intact.
+
+These checks measure presence. Verify separately that each summary answers the
+question, uses the relevant revision and contains only material available to the
+recipient when the ask opened. Preflight never follows links.
 
 ## Check what a simple rule predicts
 

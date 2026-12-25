@@ -84,7 +84,7 @@ func TestOnlyDecisionsStrictlyBeforeEachAskCanVote(t *testing.T) {
 	var first []byte
 	for range 2 {
 		dir, file := dataset(t, rows)
-		got, err := Inspect(dir, file)
+		got, err := Inspect(dir, file, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -120,7 +120,7 @@ func TestPreflightSeparatesCohortsAndAccountsForEveryInput(t *testing.T) {
 	}
 	dir, file := dataset(t, rows)
 	writeJSON(t, filepath.Join(dir, "bad.case.json"), "malformed case")
-	got, err := Inspect(dir, file)
+	got, err := Inspect(dir, file, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,13 +145,13 @@ func TestPreflightSeparatesCohortsAndAccountsForEveryInput(t *testing.T) {
 func TestPreflightRejectsDuplicatesAndBrokenBatches(t *testing.T) {
 	for _, rows := range [][]sample{nil, {{id: "duplicate"}, {id: "duplicate"}}} {
 		dir, file := dataset(t, rows)
-		if _, err := Inspect(dir, file); err == nil {
+		if _, err := Inspect(dir, file, nil); err == nil {
 			t.Fatalf("accepted %+v", rows)
 		}
 	}
 	dir, file := dataset(t, []sample{{id: "single"}})
 	writeJSON(t, file, "not a decisions file")
-	if _, err := Inspect(dir, file); err == nil {
+	if _, err := Inspect(dir, file, nil); err == nil {
 		t.Fatal("accepted bad decisions")
 	}
 }
@@ -161,7 +161,7 @@ func TestAReversedClockCannotTeachTheBaselineItsOwnAnswer(t *testing.T) {
 		{id: "reversed", asked: "2400-01-01T00:00:00Z", decided: "1990-12-31T23:59:60Z", choice: "a"},
 		{id: "target", asked: "2026-01-01T00:00:00Z", decided: "2026-01-01T00:00:01Z", choice: "a"},
 	})
-	got, err := Inspect(dir, file)
+	got, err := Inspect(dir, file, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
