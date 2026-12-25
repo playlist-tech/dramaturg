@@ -49,7 +49,8 @@ than `--min-cases` cases shows counts and is marked as not enough data; it has n
   known.
 - **Usage from run records.** With `--records`, input tokens, output tokens and cost summed
   over the runs the results name, with the number of runs that reported each figure. A run
-  that reported nothing adds nothing; it is not counted as free.
+  that reported nothing adds nothing; it is not counted as free. A figure no run reported is
+  shown as not reported, never as zero.
 
 The median of an even number of values is the mean of the middle two. The 90th percentile is
 the smallest value that at least 90% of the values do not exceed.

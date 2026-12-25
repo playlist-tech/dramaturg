@@ -331,3 +331,14 @@ func TestReadResultsWithNoResultFilesIsAnError(t *testing.T) {
 		t.Error("an empty directory was accepted")
 	}
 }
+
+func TestUsageNoRunReportedIsShownAsNotReported(t *testing.T) {
+	r := result("plan_approval", backtest.StatusExact, yes())
+	r.RunID = "run-a"
+	markdown := string(Markdown(Build([]backtest.Result{r}, []record.Run{{RunID: "run-a"}}, 1)))
+	for _, want := range []string{"| Input tokens | not reported | 0 |", "| Cost in US dollars | not reported | 0 |"} {
+		if !strings.Contains(markdown, want) {
+			t.Errorf("report lacks %q:\n%s", want, markdown)
+		}
+	}
+}

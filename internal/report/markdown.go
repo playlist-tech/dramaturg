@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+const notReported = "not reported"
+
 func Markdown(report Report) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Backtest report\n\n%s.\n\n", plural(report.Cases, "case"))
@@ -27,7 +29,7 @@ func Markdown(report Report) []byte {
 
 	a := report.Agreements
 	b.WriteString("\n## Agreements with a decision that later went wrong\n\n")
-	fmt.Fprintf(&b, "%d of %s were with a decision that later went wrong.\n\n", a.WentWrong, plural(a.Total, "agreement"))
+	fmt.Fprintf(&b, "Agreements: %d. With a decision that later went wrong: %d.\n\n", a.Total, a.WentWrong)
 	b.WriteString("| What happened afterwards | Agreements |\n| --- | --- |\n")
 	fmt.Fprintf(&b, "| Clean | %d |\n| Reopened | %d |\n| Reverted | %d |\n| Rolled back | %d |\n| Unknown | %d |\n",
 		a.Clean, a.Reopened, a.Reverted, a.RolledBack, a.Unknown)
@@ -69,8 +71,18 @@ func Markdown(report Report) []byte {
 		b.WriteString("\n## Usage from run records\n\n")
 		fmt.Fprintf(&b, "%d of %s were found in the run records.\n\n", u.RunsFound, plural(u.Runs, "run"))
 		b.WriteString("| Figure | Total | Runs that reported it |\n| --- | --- | --- |\n")
-		fmt.Fprintf(&b, "| Input tokens | %d | %d |\n| Output tokens | %d | %d |\n| Cost in US dollars | %.4f | %d |\n",
-			u.InputTokens, u.RunsWithTokens, u.OutputTokens, u.RunsWithTokens, u.CostUSD, u.RunsWithCost)
+		tokens := func(total int64) string {
+			if u.RunsWithTokens == 0 {
+				return notReported
+			}
+			return fmt.Sprint(total)
+		}
+		cost := notReported
+		if u.RunsWithCost > 0 {
+			cost = fmt.Sprintf("%.4f", u.CostUSD)
+		}
+		fmt.Fprintf(&b, "| Input tokens | %s | %d |\n| Output tokens | %s | %d |\n| Cost in US dollars | %s | %d |\n",
+			tokens(u.InputTokens), u.RunsWithTokens, tokens(u.OutputTokens), u.RunsWithTokens, cost, u.RunsWithCost)
 	}
 	return []byte(b.String())
 }
