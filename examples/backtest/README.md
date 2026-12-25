@@ -32,7 +32,9 @@ For free text the scoring call **does see both answers**. Only use a runner auth
 to handle them. The comparison has a fixed question, two evidence entries for the
 candidate and reference, and two options, `agree` and `disagree`. The rubric compares
 actions, quantities, timing and material conditions and ignores wording. The separate
-call receives no case history, owner ID, wait or later outcome.
+call receives no case history, owner ID, wait or later outcome. A model can still be
+influenced by wording in either answer. Keep judged results separate and spot-check
+a sample before using them to change a policy.
 
 ## Reading the results
 

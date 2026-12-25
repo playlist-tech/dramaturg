@@ -193,3 +193,31 @@ func TestBacktestRejectsMissingFlags(t *testing.T) {
 		t.Fatalf("usage: exit %d, %s", code, stderr.String())
 	}
 }
+
+func TestBacktestResumeRejectsCorruptAndContradictoryResults(t *testing.T) {
+	dir := t.TempDir()
+	runner := "sh '" + fixturePath(t, "runner.sh") + "'"
+	if code, msg := replayFixtures(t, dir, runner); code != 0 {
+		t.Fatalf("initial exit %d: %s", code, msg)
+	}
+	path := filepath.Join(dir, "results", "export.result.json")
+	data := readBacktestFile(t, path)
+	for name, edited := range map[string]string{
+		"truncated":     data[:len(data)/2],
+		"wrong score":   strings.Replace(data, `"agreed":true`, `"agreed":false`, 1),
+		"wrong status":  strings.Replace(data, `"status":"exact"`, `"status":"judged"`, 1),
+		"wrong outcome": strings.Replace(data, `"outcome":"unknown"`, `"outcome":"clean"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if edited == data {
+				t.Fatal("fixture unchanged")
+			}
+			if err := os.WriteFile(path, []byte(edited), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if code, _ := replayFixtures(t, dir, runner, "--resume"); code != 1 {
+				t.Fatalf("resumed inconsistent result, exit %d", code)
+			}
+		})
+	}
+}

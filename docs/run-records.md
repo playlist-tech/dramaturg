@@ -29,8 +29,9 @@ the runner printed. An identifier that is long or contains anything other than l
 and `._:/+-` is replaced by a digest of itself, so an email address used as an id or a label is
 not stored as written.
 
-Use opaque ids. A case id, scope, advice id or runner label made of plain characters is stored
-as written, so do not put a person's name or anything else private in one.
+Use opaque ids. Plain case ids, scopes and runner labels are stored as written, so keep
+personal information out of them. A runner can supply the advice id, so the record
+always stores a digest of that id.
 
 | Field | Meaning |
 | --- | --- |

@@ -147,11 +147,11 @@ func prepare(cfg Config) ([]item, error) {
 			if err != nil {
 				return nil, fmt.Errorf("cannot resume %q: %w", it.path, err)
 			}
-			if prior.Status == StatusFailed {
+			if prior.Status == StatusFailed && prior.Failure != "" {
 				continue
 			}
-			if prior.SchemaVersion != it.result.SchemaVersion || prior.InputDigest != it.result.InputDigest || prior.CaseID != it.result.CaseID || prior.CaseRevision != it.result.CaseRevision || prior.Scope != it.result.Scope {
-				return nil, fmt.Errorf("inputs changed for %q: choose a new results directory", it.path)
+			if !it.matches(prior) {
+				return nil, fmt.Errorf("result or inputs changed for %q: choose a new results directory", it.path)
 			}
 			items[i].path = ""
 		}
@@ -193,7 +193,7 @@ func readResult(path string) (Result, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return r, err
 	}
-	return r, r.validCheckpoint()
+	return r, nil
 }
 
 func save(path string, r Result) error {

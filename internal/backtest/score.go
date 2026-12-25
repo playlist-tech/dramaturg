@@ -3,7 +3,6 @@ package backtest
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
@@ -82,24 +81,31 @@ func (r *Result) score(ctx context.Context, c format.Case, d decisions.Decision,
 	r.Status, r.Agreed = StatusJudged, &agreed
 }
 
-func (r Result) validCheckpoint() error {
-	switch r.Status {
-	case StatusExact, StatusJudged:
-		if r.Agreed != nil && r.Advice != nil && r.RunID != "" && (r.Status != StatusJudged || r.JudgeRunID != "") {
-			return nil
-		}
-	case StatusAbstained:
-		if r.Advice != nil && r.Advice.Verdict == format.VerdictAbstain && r.Agreed == nil {
-			return nil
-		}
-	case StatusNotScored:
-		if r.Agreed == nil {
-			return nil
-		}
-	case StatusFailed:
-		if r.Failure != "" {
-			return nil
-		}
+func (it item) matches(r Result) bool {
+	want := it.result
+	if r.SchemaVersion != want.SchemaVersion || r.InputDigest != want.InputDigest ||
+		r.CaseID != want.CaseID || r.CaseRevision != want.CaseRevision || r.Scope != want.Scope ||
+		r.DecisionKind != want.DecisionKind || r.BlockerKey != want.BlockerKey ||
+		r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||
+		r.Failure != "" || r.DurationMS < 0 || want.Status == StatusFailed {
+		return false
 	}
-	return fmt.Errorf("invalid checkpoint for result status %q", r.Status)
+	if r.Source != "human" {
+		return r.Status == StatusNotScored && r.Agreed == nil && r.Advice == nil && r.RunID == "" && r.JudgeRunID == ""
+	}
+	if r.Advice == nil || r.RunID == "" || format.ValidateAdviceForCase(it.snapshot, *r.Advice) != nil {
+		return false
+	}
+	if r.Advice.Verdict == format.VerdictAbstain {
+		return r.Status == StatusAbstained && r.Agreed == nil && r.JudgeRunID == ""
+	}
+	if r.Advice.Verdict != format.VerdictRecommend {
+		return false
+	}
+	if len(it.snapshot.Options) != 0 {
+		agree := r.Advice.RecommendedOption == it.decision.OptionID
+		return r.Status == StatusExact && r.Agreed != nil && *r.Agreed == agree && r.JudgeRunID == ""
+	}
+	return r.JudgeRunID != "" && ((r.Status == StatusJudged && r.Agreed != nil) ||
+		(r.Status == StatusNotScored && r.Agreed == nil))
 }
