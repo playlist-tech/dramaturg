@@ -1,0 +1,71 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/playlist-tech/dramaturg/internal/record"
+	"github.com/playlist-tech/dramaturg/internal/report"
+)
+
+const (
+	formatMarkdown = "markdown"
+	formatJSON     = "json"
+)
+
+func runReport(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var resultsDir, recordsPath, outPath, outputFormat string
+	var minCases int
+	fs.StringVar(&resultsDir, "results", "", "directory of backtest result files")
+	fs.StringVar(&recordsPath, "records", "", "run record file to take usage figures from")
+	fs.StringVar(&outPath, "out", "", "path to write the report to")
+	fs.StringVar(&outputFormat, "format", formatMarkdown, "markdown or json")
+	fs.IntVar(&minCases, "min-cases", report.DefaultMinCases, "fewest cases a decision kind needs before rates are shown")
+
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || resultsDir == "" || minCases < 1 ||
+		(outputFormat != formatMarkdown && outputFormat != formatJSON) {
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+
+	results, err := report.ReadResults(resultsDir)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	var records []record.Run
+	if recordsPath != "" {
+		if records, err = record.Read(recordsPath); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+
+	built := report.Build(results, records, minCases)
+	document := report.Markdown(built)
+	if outputFormat == formatJSON {
+		if document, err = json.MarshalIndent(built, "", "  "); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		document = append(document, '\n')
+	}
+
+	if outPath != "" {
+		if err := os.WriteFile(outPath, document, 0o600); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if _, err := stdout.Write(document); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}

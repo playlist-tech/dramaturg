@@ -13,7 +13,8 @@ import (
 
 const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FILE] [--advice FILE]\n" +
 	"  dramaturg assess --case FILE --runner CMD [--out FILE] [--timeout DURATION] [--runner-env NAME]... [--work-dir DIR]\n" +
-	"      [--record FILE] [--runner-label NAME]\n"
+	"      [--record FILE] [--runner-label NAME]\n" +
+	"  dramaturg report --results DIR [--records FILE] [--min-cases N] [--format markdown|json] [--out FILE]\n"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -35,6 +36,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runValidate(args[1:], stderr)
 	case "assess":
 		return runAssess(args[1:], stdout, stderr)
+	case "report":
+		return runReport(args[1:], stdout, stderr)
 	default:
 		fmt.Fprint(stderr, usageText)
 		return 2
