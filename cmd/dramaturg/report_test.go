@@ -41,8 +41,8 @@ func TestReportPrintsMarkdownByDefault(t *testing.T) {
 	}
 	for _, want := range []string{
 		"# Backtest report\n\n4 cases.",
-		"| `plan_approval` | 3 | 1 (33%) | 1 (33%) | 1 (33%) | 0 (0%) | 0 (0%) | 0 (0%) |",
-		"| `question` (not enough data) | 1 | 0 | 0 | 0 | 0 | 1 | 0 |",
+		"| `plan_approval` | 3 | 1 (33%) | 1 (33%) | 1 (33%) | 0 (0%) | 0 (0%) | 0 (0%) | 0 (0%) |",
+		"| `question` (not enough data) | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |",
 		"Agreements: 2. With a decision that later went wrong: 1.",
 		"| `timeout` | 1 |",
 		"Median 2h0m0s, 90th percentile 3h0m0s, over 2 measured decisions.",

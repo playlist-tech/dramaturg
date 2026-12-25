@@ -44,8 +44,8 @@ func TestEachGroupIsCountedSeparatelyAndRatesUseAllCasesOfTheKind(t *testing.T) 
 
 	kind := kindNamed(t, Build(results, nil, 8), "plan_approval")
 
-	counts := []int{kind.ExactMatch.Count, kind.JudgedMatch.Count, kind.Disagreed.Count, kind.Abstained.Count, kind.Failed.Count, kind.NotScored.Count}
-	want := []int{2, 1, 2, 1, 1, 1}
+	counts := []int{kind.ExactMatch.Count, kind.JudgedMatch.Count, kind.Disagreed.Count, kind.Abstained.Count, kind.Failed.Count, kind.ComparisonAbstained.Count, kind.NotScored.Count}
+	want := []int{2, 1, 2, 1, 1, 0, 1}
 	sum := 0
 	for i, count := range counts {
 		sum += count
@@ -322,6 +322,21 @@ func TestReadResultsRejectsResultsItCannotScore(t *testing.T) {
 		"negative duration":      map[string]any{"status": "abstained", "duration_ms": -1},
 		"unknown field":          map[string]any{"status": "abstained", "note": "free text"},
 	}
+	trailing := map[string]string{
+		"two objects":   `{"status":"abstained"}{"status":"failed"}`,
+		"trailing text": `{"status":"abstained"} and more`,
+	}
+	for name, content := range trailing {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "bad.result.json"), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadResults(dir); err == nil || !strings.Contains(err.Error(), "bad.result.json") {
+				t.Errorf("error %v, want one naming the file", err)
+			}
+		})
+	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -408,7 +423,7 @@ func TestADecisionKindThatIsNotAPlainNameCannotBreakTheTable(t *testing.T) {
 		t.Errorf("decision kind reported as %q", name)
 	}
 	for _, line := range strings.Split(string(Markdown(report)), "\n") {
-		if strings.HasPrefix(line, "| `sha256:") && strings.Count(line, "|") != 9 {
+		if strings.HasPrefix(line, "| `sha256:") && strings.Count(line, "|") != 10 {
 			t.Errorf("table row has the wrong number of cells: %s", line)
 		}
 	}
@@ -455,5 +470,20 @@ func TestAResultFileAsLargeAsBacktestAcceptsIsRead(t *testing.T) {
 	writeResult(t, dir, "large.result.json", large)
 	if _, err := ReadResults(dir); err == nil || !strings.Contains(err.Error(), "large.result.json") {
 		t.Errorf("error %v, want one naming the oversized file", err)
+	}
+}
+
+func TestAComparisonThatAbstainedIsNotCountedAsHavingNoDecision(t *testing.T) {
+	judgeAbstained := backtest.Result{DecisionKind: "question", Status: backtest.StatusNotScored, Source: "human", RunID: "run-a", JudgeRunID: "run-a-judge"}
+	noDecision := backtest.Result{DecisionKind: "question", Status: backtest.StatusNotScored}
+
+	report := Build([]backtest.Result{judgeAbstained, noDecision}, nil, 2)
+	kind := kindNamed(t, report, "question")
+
+	if kind.ComparisonAbstained.Count != 1 || kind.NotScored.Count != 1 || *kind.ComparisonAbstained.Rate != 0.5 {
+		t.Errorf("comparison abstained %+v, not scored %+v", kind.ComparisonAbstained, kind.NotScored)
+	}
+	if !strings.Contains(string(Markdown(report)), "| `question` | 2 | 0 (0%) | 0 (0%) | 0 (0%) | 0 (0%) | 0 (0%) | 1 (50%) | 1 (50%) |") {
+		t.Errorf("Markdown does not separate the two groups:\n%s", Markdown(report))
 	}
 }
