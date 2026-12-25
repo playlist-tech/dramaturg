@@ -496,7 +496,9 @@ type priorSendBack struct {
 }
 
 type priorAnsweredAsk struct {
+	seq      int64
 	flagID   string
+	subject  string
 	question string
 	answer   string
 }
@@ -511,6 +513,7 @@ type pendingProposal struct {
 	askedOwner    string
 	flagID        string
 	slices        []sliceSpecPayload
+	decisions     []planDecisionPayload
 	evidence      []format.Evidence
 }
 
@@ -519,9 +522,11 @@ type openAsk struct {
 	askedAt       time.Time
 	rawWorkstream string
 	itemID        string
+	subjectLabel  string
 	flagID        string
 	askedOwner    string
 	rawQuestion   string
+	isRefineFlag  bool
 	caseDoc       format.Case
 }
 
@@ -534,12 +539,30 @@ type itemState struct {
 	intent          string
 	details         string
 	criteria        []string
+	labels          []string
+	after           []string
+	prs             []string
+	rollout         *rolloutPayload
+	skippedStages   []string
 	predictedTier   int
 	tierDefaulted   bool
+	confirmedTier   int
+	tierConfirmed   bool
 	owner           string
 	criteriaRevised bool
+	lastRunID       string
 
+	refinement          *refinementState
+	pendingRefineAsk    *openAsk
+	queuedAmendChanges  []decisionChangePayload
+	queuedAmendAffected []int
+
+	hasApprovedPlan     bool
+	approvedPlanSeq     int64
+	approvedDecisions   []approvedDecisionState
 	sliceIDs            []string
+	deploy              *itemDeployState
+	release             *itemReleaseState
 	priorSendBacks      []priorSendBack
 	priorAsks           []priorAnsweredAsk
 	pendingPlan         *pendingProposal
@@ -549,27 +572,47 @@ type itemState struct {
 }
 
 type sliceState struct {
-	id       string
-	itemID   string
-	title    string
-	repo     string
-	notes    string
-	criteria []string
+	id            string
+	itemID        string
+	title         string
+	repo          string
+	notes         string
+	criteria      []string
+	status        string
+	branch        string
+	lastRunID     string
+	parkedHeld    bool
+	droppedReason string
+	review        *sliceReviewState
 }
 
 type sliceSpecPayload struct {
-	Replaces int      `json:"replaces,omitempty"`
-	Title    string   `json:"title"`
-	Repo     string   `json:"repo"`
-	Notes    string   `json:"notes,omitempty"`
-	Criteria []string `json:"criteria,omitempty"`
-	After    []int    `json:"after,omitempty"`
+	Replaces   int      `json:"replaces,omitempty"`
+	Title      string   `json:"title"`
+	Repo       string   `json:"repo"`
+	Notes      string   `json:"notes,omitempty"`
+	Criteria   []string `json:"criteria,omitempty"`
+	After      []int    `json:"after,omitempty"`
+	AfterItems []string `json:"after_items,omitempty"`
+	Release    bool     `json:"release,omitempty"`
 }
 
 type planDecisionPayload struct {
 	Question string   `json:"question"`
 	Options  []string `json:"options,omitempty"`
 	Assumed  string   `json:"assumed"`
+	Affects  []int    `json:"affects,omitempty"`
+}
+
+type decisionOverridePayload struct {
+	Decision int    `json:"decision"`
+	Answer   string `json:"answer"`
+}
+
+type decisionChangePayload struct {
+	Decision int    `json:"decision"`
+	Previous string `json:"previous"`
+	Answer   string `json:"answer"`
 }
 
 type subjectPayload struct {
@@ -578,13 +621,28 @@ type subjectPayload struct {
 }
 
 func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord, error) {
+	workstreams := map[string]*workstreamState{}
 	items := map[string]*itemState{}
 	slicesByID := map[string]*sliceState{}
+	runs := map[string]*runState{}
 	openFlags := map[string]*openAsk{}
 	pairedApprovalFlags := map[string]bool{}
 	autoNoticeFlags := map[string]bool{}
 	resolvedAskIdx := map[string]int{}
 	var records []exportedRecord
+
+	ensureWorkstream := func(name string) *workstreamState {
+		wsName := trimBlank(name)
+		if wsName == "" {
+			wsName = defaultWorkstream
+		}
+		ws := workstreams[wsName]
+		if ws == nil {
+			ws = newWorkstreamState(wsName)
+			workstreams[wsName] = ws
+		}
+		return ws
+	}
 
 	ensureItem := func(id string) *itemState {
 		it := items[id]
@@ -596,6 +654,56 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			items[id] = it
 		}
 		return it
+	}
+
+	ensureSlice := func(sliceID, itemID string) *sliceState {
+		sl := slicesByID[sliceID]
+		if sl == nil {
+			if trimBlank(itemID) == "" {
+				if prefix, _, ok := strings.Cut(sliceID, "."); ok {
+					itemID = prefix
+				}
+			}
+			sl = &sliceState{
+				id:     sliceID,
+				itemID: itemID,
+				status: "queued",
+			}
+			slicesByID[sliceID] = sl
+		} else if sl.itemID == "" && trimBlank(itemID) != "" {
+			sl.itemID = itemID
+		}
+		return sl
+	}
+
+	ensureSliceReview := func(sl *sliceState, seq int64) *sliceReviewState {
+		if sl.review == nil {
+			sl.review = &sliceReviewState{}
+		}
+		if seq > sl.review.lastSeq {
+			sl.review.lastSeq = seq
+		}
+		return sl.review
+	}
+
+	ensureDeploy := func(it *itemState, seq int64) *itemDeployState {
+		if it.deploy == nil {
+			it.deploy = &itemDeployState{}
+		}
+		if seq > it.deploy.lastSeq {
+			it.deploy.lastSeq = seq
+		}
+		return it.deploy
+	}
+
+	ensureRelease := func(it *itemState, seq int64) *itemReleaseState {
+		if it.release == nil {
+			it.release = &itemReleaseState{}
+		}
+		if seq > it.release.lastSeq {
+			it.release.lastSeq = seq
+		}
+		return it.release
 	}
 
 	markItemOutcome := func(itemID string, afterSeq int64, excludeFlagID, outcome string, onlyIfUnknown bool) {
@@ -619,6 +727,55 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			records[idx].decision.Outcome = outcome
 		}
+	}
+
+	finalizeAskDecision := func(open *openAsk, answerText, fallbackOwner string, recordInPriorAsks bool, decidedSeq int64, decidedAt time.Time) (int, error) {
+		if decidedAt.Before(open.askedAt) {
+			return -1, fmt.Errorf("event seq %d: ask resolution timestamp %s predates ask timestamp %s", decidedSeq, decidedAt.UTC().Format(time.RFC3339Nano), open.askedAt.UTC().Format(time.RFC3339Nano))
+		}
+		askedOwner := open.askedOwner
+		if askedOwner == "" {
+			askedOwner = trimBlank(fallbackOwner)
+		}
+		answerValue := answerText
+		if redact {
+			answerValue = dig.placeholder("answer", answerValue)
+		}
+		dec := decisions.Decision{
+			Scope:         open.caseDoc.Scope,
+			CaseID:        open.caseDoc.ID,
+			CaseRevision:  open.caseDoc.Revision,
+			Source:        "human",
+			DecidedAt:     decidedAt.UTC(),
+			Answer:        answerValue,
+			AskedPersonID: dig.opaquePersonID(askedOwner),
+			HumanWait:     decidedAt.Sub(open.askedAt).String(),
+			Outcome:       "unknown",
+		}
+		idx := len(records)
+		records = append(records, exportedRecord{
+			rawWorkstream: open.rawWorkstream,
+			itemID:        open.itemID,
+			rawFlagID:     open.flagID,
+			decidedSeq:    decidedSeq,
+			caseDoc:       open.caseDoc,
+			decision:      dec,
+		})
+		resolvedAskIdx[open.flagID] = idx
+		if trimBlank(open.itemID) != "" {
+			it := ensureItem(open.itemID)
+			it.decisionIndices = append(it.decisionIndices, idx)
+			if recordInPriorAsks {
+				it.priorAsks = append(it.priorAsks, priorAnsweredAsk{
+					seq:      decidedSeq,
+					flagID:   open.flagID,
+					subject:  open.subjectLabel,
+					question: open.rawQuestion,
+					answer:   answerText,
+				})
+			}
+		}
+		return idx, nil
 	}
 
 	finalizeProposal := func(it *itemState, prop *pendingProposal, optionID string, decidedSeq int64, decidedAt time.Time) (int, error) {
@@ -672,18 +829,160 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 
 	for _, ev := range events {
 		switch ev.Type {
+		case "workstream_created":
+			var p struct {
+				Workstream string `json:"workstream"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			ws := ensureWorkstream(p.Workstream)
+			ws.lastSeq = ev.Seq
+
+		case "workstream_stages_set":
+			var p struct {
+				Workstream string             `json:"workstream"`
+				Stages     []string           `json:"stages"`
+				Skips      []stageSkipPayload `json:"stage_skips"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			ws := ensureWorkstream(p.Workstream)
+			if cleaned := cleanList(p.Stages); len(cleaned) > 0 {
+				ws.stages = cleaned
+				ws.ownStages = true
+			}
+			ws.stageSkips = slices.Clone(p.Skips)
+			ws.lastSeq = ev.Seq
+
+		case "workstream_plan_gate_set":
+			var p struct {
+				Own        *[]string `json:"own"`
+				Workstream string    `json:"workstream"`
+				Gate       struct {
+					Approval      string `json:"approval"`
+					HumanFromTier int    `json:"human_from_tier"`
+				} `json:"gate"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			ws := ensureWorkstream(p.Workstream)
+			ws.ownPlanGate = p.Own == nil || slices.Contains(*p.Own, "plan_gate.approval")
+			ws.planGateApproval = trimBlank(p.Gate.Approval)
+			ws.planGateHumanFromTier = p.Gate.HumanFromTier
+			ws.lastSeq = ev.Seq
+
+		case "workstream_refine_confirm_set":
+			var p struct {
+				Workstream   string `json:"workstream"`
+				ConfirmAbove int    `json:"confirm_above"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			ws := ensureWorkstream(p.Workstream)
+			ws.refineConfirmAbove = p.ConfirmAbove
+			ws.lastSeq = ev.Seq
+
+		case "workstream_rank_confirm_set":
+			var p struct {
+				Workstream   string `json:"workstream"`
+				ConfirmAbove int    `json:"confirm_above"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			ws := ensureWorkstream(p.Workstream)
+			ws.rankConfirmAbove = p.ConfirmAbove
+			ws.lastSeq = ev.Seq
+
+		case "workstream_merge_set":
+			var p struct {
+				Own        *[]string `json:"own"`
+				Workstream string    `json:"workstream"`
+				Settings   struct {
+					AutoTiers []int `json:"auto_tiers"`
+				} `json:"settings"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			ws := ensureWorkstream(p.Workstream)
+			ws.ownMergeAutoTiers = p.Own == nil || slices.Contains(*p.Own, "merge.auto_tiers")
+			ws.mergeAutoTiers = slices.Clone(p.Settings.AutoTiers)
+			ws.lastSeq = ev.Seq
+
+		case "workstream_release_set":
+			var p struct {
+				Own        *[]string `json:"own"`
+				Workstream string    `json:"workstream"`
+				Settings   struct {
+					ClaimTiers       string `json:"claim_tiers"`
+					Deploy           bool   `json:"deploy"`
+					DeployRetryLimit int    `json:"deploy_retry_limit"`
+				} `json:"settings"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			ws := ensureWorkstream(p.Workstream)
+			ws.ownReleaseClaimTiers = p.Own == nil || slices.Contains(*p.Own, "release.claim_tiers")
+			if ct := trimBlank(p.Settings.ClaimTiers); ct != "" {
+				ws.releaseClaimTiers = ct
+			}
+			ws.ownReleaseDeploy = p.Own == nil || slices.Contains(*p.Own, "release.deploy")
+			ws.releaseDeploy = p.Settings.Deploy
+			ws.ownReleaseRetryLimit = p.Own == nil || slices.Contains(*p.Own, "release.deploy_retry_limit")
+			ws.releaseDeployRetryLimit = p.Settings.DeployRetryLimit
+			ws.lastSeq = ev.Seq
+
+		case "workstream_settings_inherited":
+			var p struct {
+				Workstream string   `json:"workstream"`
+				Fields     []string `json:"fields"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			ws := ensureWorkstream(p.Workstream)
+			for _, field := range p.Fields {
+				switch trimBlank(field) {
+				case "stages":
+					ws.ownStages = false
+					ws.stages = []string{"plan", "execute", "review", "release"}
+					ws.stageSkips = nil
+				case "plan_gate.approval":
+					ws.ownPlanGate = false
+				case "merge.auto_tiers":
+					ws.ownMergeAutoTiers = false
+				case "release.claim_tiers":
+					ws.ownReleaseClaimTiers = false
+				case "release.deploy":
+					ws.ownReleaseDeploy = false
+				case "release.deploy_retry_limit":
+					ws.ownReleaseRetryLimit = false
+				}
+			}
+			ws.lastSeq = ev.Seq
+
 		case "item_added":
 			var p struct {
-				Workstream    string   `json:"workstream"`
-				ItemID        string   `json:"item_id"`
-				Ref           string   `json:"ref"`
-				Title         string   `json:"title"`
-				Intent        string   `json:"intent"`
-				Details       string   `json:"details"`
-				Criteria      []string `json:"criteria"`
-				Owner         string   `json:"owner"`
-				PredictedTier int      `json:"predicted_tier"`
-				TierDefaulted bool     `json:"tier_defaulted"`
+				Workstream    string          `json:"workstream"`
+				ItemID        string          `json:"item_id"`
+				Ref           string          `json:"ref"`
+				Title         string          `json:"title"`
+				Intent        string          `json:"intent"`
+				Details       string          `json:"details"`
+				Criteria      []string        `json:"criteria"`
+				Labels        []string        `json:"labels"`
+				After         []string        `json:"after"`
+				PRs           []string        `json:"prs"`
+				Rollout       *rolloutPayload `json:"rollout"`
+				Owner         string          `json:"owner"`
+				PredictedTier int             `json:"predicted_tier"`
+				TierDefaulted bool            `json:"tier_defaulted"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
@@ -696,6 +995,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if ws == "" {
 				ws = defaultWorkstream
 			}
+			_ = ensureWorkstream(ws)
 			it.workstream = ws
 			it.workstreamKnown = true
 			it.ref = p.Ref
@@ -703,6 +1003,10 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			it.intent = p.Intent
 			it.details = p.Details
 			it.criteria = cleanList(p.Criteria)
+			it.labels = cleanList(p.Labels)
+			it.after = cleanList(p.After)
+			it.prs = cleanList(p.PRs)
+			it.rollout = p.Rollout
 			it.owner = p.Owner
 			it.predictedTier = p.PredictedTier
 			it.tierDefaulted = p.TierDefaulted
@@ -714,6 +1018,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				Intent   string   `json:"intent"`
 				Details  string   `json:"details"`
 				Criteria []string `json:"criteria"`
+				Labels   []string `json:"labels"`
+				After    []string `json:"after"`
+				PRs      []string `json:"prs"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
@@ -727,6 +1034,51 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			it.details = p.Details
 			if !it.criteriaRevised {
 				it.criteria = cleanList(p.Criteria)
+			}
+			if len(p.Labels) > 0 {
+				it.labels = cleanList(p.Labels)
+			}
+			if len(p.After) > 0 {
+				it.after = cleanList(p.After)
+			}
+			if len(p.PRs) > 0 {
+				it.prs = cleanList(p.PRs)
+			}
+
+		case "item_prs_observed":
+			var p struct {
+				ItemID string   `json:"item_id"`
+				PRs    []string `json:"prs"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				it := ensureItem(p.ItemID)
+				if cleaned := cleanList(p.PRs); len(cleaned) > 0 {
+					it.prs = cleaned
+				}
+			}
+
+		case "item_rollout_updated":
+			var p struct {
+				ItemID  string          `json:"item_id"`
+				Rollout *rolloutPayload `json:"rollout"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				ensureItem(p.ItemID).rollout = p.Rollout
+			}
+
+		case "stage_skipped":
+			var p struct {
+				ItemID string `json:"item_id"`
+				Stage  string `json:"stage"`
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" && trimBlank(p.Stage) != "" {
+				it := ensureItem(p.ItemID)
+				entry := trimBlank(p.Stage)
+				if r := trimBlank(p.Reason); r != "" {
+					entry += " (" + r + ")"
+				}
+				it.skippedStages = append(it.skippedStages, entry)
 			}
 
 		case "item_owner_changed", "item_source_owner_normalised":
@@ -743,6 +1095,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if trimBlank(p.ItemID) != "" && newOwner != "" {
 				it := ensureItem(p.ItemID)
 				it.owner = newOwner
+				if it.pendingRefineAsk != nil {
+					it.pendingRefineAsk.askedOwner = newOwner
+				}
 				if p.Approver {
 					if it.pendingPlan != nil {
 						it.pendingPlan.askedOwner = newOwner
@@ -780,6 +1135,119 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				}
 			}
 
+		case "refine_decided":
+			var p struct {
+				RunID    string `json:"run_id"`
+				ItemID   string `json:"item_id"`
+				FlagID   string `json:"flag_id"`
+				Decision struct {
+					Outcome  string   `json:"outcome"`
+					Reason   string   `json:"reason"`
+					Criteria []string `json:"criteria"`
+					Tier     *int     `json:"tier"`
+					Evidence []string `json:"evidence"`
+				} `json:"decision"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if trimBlank(p.ItemID) == "" {
+				continue
+			}
+			it := ensureItem(p.ItemID)
+			var tierCopy *int
+			if p.Decision.Tier != nil {
+				v := *p.Decision.Tier
+				tierCopy = &v
+			}
+			it.refinement = &refinementState{
+				seq:      ev.Seq,
+				runID:    trimBlank(p.RunID),
+				flagID:   trimBlank(p.FlagID),
+				outcome:  trimBlank(p.Decision.Outcome),
+				reason:   trimBlank(p.Decision.Reason),
+				tier:     tierCopy,
+				criteria: cleanList(p.Decision.Criteria),
+				evidence: cleanList(p.Decision.Evidence),
+				status:   "pending",
+			}
+
+		case "refine_accepted":
+			var p struct {
+				ItemID  string `json:"item_id"`
+				By      string `json:"by"`
+				Outcome string `json:"outcome"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if trimBlank(p.ItemID) == "" {
+				continue
+			}
+			it := ensureItem(p.ItemID)
+			if it.refinement != nil {
+				if trimBlank(p.By) == "auto" {
+					it.refinement.status = "auto"
+				} else {
+					it.refinement.status = "accepted"
+				}
+				if it.refinement.outcome == "go" {
+					if !it.criteriaRevised && len(it.refinement.criteria) > 0 {
+						it.criteria = slices.Clone(it.refinement.criteria)
+					}
+					if it.refinement.tier != nil {
+						if *it.refinement.tier > it.predictedTier || it.tierDefaulted {
+							it.predictedTier = *it.refinement.tier
+						}
+						it.tierDefaulted = false
+					}
+				}
+			}
+			if pending := it.pendingRefineAsk; pending != nil {
+				it.pendingRefineAsk = nil
+				delete(openFlags, pending.flagID)
+				if trimBlank(p.By) != "auto" {
+					if _, err := finalizeAskDecision(pending, "Agreed", it.owner, true, ev.Seq, ev.At); err != nil {
+						return nil, err
+					}
+				}
+			}
+
+		case "refine_sent_back":
+			var p struct {
+				ItemID string `json:"item_id"`
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if trimBlank(p.ItemID) == "" {
+				continue
+			}
+			it := ensureItem(p.ItemID)
+			if it.refinement != nil {
+				it.refinement.status = "sent_back"
+			}
+			reason := trimBlank(p.Reason)
+			if pending := it.pendingRefineAsk; pending != nil {
+				it.pendingRefineAsk = nil
+				delete(openFlags, pending.flagID)
+				ans := "send-back"
+				if reason != "" {
+					ans = "send-back: " + reason
+				}
+				if _, err := finalizeAskDecision(pending, ans, it.owner, false, ev.Seq, ev.At); err != nil {
+					return nil, err
+				}
+			}
+			if reason != "" {
+				it.priorSendBacks = append(it.priorSendBacks, priorSendBack{
+					seq:    ev.Seq,
+					kind:   "refine_sent_back",
+					reason: reason,
+				})
+			}
+
 		case "pr_adopted":
 			var p struct {
 				Workstream string   `json:"workstream"`
@@ -791,6 +1259,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				SliceID    string   `json:"slice_id"`
 				SliceTitle string   `json:"slice_title"`
 				Repo       string   `json:"repo"`
+				Number     int      `json:"number"`
+				HeadSHA    string   `json:"head_sha"`
 				Criteria   []string `json:"criteria"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
@@ -802,6 +1272,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				if ws == "" {
 					ws = defaultWorkstream
 				}
+				_ = ensureWorkstream(ws)
 				it.workstream = ws
 				it.workstreamKnown = true
 				if trimBlank(it.title) == "" {
@@ -817,15 +1288,38 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 					it.owner = p.Owner
 				}
 				if trimBlank(p.SliceID) != "" {
-					slicesByID[p.SliceID] = &sliceState{
-						id:       p.SliceID,
-						itemID:   p.ItemID,
-						title:    p.SliceTitle,
-						repo:     p.Repo,
-						criteria: cleanList(p.Criteria),
+					sl := ensureSlice(p.SliceID, p.ItemID)
+					sl.title = p.SliceTitle
+					sl.repo = p.Repo
+					sl.criteria = cleanList(p.Criteria)
+					sl.status = "pr_open"
+					if p.Number > 0 || trimBlank(p.Repo) != "" {
+						rv := ensureSliceReview(sl, ev.Seq)
+						rv.repo = p.Repo
+						rv.number = p.Number
+						rv.headSHA = p.HeadSHA
+						rv.status = "adopted"
 					}
-					it.sliceIDs = append(it.sliceIDs, p.SliceID)
+					if !slices.Contains(it.sliceIDs, p.SliceID) {
+						it.sliceIDs = append(it.sliceIDs, p.SliceID)
+					}
+					it.hasApprovedPlan = true
+					if it.approvedPlanSeq == 0 {
+						it.approvedPlanSeq = ev.Seq
+					}
 				}
+			}
+
+		case "amend_queued":
+			var p struct {
+				ItemID   string                  `json:"item_id"`
+				Affected []int                   `json:"affected"`
+				Changes  []decisionChangePayload `json:"changes"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				it := ensureItem(p.ItemID)
+				it.queuedAmendAffected = slices.Clone(p.Affected)
+				it.queuedAmendChanges = slices.Clone(p.Changes)
 			}
 
 		case "plan_proposed", "amend_proposed":
@@ -860,7 +1354,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if askedOwner == "" {
 				askedOwner = trimBlank(it.owner)
 			}
-			evidence := buildProposalEvidence(it, ev.Seq, p.Slices, p.Decisions, redact, dig)
+			evidence := buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, redact, dig)
 			prop := &pendingProposal{
 				kind:          kind,
 				seq:           ev.Seq,
@@ -870,6 +1364,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				question:      defaultQuestion,
 				askedOwner:    askedOwner,
 				slices:        slices.Clone(p.Slices),
+				decisions:     slices.Clone(p.Decisions),
 				evidence:      evidence,
 			}
 			if ev.Type == "amend_proposed" {
@@ -880,10 +1375,11 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 
 		case "plan_approved":
 			var p struct {
-				ItemID        string   `json:"item_id"`
-				Revision      int64    `json:"revision"`
-				ConfirmedTier int      `json:"confirmed_tier"`
-				SliceIDs      []string `json:"slice_ids"`
+				ItemID        string                    `json:"item_id"`
+				Revision      int64                     `json:"revision"`
+				ConfirmedTier int                       `json:"confirmed_tier"`
+				SliceIDs      []string                  `json:"slice_ids"`
+				Overrides     []decisionOverridePayload `json:"overrides"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
@@ -896,6 +1392,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			approvedSpecs := it.pendingPlan.slices
+			approvedDecs := applyDecisionOverrides(it.pendingPlan.decisions, p.Overrides)
 			idx, err := finalizeProposal(it, it.pendingPlan, "approve", ev.Seq, ev.At)
 			if err != nil {
 				return nil, err
@@ -903,16 +1400,40 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			it.lastApprovedPlanIdx = idx
 			it.pendingPlan = nil
 			it.predictedTier = p.ConfirmedTier
+			it.confirmedTier = p.ConfirmedTier
+			it.tierConfirmed = true
+			it.tierDefaulted = false
+			it.hasApprovedPlan = true
+			it.approvedPlanSeq = ev.Seq
+			it.approvedDecisions = approvedDecs
 			it.sliceIDs = slices.Clone(p.SliceIDs)
 			for i, sid := range p.SliceIDs {
-				sl := &sliceState{id: sid, itemID: it.id}
+				sl := ensureSlice(sid, it.id)
+				sl.status = "queued"
 				if i < len(approvedSpecs) {
 					sl.title = approvedSpecs[i].Title
 					sl.repo = approvedSpecs[i].Repo
 					sl.notes = approvedSpecs[i].Notes
 					sl.criteria = cleanList(approvedSpecs[i].Criteria)
 				}
-				slicesByID[sid] = sl
+			}
+
+		case "plan_decided":
+			var p struct {
+				ItemID    string                    `json:"item_id"`
+				Overrides []decisionOverridePayload `json:"overrides"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				if it := items[p.ItemID]; it != nil && len(it.approvedDecisions) > 0 {
+					for _, ov := range p.Overrides {
+						if ov.Decision >= 1 && ov.Decision <= len(it.approvedDecisions) && trimBlank(ov.Answer) != "" {
+							ans := trimBlank(ov.Answer)
+							d := &it.approvedDecisions[ov.Decision-1]
+							d.answer = ans
+							d.overridden = ans != d.assumed
+						}
+					}
+				}
 			}
 
 		case "plan_auto_approved":
@@ -977,6 +1498,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				records[it.lastApprovedPlanIdx].decision.Outcome = "reopened"
 				it.lastApprovedPlanIdx = -1
 			}
+			it.hasApprovedPlan = false
+			it.tierConfirmed = false
+			it.approvedDecisions = nil
 			if reason := trimBlank(p.Reason); reason != "" {
 				it.priorSendBacks = append(it.priorSendBacks, priorSendBack{
 					seq:    ev.Seq,
@@ -987,8 +1511,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 
 		case "amend_approved":
 			var p struct {
-				ItemID   string `json:"item_id"`
-				Revision int64  `json:"revision"`
+				ItemID   string   `json:"item_id"`
+				Revision int64    `json:"revision"`
+				SliceIDs []string `json:"slice_ids"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
@@ -1005,17 +1530,29 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				return nil, err
 			}
 			it.pendingAmend = nil
+			it.queuedAmendChanges = nil
+			it.queuedAmendAffected = nil
+			it.approvedPlanSeq = ev.Seq
+			appendedIdx := len(it.sliceIDs)
+			if len(p.SliceIDs) > len(it.sliceIDs) {
+				it.sliceIDs = slices.Clone(p.SliceIDs)
+			}
 			for _, spec := range patchSpecs {
 				if spec.Replaces > 0 && spec.Replaces <= len(it.sliceIDs) {
 					sid := it.sliceIDs[spec.Replaces-1]
-					slicesByID[sid] = &sliceState{
-						id:       sid,
-						itemID:   it.id,
-						title:    spec.Title,
-						repo:     spec.Repo,
-						notes:    spec.Notes,
-						criteria: cleanList(spec.Criteria),
-					}
+					sl := ensureSlice(sid, it.id)
+					sl.title = spec.Title
+					sl.repo = spec.Repo
+					sl.notes = spec.Notes
+					sl.criteria = cleanList(spec.Criteria)
+				} else if spec.Replaces == 0 && appendedIdx < len(it.sliceIDs) {
+					sid := it.sliceIDs[appendedIdx]
+					appendedIdx++
+					sl := ensureSlice(sid, it.id)
+					sl.title = spec.Title
+					sl.repo = spec.Repo
+					sl.notes = spec.Notes
+					sl.criteria = cleanList(spec.Criteria)
 				}
 			}
 
@@ -1063,6 +1600,380 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
 				if it := items[p.ItemID]; it != nil {
 					it.pendingAmend = nil
+					it.queuedAmendChanges = nil
+					it.queuedAmendAffected = nil
+				}
+			}
+
+		case "slice_claimed":
+			var p struct {
+				RunID   string `json:"run_id"`
+				SliceID string `json:"slice_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.status = "running"
+				sl.parkedHeld = false
+				if trimBlank(p.RunID) != "" {
+					sl.lastRunID = p.RunID
+					runs[p.RunID] = &runState{id: p.RunID, stage: "execute", itemID: sl.itemID, sliceID: sl.id}
+				}
+			}
+
+		case "plan_claimed", "refine_claimed", "release_claimed", "deploy_claimed":
+			var p struct {
+				RunID   string `json:"run_id"`
+				ItemID  string `json:"item_id"`
+				SliceID string `json:"slice_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.RunID) != "" {
+				stage, _, _ := strings.Cut(ev.Type, "_")
+				runs[p.RunID] = &runState{id: p.RunID, stage: stage, itemID: p.ItemID, sliceID: p.SliceID}
+				if trimBlank(p.SliceID) != "" {
+					ensureSlice(p.SliceID, p.ItemID).lastRunID = p.RunID
+				} else if trimBlank(p.ItemID) != "" {
+					ensureItem(p.ItemID).lastRunID = p.RunID
+				}
+			}
+
+		case "heartbeat":
+			var p struct {
+				RunID string `json:"run_id"`
+				Note  string `json:"note"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.RunID) != "" {
+				if r := runs[p.RunID]; r != nil && trimBlank(p.Note) != "" {
+					r.lastNote = trimBlank(p.Note)
+				}
+			}
+
+		case "run_closed":
+			var p struct {
+				RunID        string `json:"run_id"`
+				Reason       string `json:"reason"`
+				Branch       string `json:"branch"`
+				Note         string `json:"note"`
+				GiveUpReason string `json:"give_up_reason"`
+				ActNext      string `json:"act_next"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.RunID) != "" {
+				r := runs[p.RunID]
+				if r == nil {
+					r = &runState{id: p.RunID}
+					runs[p.RunID] = r
+				}
+				r.closedReason = trimBlank(p.Reason)
+				r.closedNote = trimBlank(p.Note)
+				r.giveUpReason = trimBlank(p.GiveUpReason)
+				r.actNext = trimBlank(p.ActNext)
+				if r.sliceID != "" {
+					if sl := slicesByID[r.sliceID]; sl != nil {
+						if b := trimBlank(p.Branch); b != "" {
+							sl.branch = b
+						}
+						switch p.Reason {
+						case "submitted":
+							if sl.status == "running" || sl.status == "queued" {
+								sl.status = "submitted"
+							}
+						case "flagged":
+							sl.status = "flagged"
+						}
+					}
+				}
+			}
+
+		case "slice_parked", "slice_parked_held":
+			var p struct {
+				SliceID string `json:"slice_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.parkedHeld = true
+				sl.status = "flagged"
+			}
+
+		case "slice_retried":
+			var p struct {
+				SliceID string `json:"slice_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.parkedHeld = false
+				if sl.status == "flagged" {
+					sl.status = "queued"
+				}
+			}
+
+		case "slice_dropped":
+			var p struct {
+				SliceID string `json:"slice_id"`
+				Reason  string `json:"reason"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.status = "dropped"
+				sl.droppedReason = trimBlank(p.Reason)
+			}
+
+		case "pr_opened":
+			var p struct {
+				SliceID string `json:"slice_id"`
+				Repo    string `json:"repo"`
+				Number  int    `json:"number"`
+				HeadSHA string `json:"head_sha"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.status = "pr_open"
+				if trimBlank(sl.repo) == "" {
+					sl.repo = p.Repo
+				}
+				rv := ensureSliceReview(sl, ev.Seq)
+				rv.repo = p.Repo
+				rv.number = p.Number
+				rv.headSHA = p.HeadSHA
+				rv.status = "open"
+			}
+
+		case "checks_completed":
+			var p struct {
+				SliceID string                `json:"slice_id"`
+				HeadSHA string                `json:"head_sha"`
+				Success bool                  `json:"success"`
+				Ready   bool                  `json:"ready"`
+				Detail  string                `json:"detail"`
+				Failing *failingChecksPayload `json:"failing"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				rv := ensureSliceReview(sl, ev.Seq)
+				if trimBlank(p.HeadSHA) != "" {
+					rv.headSHA = p.HeadSHA
+				}
+				rv.checksRecorded = true
+				rv.checksGreen = p.Success
+				rv.checksDetail = p.Detail
+				if p.Success {
+					rv.failingChecks = nil
+					rv.failingSignature = ""
+					if p.Ready && sl.status == "pr_open" {
+						sl.status = "in_review"
+						rv.status = "in_review"
+					}
+				} else if p.Failing != nil {
+					rv.failingChecks = cleanList(p.Failing.Checks)
+					rv.failingSignature = trimBlank(p.Failing.Signature)
+				}
+			}
+
+		case "pr_ready_for_review":
+			var p struct {
+				SliceID string `json:"slice_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.status = "in_review"
+				rv := ensureSliceReview(sl, ev.Seq)
+				rv.readyForReview = true
+				rv.status = "in_review"
+			}
+
+		case "pr_approved":
+			var p struct {
+				ApprovedKind string `json:"approved_kind"`
+				SliceID      string `json:"slice_id"`
+				HeadSHA      string `json:"head_sha"`
+				KeepsReview  bool   `json:"keeps_review"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				if !p.KeepsReview {
+					sl.status = "approved"
+				}
+				rv := ensureSliceReview(sl, ev.Seq)
+				rv.approvedSHA = p.HeadSHA
+				rv.approvedKind = p.ApprovedKind
+				rv.approvalWithdrawn = false
+				rv.reviewDecision = "APPROVED"
+				rv.status = "approved"
+			}
+
+		case "pr_approvals_recorded":
+			var p struct {
+				SliceID        string   `json:"slice_id"`
+				Approvals      []string `json:"approvals"`
+				ReviewDecision string   `json:"review_decision"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				rv := ensureSliceReview(sl, ev.Seq)
+				rv.approvalCount = len(p.Approvals)
+				rv.reviewDecision = trimBlank(p.ReviewDecision)
+			}
+
+		case "approval_withdrawn":
+			var p struct {
+				ClearApproved bool   `json:"clear_approved"`
+				SliceID       string `json:"slice_id"`
+				HeadSHA       string `json:"head_sha"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				rv := ensureSliceReview(sl, ev.Seq)
+				rv.approvalWithdrawn = true
+				if p.ClearApproved {
+					rv.approvedSHA = ""
+					rv.approvedKind = ""
+					if sl.status == "approved" {
+						sl.status = "in_review"
+						rv.status = "in_review"
+					}
+				}
+				if trimBlank(p.HeadSHA) != "" {
+					rv.headSHA = p.HeadSHA
+				}
+			}
+
+		case "pr_changes_requested", "review_rework_requested":
+			var p struct {
+				SliceID         string                 `json:"slice_id"`
+				HeadSHA         string                 `json:"head_sha"`
+				Trigger         string                 `json:"trigger"`
+				Comments        []reviewCommentPayload `json:"comments"`
+				RunnerNotes     []reviewCommentPayload `json:"runner_notes"`
+				OverflowOmitted int                    `json:"overflow_omitted"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.status = "in_review"
+				rv := ensureSliceReview(sl, ev.Seq)
+				if trimBlank(p.HeadSHA) != "" {
+					rv.headSHA = p.HeadSHA
+				}
+				trig := trimBlank(p.Trigger)
+				if trig == "" {
+					trig = "changes_requested"
+				}
+				rv.reworkTrigger = trig
+				rv.status = "changes_requested"
+				rv.comments = slices.Clone(p.Comments)
+				rv.runnerNotes = slices.Clone(p.RunnerNotes)
+				rv.overflowOmitted = p.OverflowOmitted
+			}
+
+		case "rework_fixed", "rework_merged":
+			var p struct {
+				SliceID string `json:"slice_id"`
+				HeadSHA string `json:"head_sha"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				rv := ensureSliceReview(sl, ev.Seq)
+				if trimBlank(p.HeadSHA) != "" {
+					rv.headSHA = p.HeadSHA
+				}
+				rv.reworkTrigger = ""
+				rv.status = "in_review"
+			}
+
+		case "pr_merged":
+			var p struct {
+				SliceID     string `json:"slice_id"`
+				MergeCommit string `json:"merge_commit"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				sl.status = "merged"
+				rv := ensureSliceReview(sl, ev.Seq)
+				rv.status = "merged"
+				rv.mergeCommit = p.MergeCommit
+			}
+
+		case "pr_ended":
+			var p struct {
+				SliceID string `json:"slice_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
+				sl := ensureSlice(p.SliceID, "")
+				rv := ensureSliceReview(sl, ev.Seq)
+				rv.status = "closed"
+			}
+
+		case "deploy_started":
+			var p struct {
+				ItemID string `json:"item_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				dp := ensureDeploy(ensureItem(p.ItemID), ev.Seq)
+				dp.started = true
+			}
+
+		case "deploy_reported":
+			var p struct {
+				Items         []string            `json:"items"`
+				ItemID        string              `json:"item_id"`
+				Result        deployResultPayload `json:"result"`
+				FailedRepeats json.RawMessage     `json:"failed_repeats"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			targets := cleanList(p.Items)
+			if len(targets) == 0 && trimBlank(p.ItemID) != "" {
+				targets = []string{trimBlank(p.ItemID)}
+			}
+			for _, id := range targets {
+				dp := ensureDeploy(ensureItem(id), ev.Seq)
+				dp.started = true
+				dp.hasReport = true
+				dp.result = p.Result
+				dp.failedRepeats = decodeFailedRepeatsForItem(p.FailedRepeats, id)
+			}
+
+		case "item_awaits_release":
+			var p struct {
+				ItemID string `json:"item_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				ensureRelease(ensureItem(p.ItemID), ev.Seq).awaiting = true
+			}
+
+		case "release_reported":
+			var p struct {
+				ItemID   string `json:"item_id"`
+				SliceID  string `json:"slice_id"`
+				Outcome  string `json:"outcome"`
+				Summary  string `json:"summary"`
+				Evidence string `json:"evidence"`
+				Reason   string `json:"reason"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if trimBlank(p.ItemID) != "" {
+				rel := ensureRelease(ensureItem(p.ItemID), ev.Seq)
+				rel.hasReport = true
+				rel.sliceID = trimBlank(p.SliceID)
+				rel.outcome = trimBlank(p.Outcome)
+				rel.summary = trimBlank(p.Summary)
+				rel.evidence = trimBlank(p.Evidence)
+				rel.reason = trimBlank(p.Reason)
+			}
+
+		case "planned_release_created", "planned_release_started", "planned_release_signed_off", "planned_release_abandoned":
+			var p struct {
+				ItemID  string   `json:"item_id"`
+				ItemIDs []string `json:"item_ids"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil {
+				status := strings.TrimPrefix(ev.Type, "planned_release_")
+				ids := cleanList(p.ItemIDs)
+				if trimBlank(p.ItemID) != "" {
+					ids = append(ids, trimBlank(p.ItemID))
+				}
+				for _, id := range ids {
+					ensureRelease(ensureItem(id), ev.Seq).plannedStatus = status
 				}
 			}
 
@@ -1111,12 +2022,15 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			var sl *sliceState
 			rawWorkstream := ""
 			itemID := ""
+			subjectLabel := ""
 			switch p.Subject.Kind {
 			case "item":
 				it = items[p.Subject.ID]
 				itemID = p.Subject.ID
+				subjectLabel = "item " + p.Subject.ID
 			case "slice":
 				sl = slicesByID[p.Subject.ID]
+				subjectLabel = "slice " + p.Subject.ID
 				if sl != nil {
 					itemID = sl.itemID
 					it = items[sl.itemID]
@@ -1126,6 +2040,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				}
 			case "workstream":
 				rawWorkstream = trimBlank(p.Subject.ID)
+				subjectLabel = "workstream " + rawWorkstream
 			}
 			if it != nil && it.workstreamKnown {
 				rawWorkstream = it.workstream
@@ -1155,6 +2070,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				askedOwner = trimBlank(it.owner)
 			}
 
+			isRefine := it != nil && it.refinement != nil && it.refinement.flagID != "" && it.refinement.flagID == p.FlagID
 			c := format.Case{
 				SchemaVersion: format.SchemaVersionV1,
 				ID:            caseID,
@@ -1163,17 +2079,23 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				Question:      question,
 				Scope:         scope,
 				AskedAt:       ev.At.UTC().Format(time.RFC3339Nano),
-				Evidence:      buildAskEvidence(it, sl, p.Subject, ev.Seq, redact, dig),
+				Evidence:      buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, slicesByID, runs, p.Subject, ev.Seq, redact, dig),
 			}
-			openFlags[p.FlagID] = &openAsk{
+			open := &openAsk{
 				seq:           ev.Seq,
 				askedAt:       ev.At,
 				rawWorkstream: rawWorkstream,
 				itemID:        itemID,
+				subjectLabel:  subjectLabel,
 				flagID:        p.FlagID,
 				askedOwner:    askedOwner,
 				rawQuestion:   rawQuestion,
+				isRefineFlag:  isRefine,
 				caseDoc:       c,
+			}
+			openFlags[p.FlagID] = open
+			if isRefine {
+				it.pendingRefineAsk = open
 			}
 
 		case "flag_resolved":
@@ -1198,6 +2120,11 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if p.Resolution == "closed_without_answer" {
 				continue
 			}
+			if open.isRefineFlag && open.itemID != "" {
+				if it := items[open.itemID]; it != nil && it.pendingRefineAsk != nil && it.pendingRefineAsk.flagID == p.FlagID {
+					it.pendingRefineAsk = nil
+				}
+			}
 			trimmedAnswer := trimBlank(p.Answer)
 			if trimmedAnswer == "" || (p.Resolution == "" && trimmedAnswer == "item parked") {
 				continue
@@ -1205,47 +2132,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if p.Resolution != "" && p.Resolution != "answered" {
 				continue
 			}
-			if ev.At.Before(open.askedAt) {
-				return nil, fmt.Errorf("event seq %d: ask resolution timestamp %s predates ask timestamp %s", ev.Seq, ev.At.UTC().Format(time.RFC3339Nano), open.askedAt.UTC().Format(time.RFC3339Nano))
-			}
-
-			askedOwner := open.askedOwner
-			if askedOwner == "" {
-				askedOwner = trimBlank(p.Owner)
-			}
-			answerValue := trimmedAnswer
-			if redact {
-				answerValue = dig.placeholder("answer", answerValue)
-			}
-			dec := decisions.Decision{
-				Scope:         open.caseDoc.Scope,
-				CaseID:        open.caseDoc.ID,
-				CaseRevision:  open.caseDoc.Revision,
-				Source:        "human",
-				DecidedAt:     ev.At.UTC(),
-				Answer:        answerValue,
-				AskedPersonID: dig.opaquePersonID(askedOwner),
-				HumanWait:     ev.At.Sub(open.askedAt).String(),
-				Outcome:       "unknown",
-			}
-			idx := len(records)
-			records = append(records, exportedRecord{
-				rawWorkstream: open.rawWorkstream,
-				itemID:        open.itemID,
-				rawFlagID:     p.FlagID,
-				decidedSeq:    ev.Seq,
-				caseDoc:       open.caseDoc,
-				decision:      dec,
-			})
-			resolvedAskIdx[p.FlagID] = idx
-			if trimBlank(open.itemID) != "" {
-				it := ensureItem(open.itemID)
-				it.decisionIndices = append(it.decisionIndices, idx)
-				it.priorAsks = append(it.priorAsks, priorAnsweredAsk{
-					flagID:   p.FlagID,
-					question: open.rawQuestion,
-					answer:   trimmedAnswer,
-				})
+			if _, err := finalizeAskDecision(open, trimmedAnswer, p.Owner, true, ev.Seq, ev.At); err != nil {
+				return nil, err
 			}
 
 		case "deploy_run_again_accepted":
@@ -1272,7 +2160,24 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				FlagID string `json:"flag_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil {
+				if open := openFlags[p.FlagID]; open != nil && open.isRefineFlag && open.itemID != "" {
+					if it := items[open.itemID]; it != nil && it.pendingRefineAsk != nil && it.pendingRefineAsk.flagID == p.FlagID {
+						it.pendingRefineAsk = nil
+					}
+				}
 				delete(openFlags, p.FlagID)
+			}
+
+		case "item_dropped":
+			var p struct {
+				ItemID string `json:"item_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				if it := items[p.ItemID]; it != nil {
+					it.pendingRefineAsk = nil
+					it.pendingPlan = nil
+					it.pendingAmend = nil
+				}
 			}
 
 		case "pr_reopened":
@@ -1281,6 +2186,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.SliceID != "" {
 				if sl := slicesByID[p.SliceID]; sl != nil {
+					sl.status = "pr_open"
+					ensureSliceReview(sl, ev.Seq).status = "reopened"
 					markItemOutcome(sl.itemID, ev.Seq, "", "reopened", false)
 				} else if prefix, _, ok := strings.Cut(p.SliceID, "."); ok {
 					markItemOutcome(prefix, ev.Seq, "", "reopened", false)
@@ -1296,6 +2203,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
 			}
 			if trimBlank(p.ItemID) != "" {
+				ensureDeploy(ensureItem(p.ItemID), ev.Seq).reverts++
 				markItemOutcome(p.ItemID, ev.Seq, p.FlagID, "reverted", false)
 			}
 
@@ -1308,6 +2216,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
 			}
 			if trimBlank(p.ItemID) != "" {
+				it := ensureItem(p.ItemID)
+				if ev.Type == "deploy_fix_forward" {
+					ensureDeploy(it, ev.Seq).fixForwards++
+				} else {
+					ensureRelease(it, ev.Seq).fixForwards++
+				}
 				markItemOutcome(p.ItemID, ev.Seq, p.FlagID, "reopened", false)
 			}
 
@@ -1316,6 +2230,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				ItemID string `json:"item_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
+				it := ensureItem(p.ItemID)
+				if ev.Type == "release_done" {
+					ensureRelease(it, ev.Seq).done = true
+				} else if ev.Type == "deploy_recorded" {
+					ensureDeploy(it, ev.Seq).recordedDone = true
+				}
 				markItemOutcome(p.ItemID, ev.Seq, "", "clean", true)
 			}
 		}
@@ -1324,177 +2244,99 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 	return records, nil
 }
 
-func buildProposalEvidence(it *itemState, seq int64, specs []sliceSpecPayload, planDecisions []planDecisionPayload, redact bool, dig digester) []format.Evidence {
+func buildProposalEvidence(ws *workstreamState, it *itemState, slicesByID map[string]*sliceState, runs map[string]*runState, kind string, seq int64, specs []sliceSpecPayload, planDecisions []planDecisionPayload, redact bool, dig digester) []format.Evidence {
 	var evidence []format.Evidence
-	evidence = append(evidence, buildItemEvidence(it, redact, dig))
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "Predicted tier: %d", it.predictedTier)
-	if it.tierDefaulted {
-		b.WriteString(" (defaulted)")
+	if ev, ok := buildItemRole(it, true, runs, redact, dig); ok {
+		evidence = append(evidence, ev)
 	}
-	for i, sl := range specs {
-		fmt.Fprintf(&b, "\nSlice %d: %s", i+1, trimBlank(sl.Title))
-		if repo := trimBlank(sl.Repo); repo != "" {
-			fmt.Fprintf(&b, " [%s]", repo)
-		}
-		if notes := trimBlank(sl.Notes); notes != "" {
-			fmt.Fprintf(&b, " - %s", notes)
-		}
-		if crit := cleanList(sl.Criteria); len(crit) > 0 {
-			fmt.Fprintf(&b, " (criteria: %s)", strings.Join(crit, "; "))
+	if ev, ok := buildTierPolicyRole(ws, it.workstream, it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildRefinementRole(it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if kind == "amend" {
+		if ev, ok := buildApprovedPlanRole(it, slicesByID, redact, dig); ok {
+			evidence = append(evidence, ev)
 		}
 	}
-	for i, d := range planDecisions {
-		fmt.Fprintf(&b, "\nDecision %d: %s (assumed: %s)", i+1, trimBlank(d.Question), trimBlank(d.Assumed))
+	var amendChanges []decisionChangePayload
+	var amendAffected []int
+	if kind == "amend" && it != nil {
+		amendChanges = it.queuedAmendChanges
+		amendAffected = it.queuedAmendAffected
 	}
-	propRef := fmt.Sprintf("urn:metronome:event:%d", seq)
-	propLabel := "Proposed plan"
-	propSummary := trimBlank(b.String())
-	if redact {
-		propLabel = dig.placeholder("label", propLabel)
-		propRef = dig.redactedRef(propRef)
-		propSummary = dig.placeholder("summary", propSummary)
+	if ev, ok := buildProposalRole(it, kind, seq, specs, planDecisions, amendChanges, amendAffected, redact, dig); ok {
+		evidence = append(evidence, ev)
 	}
-	evidence = append(evidence, format.Evidence{
-		ID:      "proposal",
-		Label:   propLabel,
-		Ref:     propRef,
-		Summary: propSummary,
-	})
-
-	evidence = append(evidence, buildHistoryEvidence(it, redact, dig)...)
+	if ev, ok := buildReviewRole(it, nil, slicesByID, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildDeployRole(it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildReleaseRole(it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildHistoryRole(it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
 	return evidence
 }
 
-func buildAskEvidence(it *itemState, sl *sliceState, subject subjectPayload, seq int64, redact bool, dig digester) []format.Evidence {
+func buildAskEvidence(ws *workstreamState, rawWorkstream string, it *itemState, sl *sliceState, slicesByID map[string]*sliceState, runs map[string]*runState, subject subjectPayload, seq int64, redact bool, dig digester) []format.Evidence {
 	var evidence []format.Evidence
-	if it != nil {
-		evidence = append(evidence, buildItemEvidence(it, redact, dig))
+	if ev, ok := buildItemRole(it, sl == nil, runs, redact, dig); ok {
+		evidence = append(evidence, ev)
 	}
-	if sl != nil && (trimBlank(sl.title) != "" || trimBlank(sl.repo) != "" || len(sl.criteria) > 0) {
-		var parts []string
-		if repo := trimBlank(sl.repo); repo != "" {
-			parts = append(parts, "Repo: "+repo)
+	if ev, ok := buildTierPolicyRole(ws, rawWorkstream, it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildRefinementRole(it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildApprovedPlanRole(it, slicesByID, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if it != nil {
+		var pending *pendingProposal
+		if it.pendingAmend != nil {
+			pending = it.pendingAmend
+		} else if it.pendingPlan != nil {
+			pending = it.pendingPlan
 		}
-		if notes := trimBlank(sl.notes); notes != "" {
-			parts = append(parts, notes)
-		}
-		if len(sl.criteria) > 0 {
-			parts = append(parts, "Criteria: "+strings.Join(sl.criteria, "; "))
-		}
-		label := trimBlank(sl.title)
-		if label == "" {
-			label = "Slice " + dig.safeSlug(sl.id)
-		}
-		ref := "urn:metronome:slice:" + dig.safeSlug(sl.id)
-		summary := trimBlank(strings.Join(parts, "\n"))
-		if redact {
-			label = dig.placeholder("label", label)
-			ref = dig.redactedRef(ref)
-			if summary != "" {
-				summary = dig.placeholder("summary", summary)
+		if pending != nil {
+			if ev, ok := buildProposalRole(it, pending.kind, pending.seq, pending.slices, pending.decisions, it.queuedAmendChanges, it.queuedAmendAffected, redact, dig); ok {
+				evidence = append(evidence, ev)
 			}
 		}
-		evidence = append(evidence, format.Evidence{
-			ID:      "slice",
-			Label:   label,
-			Ref:     ref,
-			Summary: summary,
-		})
 	}
-	if it != nil {
-		evidence = append(evidence, buildHistoryEvidence(it, redact, dig)...)
+	if ev, ok := buildSliceRole(sl, runs, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildReviewRole(it, sl, slicesByID, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildDeployRole(it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildReleaseRole(it, redact, dig); ok {
+		evidence = append(evidence, ev)
+	}
+	if ev, ok := buildHistoryRole(it, redact, dig); ok {
+		evidence = append(evidence, ev)
 	}
 	if len(evidence) == 0 {
-		label := "Tracked subject"
 		ref := fmt.Sprintf("urn:metronome:event:%d", seq)
 		if trimBlank(subject.ID) != "" {
 			ref = fmt.Sprintf("urn:metronome:%s:%s", dig.safeSlug(subject.Kind), dig.safeSlug(subject.ID))
 		}
-		if redact {
-			label = dig.placeholder("label", label)
-			ref = dig.redactedRef(ref)
+		summary := "Tracked subject: " + dig.safeSlug(subject.Kind)
+		if ev, ok := finalizeEvidenceRole("subject", "Tracked subject", ref, summary, redact, dig); ok {
+			evidence = append(evidence, ev)
 		}
-		evidence = append(evidence, format.Evidence{
-			ID:    "subject",
-			Label: label,
-			Ref:   ref,
-		})
 	}
 	return evidence
-}
-
-func buildItemEvidence(it *itemState, redact bool, dig digester) format.Evidence {
-	label := trimBlank(it.title)
-	if label == "" {
-		label = "Work item " + dig.safeSlug(it.id)
-	}
-	ref := trimBlank(it.ref)
-	if ref == "" {
-		ref = "urn:metronome:item:" + dig.safeSlug(it.id)
-	}
-	var parts []string
-	if intent := trimBlank(it.intent); intent != "" {
-		parts = append(parts, intent)
-	}
-	if details := trimBlank(it.details); details != "" {
-		parts = append(parts, details)
-	}
-	if len(it.criteria) > 0 {
-		parts = append(parts, "Acceptance criteria: "+strings.Join(it.criteria, "; "))
-	}
-	summary := trimBlank(strings.Join(parts, "\n"))
-	if redact {
-		label = dig.placeholder("label", label)
-		ref = dig.redactedRef(ref)
-		if summary != "" {
-			summary = dig.placeholder("summary", summary)
-		}
-	}
-	return format.Evidence{
-		ID:      "item",
-		Label:   label,
-		Ref:     ref,
-		Summary: summary,
-	}
-}
-
-func buildHistoryEvidence(it *itemState, redact bool, dig digester) []format.Evidence {
-	var out []format.Evidence
-	for i, sb := range it.priorSendBacks {
-		label := fmt.Sprintf("Prior send-back %d (%s)", i+1, sb.kind)
-		ref := fmt.Sprintf("urn:metronome:event:%d", sb.seq)
-		summary := sb.reason
-		if redact {
-			label = dig.placeholder("label", label)
-			ref = dig.redactedRef(ref)
-			summary = dig.placeholder("summary", summary)
-		}
-		out = append(out, format.Evidence{
-			ID:      fmt.Sprintf("prior-send-back-%d", i+1),
-			Label:   label,
-			Ref:     ref,
-			Summary: summary,
-		})
-	}
-	for i, ask := range it.priorAsks {
-		label := fmt.Sprintf("Prior answered ask %d", i+1)
-		ref := "urn:metronome:ask:" + dig.safeSlug(ask.flagID)
-		summary := fmt.Sprintf("Q: %s\nA: %s", ask.question, ask.answer)
-		if redact {
-			label = dig.placeholder("label", label)
-			ref = dig.redactedRef(ref)
-			summary = dig.placeholder("summary", summary)
-		}
-		out = append(out, format.Evidence{
-			ID:      fmt.Sprintf("prior-ask-%d", i+1),
-			Label:   label,
-			Ref:     ref,
-			Summary: summary,
-		})
-	}
-	return out
 }
 
 func trimBlank(s string) string {

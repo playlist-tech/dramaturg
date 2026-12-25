@@ -1174,3 +1174,688 @@ func TestRejectsTruncatedTailSnapshotsAndUnresolvedItemWorkstreams(t *testing.T)
 		t.Fatal("expected ExportEvents to reject ask on unresolved item without item_added context rather than defaulting to default workstream")
 	}
 }
+
+func evidenceByID(c format.Case) map[string]format.Evidence {
+	m := make(map[string]format.Evidence, len(c.Evidence))
+	for _, ev := range c.Evidence {
+		m[ev.ID] = ev
+	}
+	return m
+}
+
+func TestExportPopulatesAsOfEvidenceRolesWithoutLeakingFutureEventsOrIdentities(t *testing.T) {
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "workstream_created", At: ts("2026-04-01T08:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "workstream_stages_set", At: ts("2026-04-01T08:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":  "acme",
+				"stages":      []string{"refine", "plan", "execute", "review", "release"},
+				"stage_skips": []map[string]any{{"stage": "refine", "max_tier": 0}},
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "workstream_plan_gate_set", At: ts("2026-04-01T08:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme",
+				"gate":       map[string]any{"approval": "human_from_tier", "human_from_tier": 2},
+			}),
+		},
+		{
+			Seq: 4, ID: "E4", Type: "item_added", At: ts("2026-04-01T08:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "I10",
+				"ref":            "https://example.com/acme/issues/10",
+				"title":          "Add rate-limit headers",
+				"intent":         "Expose quota remaining headers on public endpoints.",
+				"labels":         []string{"api", "quotas"},
+				"after":          []string{"I9"},
+				"rollout":        map[string]any{"flag": "quota_headers", "audiences": []string{"beta"}, "rollback": "disable flag"},
+				"owner":          "owner.secret@example.com",
+				"predicted_tier": 2,
+				"tier_defaulted": true,
+			}),
+		},
+		{
+			Seq: 5, ID: "E5", Type: "refine_claimed", At: ts("2026-04-01T08:11:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R1", "item_id": "I10"}),
+		},
+		{
+			Seq: 6, ID: "E6", Type: "heartbeat", At: ts("2026-04-01T08:12:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R1", "note": "Checked existing middleware ordering"}),
+		},
+		{
+			Seq: 7, ID: "E7", Type: "refine_decided", At: ts("2026-04-01T08:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id":  "R1",
+				"item_id": "I10",
+				"flag_id": "F10",
+				"decision": map[string]any{
+					"outcome":  "go",
+					"reason":   "REFINE_V1_REASON_NEEDS_RATE_BUCKET",
+					"owner":    "owner.secret@example.com",
+					"tier":     2,
+					"criteria": []string{"Headers appear on 200 and 429 responses"},
+					"evidence": []string{"https://example.com/acme/docs/quotas"},
+				},
+			}),
+		},
+		{
+			Seq: 8, ID: "E8", Type: "flag_raised", At: ts("2026-04-01T08:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F10",
+				"subject":  map[string]any{"kind": "item", "id": "I10"},
+				"ask":      "verify",
+				"question": "Refine decided go for I10 at tier 2. Accept or send back?",
+				"owner":    "owner.secret@example.com",
+			}),
+		},
+		{
+			Seq: 9, ID: "E9", Type: "flag_resolved", At: ts("2026-04-01T08:18:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F10",
+				"answer":     "sent back by owner.secret@example.com: REFINE_SEND_BACK_INCLUDE_RETRY_AFTER",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 10, ID: "E10", Type: "refine_sent_back", At: ts("2026-04-01T08:18:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I10",
+				"reason":  "REFINE_SEND_BACK_INCLUDE_RETRY_AFTER",
+			}),
+		},
+		{
+			Seq: 11, ID: "E11", Type: "refine_decided", At: ts("2026-04-01T08:22:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id":  "R2",
+				"item_id": "I10",
+				"flag_id": "F11",
+				"decision": map[string]any{
+					"outcome":  "go",
+					"reason":   "REFINE_V2_WITH_RETRY_AFTER",
+					"owner":    "owner.secret@example.com",
+					"tier":     2,
+					"criteria": []string{"Headers appear on 200 and 429", "429 includes Retry-After"},
+					"evidence": []string{"https://example.com/acme/docs/quotas"},
+				},
+			}),
+		},
+		{
+			Seq: 12, ID: "E12", Type: "flag_raised", At: ts("2026-04-01T08:22:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F11",
+				"subject":  map[string]any{"kind": "item", "id": "I10"},
+				"ask":      "verify",
+				"question": "Refine decided go for I10 at tier 2 (v2). Accept?",
+				"owner":    "owner.secret@example.com",
+			}),
+		},
+		{
+			Seq: 13, ID: "E13", Type: "flag_resolved", At: ts("2026-04-01T08:24:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F11",
+				"answer":     "accepted by owner.secret@example.com",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 14, ID: "E14", Type: "refine_accepted", At: ts("2026-04-01T08:24:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I10",
+				"by":      "owner.secret@example.com",
+				"outcome": "go",
+			}),
+		},
+		{
+			Seq: 15, ID: "E15", Type: "plan_proposed", At: ts("2026-04-01T08:30:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I10",
+				"approver": "approver.secret@example.com",
+				"slices": []map[string]any{
+					{
+						"title":    "Emit quota and retry headers",
+						"repo":     "acme/gateway",
+						"notes":    "PLAN_SLICE_1_NOTES",
+						"criteria": []string{"Headers emitted"},
+					},
+				},
+				"decisions": []map[string]any{
+					{
+						"question": "Header prefix format?",
+						"options":  []string{"RateLimit-*", "X-RateLimit-*"},
+						"assumed":  "X-RateLimit-*",
+						"affects":  []int{1},
+					},
+				},
+			}),
+		},
+		{
+			Seq: 16, ID: "E16", Type: "plan_approved", At: ts("2026-04-01T08:35:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":        "I10",
+				"revision":       15,
+				"confirmed_tier": 2,
+				"slice_ids":      []string{"I10.1"},
+				"overrides":      []map[string]any{{"decision": 1, "answer": "RateLimit-*"}},
+			}),
+		},
+		{
+			Seq: 17, ID: "E17", Type: "workstream_merge_set", At: ts("2026-04-01T08:36:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme",
+				"settings":   map[string]any{"auto_tiers": []int{0, 1}},
+			}),
+		},
+		{
+			Seq: 18, ID: "E18", Type: "workstream_release_set", At: ts("2026-04-01T08:36:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme",
+				"settings":   map[string]any{"claim_tiers": "all", "deploy": true, "deploy_retry_limit": 3},
+			}),
+		},
+		{
+			Seq: 19, ID: "E19", Type: "slice_claimed", At: ts("2026-04-01T08:40:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R3", "slice_id": "I10.1"}),
+		},
+		{
+			Seq: 20, ID: "E20", Type: "run_closed", At: ts("2026-04-01T08:45:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id": "R3", "reason": "submitted", "branch": "feat/rate-headers", "note": "Opened PR 42",
+			}),
+		},
+		{
+			Seq: 21, ID: "E21", Type: "pr_opened", At: ts("2026-04-01T08:46:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I10.1", "repo": "acme/gateway", "number": 42, "head_sha": "abcdef1234567890",
+			}),
+		},
+		{
+			Seq: 22, ID: "E22", Type: "checks_completed", At: ts("2026-04-01T08:50:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I10.1",
+				"head_sha": "abcdef1234567890",
+				"success":  false,
+				"detail":   "1 required check failed",
+				"failing":  map[string]any{"checks": []string{"integration-quota"}, "signature": "sig-quota-429"},
+			}),
+		},
+		{
+			Seq: 23, ID: "E23", Type: "pr_changes_requested", At: ts("2026-04-01T08:52:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I10.1",
+				"by":       "reviewer.login.secret",
+				"comments": []map[string]any{{
+					"kind":   "thread",
+					"author": "reviewer.login.secret",
+					"path":   "middleware/quota.go",
+					"line":   77,
+					"text":   "REVIEW_COMMENT_NEGATIVE_REMAINING_CLAMP",
+				}},
+				"runner_notes": []map[string]any{{
+					"kind":   "summary",
+					"author": "bot.reviewer.secret",
+					"text":   "REVIEW_SUMMARY_MEDIUM_BLAST_RADIUS",
+				}},
+			}),
+		},
+		{
+			Seq: 24, ID: "E24", Type: "flag_raised", At: ts("2026-04-01T08:55:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F12",
+				"subject":  map[string]any{"kind": "slice", "id": "I10.1"},
+				"ask":      "answer",
+				"question": "Clamp negative remaining quota to 0 or omit header?",
+				"owner":    "owner.secret@example.com",
+			}),
+		},
+		{
+			Seq: 25, ID: "E25", Type: "flag_resolved", At: ts("2026-04-01T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F12",
+				"answer":     "Clamp to 0.",
+				"resolution": "answered",
+			}),
+		},
+		{
+			Seq: 26, ID: "E26", Type: "checks_completed", At: ts("2026-04-01T09:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I10.1", "head_sha": "fedcba0987654321", "success": true, "ready": true,
+			}),
+		},
+		{
+			Seq: 27, ID: "E27", Type: "pr_approved", At: ts("2026-04-01T09:12:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I10.1", "head_sha": "fedcba0987654321", "by": "approver.login.secret", "approved_kind": "human",
+			}),
+		},
+		{
+			Seq: 28, ID: "E28", Type: "pr_merged", At: ts("2026-04-01T09:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I10.1", "merge_commit": "998877665544",
+			}),
+		},
+		{
+			Seq: 29, ID: "E29", Type: "deploy_started", At: ts("2026-04-01T09:16:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I10"}),
+		},
+		{
+			Seq: 30, ID: "E30", Type: "deploy_reported", At: ts("2026-04-01T09:25:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"items": []string{"I10"},
+				"result": map[string]any{
+					"verdict":    "failed",
+					"summary":    "DEPLOY_ERROR_SPIKE_429_LATENCY",
+					"build":      "build-2026.04.01-9",
+					"link":       "https://example.com/deploys/9",
+					"evidence":   []string{"https://example.com/metrics/9"},
+					"ask":        "Confirm whether upstream cache saturation is expected",
+					"follow_ups": []map[string]any{{"title": "Tune rate-bucket cache TTL"}},
+				},
+				"failed_repeats": map[string]int{"I10": 2},
+			}),
+		},
+		{
+			Seq: 31, ID: "E31", Type: "release_reported", At: ts("2026-04-01T09:26:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I10",
+				"outcome":  "failed",
+				"reason":   "RELEASE_SOAK_ABORTED_ON_DEPLOY_ALERT",
+				"evidence": "https://example.com/releases/10",
+			}),
+		},
+		{
+			Seq: 32, ID: "E32", Type: "flag_raised", At: ts("2026-04-01T09:27:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F13",
+				"subject":  map[string]any{"kind": "item", "id": "I10"},
+				"ask":      "decide",
+				"question": "Deploy of I10 failed twice. Choose how to continue.",
+				"owner":    "owner.secret@example.com",
+			}),
+		},
+		{
+			Seq: 33, ID: "E33", Type: "flag_resolved", At: ts("2026-04-01T09:30:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F13",
+				"answer":     "deploy-done: cache warmed cleanly",
+				"resolution": "answered",
+			}),
+		},
+		{
+			Seq: 34, ID: "E34", Type: "deploy_recorded", At: ts("2026-04-01T09:30:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I10", "by": "owner.secret@example.com"}),
+		},
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decisionsPath := filepath.Join(outDir, "decisions.json")
+
+	summary, err := metronome.ExportEvents(events, metronome.Options{Workstream: "acme"}, casesDir, decisionsPath)
+	if err != nil {
+		t.Fatalf("ExportEvents failed: %v", err)
+	}
+	if summary.CasesWritten != 5 {
+		t.Fatalf("CasesWritten = %d, want 5 (F10, F11, plan-I10, F12, F13)", summary.CasesWritten)
+	}
+
+	forbiddenIdentities := []string{
+		"owner.secret@example.com",
+		"approver.secret@example.com",
+		"reviewer.login.secret",
+		"bot.reviewer.secret",
+		"approver.login.secret",
+	}
+
+	entries, err := os.ReadDir(casesDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	casesByKey := map[string]format.Case{}
+	rawByKey := map[string]string{}
+	for _, entry := range entries {
+		p := filepath.Join(casesDir, entry.Name())
+		rawBytes, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := string(rawBytes)
+		for _, id := range forbiddenIdentities {
+			if strings.Contains(raw, id) {
+				t.Errorf("case %s leaked raw identity %q:\n%s", entry.Name(), id, raw)
+			}
+		}
+		c, err := format.ReadCaseFile(p)
+		if err != nil {
+			t.Fatalf("%s invalid case: %v", entry.Name(), err)
+		}
+		for _, ev := range c.Evidence {
+			if strings.TrimSpace(ev.Summary) == "" {
+				t.Errorf("%s role %q has empty Summary", entry.Name(), ev.ID)
+			}
+		}
+		key := c.ID + "@" + c.Revision
+		casesByKey[key] = c
+		rawByKey[key] = raw
+	}
+
+	f10 := casesByKey["ask-F10@seq-8"]
+	f10Roles := evidenceByID(f10)
+	if !strings.Contains(f10Roles[metronome.EvidenceRefinement].Summary, "REFINE_V1_REASON_NEEDS_RATE_BUCKET") {
+		t.Errorf("F10 missing v1 refinement summary: %+v", f10Roles[metronome.EvidenceRefinement])
+	}
+	if !strings.Contains(f10Roles[metronome.EvidenceTierPolicy].Summary, "human-from-tier:2") || strings.Contains(f10Roles[metronome.EvidenceTierPolicy].Summary, "Auto-merge tiers: 0, 1") {
+		t.Errorf("F10 tier-policy either missed seq-3 plan gate or leaked seq-17 merge settings:\n%s", f10Roles[metronome.EvidenceTierPolicy].Summary)
+	}
+	for _, futureToken := range []string{
+		"REFINE_SEND_BACK_INCLUDE_RETRY_AFTER",
+		"REFINE_V2_WITH_RETRY_AFTER",
+		"PLAN_SLICE_1_NOTES",
+		"REVIEW_COMMENT_NEGATIVE_REMAINING_CLAMP",
+		"DEPLOY_ERROR_SPIKE_429_LATENCY",
+		"RELEASE_SOAK_ABORTED_ON_DEPLOY_ALERT",
+	} {
+		if strings.Contains(rawByKey["ask-F10@seq-8"], futureToken) {
+			t.Errorf("F10 leaked post-seq-8 token %q", futureToken)
+		}
+	}
+
+	planCase := casesByKey["plan-I10@seq-15"]
+	planRoles := evidenceByID(planCase)
+	for _, reqRole := range []string{metronome.EvidenceItem, metronome.EvidenceTierPolicy, metronome.EvidenceRefinement, metronome.EvidenceProposal, metronome.EvidenceHistory} {
+		if _, ok := planRoles[reqRole]; !ok {
+			t.Errorf("plan-I10@seq-15 missing required evidence role %q", reqRole)
+		}
+	}
+	if !strings.Contains(planRoles[metronome.EvidenceRefinement].Summary, "REFINE_V2_WITH_RETRY_AFTER") {
+		t.Errorf("plan-I10 missing accepted v2 refinement:\n%s", planRoles[metronome.EvidenceRefinement].Summary)
+	}
+	if !strings.Contains(planRoles[metronome.EvidenceHistory].Summary, "REFINE_SEND_BACK_INCLUDE_RETRY_AFTER") {
+		t.Errorf("plan-I10 missing prior refine send-back in history:\n%s", planRoles[metronome.EvidenceHistory].Summary)
+	}
+	if strings.Contains(rawByKey["plan-I10@seq-15"], "RateLimit-*\" (overridden") || strings.Contains(rawByKey["plan-I10@seq-15"], "REVIEW_COMMENT_NEGATIVE_REMAINING_CLAMP") {
+		t.Errorf("plan-I10 leaked post-seq-15 override or review data")
+	}
+
+	f12 := casesByKey["ask-F12@seq-24"]
+	f12Roles := evidenceByID(f12)
+	for _, reqRole := range []string{metronome.EvidenceItem, metronome.EvidenceTierPolicy, metronome.EvidenceRefinement, metronome.EvidencePlan, metronome.EvidenceSlice, metronome.EvidenceReview, metronome.EvidenceHistory} {
+		if _, ok := f12Roles[reqRole]; !ok {
+			t.Errorf("ask-F12@seq-24 missing required evidence role %q", reqRole)
+		}
+	}
+	if !strings.Contains(f12Roles[metronome.EvidencePlan].Summary, "overridden from \"X-RateLimit-*\"") {
+		t.Errorf("ask-F12 plan role missing decision override from seq 16:\n%s", f12Roles[metronome.EvidencePlan].Summary)
+	}
+	if !strings.Contains(f12Roles[metronome.EvidenceReview].Summary, "integration-quota") ||
+		!strings.Contains(f12Roles[metronome.EvidenceReview].Summary, "REVIEW_COMMENT_NEGATIVE_REMAINING_CLAMP") ||
+		!strings.Contains(f12Roles[metronome.EvidenceReview].Summary, "REVIEW_SUMMARY_MEDIUM_BLAST_RADIUS") {
+		t.Errorf("ask-F12 review role missing failing checks or review comments:\n%s", f12Roles[metronome.EvidenceReview].Summary)
+	}
+	if strings.Contains(f12Roles[metronome.EvidenceReview].Summary, "approved_head=") || strings.Contains(rawByKey["ask-F12@seq-24"], "DEPLOY_ERROR_SPIKE_429_LATENCY") {
+		t.Errorf("ask-F12 leaked post-seq-24 PR approval or deploy report")
+	}
+
+	f13 := casesByKey["ask-F13@seq-32"]
+	f13Roles := evidenceByID(f13)
+	for _, reqRole := range []string{metronome.EvidenceItem, metronome.EvidenceTierPolicy, metronome.EvidenceRefinement, metronome.EvidencePlan, metronome.EvidenceReview, metronome.EvidenceDeploy, metronome.EvidenceRelease, metronome.EvidenceHistory} {
+		if _, ok := f13Roles[reqRole]; !ok {
+			t.Errorf("ask-F13@seq-32 missing required evidence role %q", reqRole)
+		}
+	}
+	if !strings.Contains(f13Roles[metronome.EvidenceDeploy].Summary, "DEPLOY_ERROR_SPIKE_429_LATENCY") ||
+		!strings.Contains(f13Roles[metronome.EvidenceDeploy].Summary, "consecutive identical failures: 2") {
+		t.Errorf("ask-F13 deploy role missing failure details:\n%s", f13Roles[metronome.EvidenceDeploy].Summary)
+	}
+	if !strings.Contains(f13Roles[metronome.EvidenceRelease].Summary, "RELEASE_SOAK_ABORTED_ON_DEPLOY_ALERT") {
+		t.Errorf("ask-F13 release role missing failure reason:\n%s", f13Roles[metronome.EvidenceRelease].Summary)
+	}
+
+	outRedacted := t.TempDir()
+	canaries := []string{
+		"Add rate-limit headers",
+		"quota_headers",
+		"Checked existing middleware ordering",
+		"REFINE_V1_REASON_NEEDS_RATE_BUCKET",
+		"REFINE_SEND_BACK_INCLUDE_RETRY_AFTER",
+		"REFINE_V2_WITH_RETRY_AFTER",
+		"https://example.com/acme/docs/quotas",
+		"PLAN_SLICE_1_NOTES",
+		"acme/gateway",
+		"feat/rate-headers",
+		"integration-quota",
+		"sig-quota-429",
+		"middleware/quota.go",
+		"REVIEW_COMMENT_NEGATIVE_REMAINING_CLAMP",
+		"REVIEW_SUMMARY_MEDIUM_BLAST_RADIUS",
+		"DEPLOY_ERROR_SPIKE_429_LATENCY",
+		"build-2026.04.01-9",
+		"https://example.com/deploys/9",
+		"https://example.com/metrics/9",
+		"Tune rate-bucket cache TTL",
+		"RELEASE_SOAK_ABORTED_ON_DEPLOY_ALERT",
+		"https://example.com/releases/10",
+	}
+	redCases := filepath.Join(outRedacted, "cases")
+	redDec := filepath.Join(outRedacted, "decisions.json")
+	if _, err := metronome.ExportEvents(events, metronome.Options{Workstream: "acme", Redact: true}, redCases, redDec); err != nil {
+		t.Fatalf("redacted ExportEvents failed: %v", err)
+	}
+	redEntries, err := os.ReadDir(redCases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range redEntries {
+		raw, err := os.ReadFile(filepath.Join(redCases, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, canary := range canaries {
+			if strings.Contains(string(raw), canary) {
+				t.Errorf("redacted case %s leaked %q:\n%s", entry.Name(), canary, raw)
+			}
+		}
+	}
+}
+
+func TestExportCoversRefinePathsInheritedSettingsShorteningAndRapidHumanWaits(t *testing.T) {
+	oversizedDetails := strings.Repeat("UTF8-detail-line-αβγ-", 3400)
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "workstream_created", At: ts("2026-04-02T10:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "item_added", At: ts("2026-04-02T10:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "IAUTO",
+				"title":          "Auto-refined item",
+				"intent":         "Validate auto refine emits zero ask decisions.",
+				"details":        oversizedDetails,
+				"owner":          "pat@example.com",
+				"predicted_tier": 0,
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "refine_decided", At: ts("2026-04-02T10:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id":  "RAUTO",
+				"item_id": "IAUTO",
+				"decision": map[string]any{
+					"outcome":  "go",
+					"reason":   "AUTO_REFINE_SMALL_CHANGE",
+					"owner":    "pat@example.com",
+					"tier":     0,
+					"criteria": []string{"Auto criterion"},
+				},
+			}),
+		},
+		{
+			Seq: 4, ID: "E4", Type: "refine_accepted", At: ts("2026-04-02T10:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "IAUTO",
+				"by":      "auto",
+				"outcome": "go",
+			}),
+		},
+		{
+			Seq: 5, ID: "E5", Type: "plan_proposed", At: ts("2026-04-02T10:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "IAUTO",
+				"approver": "pat@example.com",
+				"slices": []map[string]any{{
+					"title":    "Ship auto-refined change",
+					"repo":     "acme/cli",
+					"criteria": []string{"Auto criterion"},
+				}},
+			}),
+		},
+		{
+			Seq: 6, ID: "E6", Type: "plan_approved", At: ts("2026-04-02T10:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":        "IAUTO",
+				"revision":       5,
+				"confirmed_tier": 0,
+				"slice_ids":      []string{"IAUTO.1"},
+			}),
+		},
+		{
+			Seq: 7, ID: "E7", Type: "workstream_plan_gate_set", At: ts("2026-04-02T10:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"own":        []string{"plan_gate.approval"},
+				"workstream": "acme",
+				"gate":       map[string]any{"approval": "never"},
+			}),
+		},
+		{
+			Seq: 8, ID: "E8", Type: "workstream_settings_inherited", At: ts("2026-04-02T10:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme",
+				"fields":     []string{"plan_gate.approval"},
+			}),
+		},
+		{
+			Seq: 9, ID: "E9", Type: "item_added", At: ts("2026-04-02T10:08:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "ITYPED",
+				"title":          "Typed Agreed refine item",
+				"intent":         "Validate typed Agreed via flag_resolved + refine_accepted emits exactly one decision.",
+				"owner":          "pat@example.com",
+				"predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 10, ID: "E10", Type: "refine_decided", At: ts("2026-04-02T10:09:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id":  "RTYPED",
+				"item_id": "ITYPED",
+				"flag_id": "FTYPED",
+				"decision": map[string]any{
+					"outcome":  "go",
+					"reason":   "TYPED_REFINE_REASON",
+					"owner":    "pat@example.com",
+					"tier":     2,
+					"criteria": []string{"Typed criterion"},
+				},
+			}),
+		},
+		{
+			Seq: 11, ID: "E11", Type: "flag_raised", At: ts("2026-04-02T10:09:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "FTYPED",
+				"subject":  map[string]any{"kind": "item", "id": "ITYPED"},
+				"ask":      "verify",
+				"question": "Refine decided go for ITYPED at tier 2. Answer Agreed to accept.",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 12, ID: "E12", Type: "flag_resolved", At: time.Date(2026, 4, 2, 10, 9, 0, 250_000_000, time.UTC),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "FTYPED",
+				"answer":     "Agreed",
+				"resolution": "answered",
+			}),
+		},
+		{
+			Seq: 13, ID: "E13", Type: "refine_accepted", At: time.Date(2026, 4, 2, 10, 9, 0, 250_000_000, time.UTC),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "ITYPED",
+				"by":      "pat@example.com",
+				"outcome": "go",
+			}),
+		},
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decisionsPath := filepath.Join(outDir, "decisions.json")
+
+	summary, err := metronome.ExportEvents(events, metronome.Options{Workstream: "acme"}, casesDir, decisionsPath)
+	if err != nil {
+		t.Fatalf("ExportEvents failed: %v", err)
+	}
+	if summary.CasesWritten != 2 {
+		t.Fatalf("CasesWritten = %d, want 2 (plan-IAUTO and ask-FTYPED, no auto refine ask and no duplicate typed Agreed)", summary.CasesWritten)
+	}
+
+	decBytes, err := os.ReadFile(decisionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := decisions.Parse(decBytes)
+	if err != nil {
+		t.Fatalf("decisions.Parse: %v", err)
+	}
+
+	planAuto, err := format.ReadCaseFile(filepath.Join(casesDir, "plan-IAUTO-seq-5.case.json"))
+	if err != nil {
+		t.Fatalf("read plan-IAUTO: %v", err)
+	}
+	planRoles := evidenceByID(planAuto)
+	if _, hasReview := planRoles[metronome.EvidenceReview]; hasReview {
+		t.Errorf("initial plan-IAUTO should not carry PR review role")
+	}
+	if !strings.HasSuffix(planRoles[metronome.EvidenceItem].Summary, "[shortened: exceeded 65536-byte evidence summary limit]") {
+		t.Errorf("expected explicit shortening suffix on oversized item summary, got tail %q", planRoles[metronome.EvidenceItem].Summary[len(planRoles[metronome.EvidenceItem].Summary)-80:])
+	}
+	if !strings.Contains(planRoles[metronome.EvidenceRefinement].Summary, "status: auto") {
+		t.Errorf("expected auto refinement status on plan-IAUTO, got:\n%s", planRoles[metronome.EvidenceRefinement].Summary)
+	}
+	if !strings.Contains(planRoles[metronome.EvidenceTierPolicy].Summary, "Plan gate: unknown (inherited from instance defaults)") {
+		t.Errorf("expected inherited plan_gate marked unknown before workstream_plan_gate_set, got:\n%s", planRoles[metronome.EvidenceTierPolicy].Summary)
+	}
+	planDec, err := set.Lookup(planAuto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planDec.Source != "human" || planDec.HumanWait != "0s" {
+		t.Errorf("same-step human plan approval = %+v, want Source=human HumanWait=0s", planDec)
+	}
+
+	typedAsk, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-FTYPED-seq-11.case.json"))
+	if err != nil {
+		t.Fatalf("read ask-FTYPED: %v", err)
+	}
+	typedRoles := evidenceByID(typedAsk)
+	if _, hasHistory := typedRoles[metronome.EvidenceHistory]; hasHistory {
+		t.Errorf("ask-FTYPED must exclude its own answer from history, got:\n%s", typedRoles[metronome.EvidenceHistory].Summary)
+	}
+	if !strings.Contains(typedRoles[metronome.EvidenceTierPolicy].Summary, "Plan gate: unknown (inherited from instance defaults)") {
+		t.Errorf("expected plan_gate reset to unknown after workstream_settings_inherited, got:\n%s", typedRoles[metronome.EvidenceTierPolicy].Summary)
+	}
+	typedDec, err := set.Lookup(typedAsk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if typedDec.Source != "human" || typedDec.HumanWait != "250ms" || typedDec.Answer != "Agreed" {
+		t.Errorf("sub-second typed Agreed decision = %+v, want Source=human HumanWait=250ms Answer=Agreed", typedDec)
+	}
+}
