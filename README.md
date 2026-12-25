@@ -1,4 +1,4 @@
-# Dramaturg
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="./docs/brand/dramaturg-wordmark-dark.svg"><img alt="Dramaturg" src="./docs/brand/dramaturg-wordmark-light.svg"></picture></h1>
 
 Dramaturg helps software teams identify the decisions blocking work and recommend a next
 step. The first milestone is a read-only backtest of those recommendations against past
