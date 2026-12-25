@@ -330,11 +330,8 @@ func parseStrictJSON(data []byte) (any, error) {
 	if err != nil {
 		return nil, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
 	}
-	if extra, err := dec.Token(); !errors.Is(err, io.EOF) {
-		if err != nil {
-			return nil, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
-		}
-		return nil, &ValidationError{Issues: []FieldError{{Message: fmt.Sprintf("unexpected trailing JSON token %q", fmt.Sprint(extra))}}}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, &ValidationError{Issues: []FieldError{{Message: "unexpected trailing JSON data"}}}
 	}
 	if len(issues) > 0 {
 		return nil, &ValidationError{Issues: issues}

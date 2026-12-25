@@ -1,0 +1,38 @@
+{
+  "schema_version": "v1",
+  "decisions": [
+    {
+      "scope": "acme",
+      "case_id": "rollout",
+      "case_revision": "r1",
+      "source": "human",
+      "decided_at": "2026-02-01T10:15:00Z",
+      "asked_person_id": "owner-a",
+      "human_wait": "1h",
+      "option_id": "hold",
+      "outcome": "clean"
+    },
+    {
+      "scope": "acme",
+      "case_id": "retention",
+      "case_revision": "r3",
+      "source": "human",
+      "decided_at": "2026-02-02T10:18:00Z",
+      "asked_person_id": "owner-b",
+      "human_wait": "3m",
+      "answer": "Keep failed deliveries for 14 days.",
+      "outcome": "reopened"
+    },
+    {
+      "scope": "acme",
+      "case_id": "export",
+      "case_revision": "r2",
+      "source": "human",
+      "decided_at": "2026-02-01T09:10:00Z",
+      "asked_person_id": "owner-a",
+      "human_wait": "5m",
+      "option_id": "approve",
+      "outcome": "unknown"
+    }
+  ]
+}

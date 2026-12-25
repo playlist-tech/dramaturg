@@ -1,0 +1,17 @@
+{
+  "schema_version": "v1",
+  "scope": "acme",
+  "decision_kind": "owner_question",
+  "id": "retention",
+  "revision": "r3",
+  "asked_at": "2026-02-02T10:15:00Z",
+  "question": "How long should the retry worker keep failed deliveries for investigation?",
+  "evidence": [
+    {
+      "id": "support",
+      "label": "Support policy",
+      "ref": "https://example.com/work/retention/r3",
+      "summary": "Customers can ask to replay failed deliveries for two weeks after the last attempt."
+    }
+  ]
+}
