@@ -70,6 +70,21 @@ that reads the prompt on standard input and prints one advice JSON object.
 Dramaturg opens no network connection itself. It writes only to `--out`, `--work-dir` and
 the run record file.
 
+## Inspect the history before a backtest
+
+Run a [preflight check](docs/preflight.md) to count cases by scope and decision kind,
+inspect human wait times and see how often the majority of earlier choices would have
+predicted the next one. This reads local files and prints a summary without a runner.
+
+```sh
+./dramaturg preflight --cases examples/backtest/cases \
+  --decisions examples/backtest/decisions.json
+```
+
+The example has two plan approvals. The first has no history. The second differs from
+the earlier decision, so the baseline gets zero of its one prediction right.
+Use `--format json` for the same counts in a script.
+
 ## Backtest past decisions
 
 Replay three fictional cases offline with a scripted runner. Run this from the repository root.
