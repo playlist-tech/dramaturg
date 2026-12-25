@@ -938,3 +938,42 @@ func TestExportedDatasetRunsDirectlyThroughBacktest(t *testing.T) {
 		t.Fatalf("backtest summary = %+v, want Completed=6 Failed=0", btSummary)
 	}
 }
+
+func TestFetchEventsContinuesWhenServerClampsPageSizeBelowRequestedLimit(t *testing.T) {
+	allEvents := syntheticTrackerHistory(t)
+	var requests int
+	serverClampedClient := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
+		var page []metronome.Event
+		for _, ev := range allEvents {
+			if ev.Seq > after {
+				page = append(page, ev)
+				if len(page) == 3 {
+					break
+				}
+			}
+		}
+		if page == nil {
+			page = []metronome.Event{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(page)
+	})
+
+	events, err := metronome.FetchEvents(context.Background(), metronome.HTTPRequest{
+		BaseURL:  "https://metronome.example.com",
+		Token:    "test-token",
+		PageSize: 500,
+		Client:   serverClampedClient,
+	})
+	if err != nil {
+		t.Fatalf("FetchEvents failed: %v", err)
+	}
+	if len(events) != len(allEvents) {
+		t.Fatalf("fetched %d events when server clamped limit to 3 (requested 500), want all %d", len(events), len(allEvents))
+	}
+	if requests < 12 {
+		t.Fatalf("requests = %d, want paged reads until empty page", requests)
+	}
+}

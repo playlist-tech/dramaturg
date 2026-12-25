@@ -126,3 +126,72 @@ func TestCLIRejectsMissingTokenOrInvalidUsage(t *testing.T) {
 		t.Errorf("missing token: exit %d, stderr %q; want exit 1 naming METRONOME_TOKEN", code, stderr.String())
 	}
 }
+
+func TestCLIKeyEnvProducesRepeatableRedactedOutputWhenConfigured(t *testing.T) {
+	eventsPath := filepath.Join(t.TempDir(), "events.json")
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "ref": "https://example.com/issues/1",
+			"title": "Add timeout check", "intent": "Bound runner runtime.", "owner": "pat@example.com",
+		}},
+		{"seq": 2, "id": "E2", "type": "flag_raised", "at": "2026-02-15T08:02:00Z", "data": map[string]any{
+			"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "answer", "question": "Use 5m default timeout?", "owner": "pat@example.com",
+		}},
+		{"seq": 3, "id": "E3", "type": "flag_resolved", "at": "2026-02-15T08:04:00Z", "data": map[string]any{
+			"flag_id": "F1", "answer": "Yes, 5m default.", "resolution": "answered",
+		}},
+	}
+	rawEvents, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, rawEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lookup := func(key string) (string, bool) {
+		if key == "TEST_EXPORT_HMAC_KEY" {
+			return "stable-secret-hmac-key-for-repeatable-export", true
+		}
+		return "", false
+	}
+
+	dir1, dir2 := t.TempDir(), t.TempDir()
+	dec1, dec2 := filepath.Join(dir1, "decisions.json"), filepath.Join(dir2, "decisions.json")
+	for _, target := range []struct{ dir, dec string }{{filepath.Join(dir1, "cases"), dec1}, {filepath.Join(dir2, "cases"), dec2}} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{
+			"--events", eventsPath,
+			"--cases-dir", target.dir,
+			"--decisions-out", target.dec,
+			"--redact",
+			"--key-env", "TEST_EXPORT_HMAC_KEY",
+		}, lookup, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+	}
+	b1, err := os.ReadFile(dec1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := os.ReadFile(dec2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b1) != string(b2) {
+		t.Fatalf("expected identical output when --key-env supplies the same HMAC key:\nrun1=%s\nrun2=%s", b1, b2)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--events", eventsPath,
+		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+		"--key-env", "MISSING_EXPORT_KEY",
+	}, lookup, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "MISSING_EXPORT_KEY") {
+		t.Fatalf("missing --key-env variable: exit %d, stderr %q", code, stderr.String())
+	}
+}

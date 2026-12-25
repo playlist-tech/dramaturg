@@ -120,9 +120,6 @@ func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
 				return nil, fmt.Errorf("event history exceeds %d event limit", MaxTotalEvents)
 			}
 		}
-		if len(page) < pageSize {
-			break
-		}
 	}
 	return all, nil
 }

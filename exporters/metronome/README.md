@@ -39,7 +39,10 @@ go run ./cmd/dramaturg-metronome-export \
 
 You can also export from a saved `/v1/events` JSON file without network access. Pass
 `--redact` to replace free-text fields, references, workstream names and identifiers with
-deterministic SHA-256 placeholders while keeping case-to-decision matching intact:
+HMAC-SHA256 placeholders. By default each export generates a fresh random 32-byte HMAC key,
+so case-to-decision links and per-person digests match within that export while differing on
+every run. Pass `--key-env NAME` to supply a secret HMAC key from an environment variable when
+you want repeatable digests across re-exports:
 
 ```sh
 go run ./cmd/dramaturg-metronome-export \
