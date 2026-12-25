@@ -7,7 +7,10 @@ import (
 	"time"
 )
 
-const notReported = "not reported"
+const (
+	notReported   = "not reported"
+	maxFactLabels = 20
+)
 
 func Markdown(report Report) []byte {
 	var b strings.Builder
@@ -26,6 +29,10 @@ func Markdown(report Report) []byte {
 			group(kind.ExactMatch), group(kind.JudgedMatch), group(kind.Disagreed),
 			group(kind.Abstained), group(kind.Failed), group(kind.ComparisonAbstained), group(kind.NotScored))
 	}
+
+	choicesMarkdown(&b, report)
+	confidenceMarkdown(&b, report)
+	missingFactsMarkdown(&b, report)
 
 	a := report.Agreements
 	b.WriteString("\n## Agreements with a decision that later went wrong\n\n")
@@ -115,4 +122,90 @@ func milliseconds(ms int64) string {
 
 func seconds(s float64) string {
 	return time.Duration(s * float64(time.Second)).Round(time.Second).String()
+}
+
+func cohortNote(report Report) string {
+	c := report.Cohorts
+	if report.MinHumanWait == "" {
+		return fmt.Sprintf("They cover every decision a person made: %d. Automatic decisions (%d) are left out.", c.Considered, c.Automatic)
+	}
+	return fmt.Sprintf("They cover the %s a person made after a measured wait of at least %s. Left out: %d decided faster, %d with no measured wait and %d automatic.",
+		plural(c.Considered, "decision"), report.MinHumanWait, c.Rapid, c.UnknownWait, c.Automatic)
+}
+
+func choicesMarkdown(b *strings.Builder, report Report) {
+	if len(report.Choices) == 0 {
+		return
+	}
+	b.WriteString("\n## Fixed-option decisions against the most common choice\n\n")
+	fmt.Fprintf(b, "%s A rate needs at least %d decisions behind it.\n", cohortNote(report), report.MinCases)
+	for _, kind := range report.Choices {
+		fmt.Fprintf(b, "\n### `%s`\n\n", kind.DecisionKind)
+		fmt.Fprintf(b, "%s considered. Advice agreed on %s.", plural(kind.Considered, "decision"), group(kind.Agreed))
+		switch {
+		case kind.Baseline != nil:
+			fmt.Fprintf(b, " Always recommending `%s`, the option chosen most often in these same decisions, would have agreed on %s.",
+				kind.Baseline.Option, group(kind.Baseline.Group))
+		case kind.BaselineTied:
+			b.WriteString(" No single option was chosen most often.")
+		}
+		fmt.Fprintf(b, "\n\nLeft out: %d decided faster than the minimum wait, %d with no measured wait, %d automatic, %d whose result does not record the choice.\n",
+			kind.Rapid, kind.UnknownWait, kind.Automatic, kind.ChoiceNotRecorded)
+		if len(kind.Options) == 0 {
+			continue
+		}
+		b.WriteString("\n| Person chose | Decisions |")
+		for _, option := range kind.Options {
+			fmt.Fprintf(b, " Advice said `%s` |", option.Option)
+		}
+		b.WriteString(" Abstained | No advice | Matched |\n| --- | --- |")
+		b.WriteString(strings.Repeat(" --- |", len(kind.Options)+3))
+		b.WriteString("\n")
+		for _, row := range kind.Options {
+			if row.Chosen == 0 {
+				continue
+			}
+			fmt.Fprintf(b, "| `%s` | %d |", row.Option, row.Chosen)
+			for _, option := range kind.Options {
+				fmt.Fprintf(b, " %d |", row.Advice[option.Option])
+			}
+			fmt.Fprintf(b, " %d | %d | %s |\n", row.Abstained, row.NoAdvice, group(row.Matched))
+		}
+		b.WriteString("\n| Advice recommended | Times | Person chose another |\n| --- | --- | --- |\n")
+		for _, row := range kind.Options {
+			if row.Recommended > 0 {
+				fmt.Fprintf(b, "| `%s` | %d | %s |\n", row.Option, row.Recommended, group(row.Rejected))
+			}
+		}
+	}
+}
+
+func confidenceMarkdown(b *strings.Builder, report Report) {
+	b.WriteString("\n## Agreement by stated confidence\n\n")
+	if len(report.Confidence) == 0 {
+		b.WriteString("No considered decision was scored.\n")
+		return
+	}
+	b.WriteString("Scored decisions from the same group, fixed-option and free-text together.\n\n")
+	b.WriteString("| Confidence | Scored | Agreed |\n| --- | --- | --- |\n")
+	for _, level := range report.Confidence {
+		fmt.Fprintf(b, "| `%s` | %d | %s |\n", level.Confidence, level.Scored, group(level.Agreed))
+	}
+}
+
+func missingFactsMarkdown(b *strings.Builder, report Report) {
+	m := report.MissingFacts
+	b.WriteString("\n## Missing facts named by abstaining advice\n\n")
+	fmt.Fprintf(b, "%s in the same group. %d named at least one missing fact, %d in all, of which %d carry no label.\n",
+		plural(m.Abstentions, "abstention"), m.NamingFacts, m.Facts, m.Unlabelled)
+	if len(m.Labels) == 0 {
+		return
+	}
+	b.WriteString("\n| Label | Cases | Facts |\n| --- | --- | --- |\n")
+	for _, label := range m.Labels[:min(len(m.Labels), maxFactLabels)] {
+		fmt.Fprintf(b, "| `%s` | %d | %d |\n", label.Label, label.Cases, label.Facts)
+	}
+	if more := len(m.Labels) - maxFactLabels; more > 0 {
+		fmt.Fprintf(b, "\n%s not shown. The JSON report lists every label.\n", plural(more, "more label"))
+	}
 }

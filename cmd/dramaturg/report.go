@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/record"
 	"github.com/playlist-tech/dramaturg/internal/report"
@@ -26,6 +28,15 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&outPath, "out", "", "path to write the report to")
 	fs.StringVar(&outputFormat, "format", formatMarkdown, "markdown or json")
 	fs.IntVar(&minCases, "min-cases", report.DefaultMinCases, "fewest cases a decision kind needs before rates are shown")
+	var minimum *time.Duration
+	fs.Func("min-human-wait", "minimum measured wait for a decision to count as considered", func(value string) error {
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration < 0 {
+			return errors.New("not a non-negative duration")
+		}
+		minimum = &duration
+		return nil
+	})
 
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || resultsDir == "" || minCases < 1 ||
 		(outputFormat != formatMarkdown && outputFormat != formatJSON) {
@@ -46,7 +57,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	built := report.Build(results, records, minCases)
+	built := report.BuildWith(results, records, report.Options{MinCases: minCases, MinHumanWait: minimum})
 	document := report.Markdown(built)
 	if outputFormat == formatJSON {
 		if document, err = json.MarshalIndent(built, "", "  "); err != nil {

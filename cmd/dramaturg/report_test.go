@@ -145,15 +145,58 @@ func TestReportFailsOnResultsOrRecordsItCannotRead(t *testing.T) {
 	}
 }
 
+func TestReportCountsDecisionsFasterThanTheMinimumWaitApart(t *testing.T) {
+	dir := t.TempDir()
+	agreed := true
+	for id, wait := range map[string]string{"considered": "1s", "rapid": "20ms"} {
+		result := backtest.Result{SchemaVersion: "v1", CaseID: id, DecisionKind: "plan_approval", Source: "human", HumanWait: wait, ChosenOption: "approve", Outcome: "clean", Status: backtest.StatusExact, Agreed: &agreed, RunID: "run-" + id}
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".result.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"report", "--results", dir, "--min-cases", "1", "--min-human-wait", "1s"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if want := "They cover the 1 decision a person made after a measured wait of at least 1s. Left out: 1 decided faster, 0 with no measured wait and 0 automatic."; !strings.Contains(stdout.String(), want) {
+		t.Errorf("report is missing %q:\n%s", want, stdout.String())
+	}
+
+	stdout.Reset()
+	if code := run([]string{"report", "--results", dir, "--min-cases", "1", "--min-human-wait", "1s", "--format", "json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var built struct {
+		MinHumanWait string `json:"min_human_wait"`
+		Cohorts      struct {
+			Considered int `json:"considered"`
+			Rapid      int `json:"rapid"`
+		} `json:"cohorts"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &built); err != nil {
+		t.Fatal(err)
+	}
+	if built.MinHumanWait != "1s" || built.Cohorts.Considered != 1 || built.Cohorts.Rapid != 1 {
+		t.Errorf("json report: %+v", built)
+	}
+}
+
 func TestReportUsageErrors(t *testing.T) {
 	dir := resultsDir(t)
 	for name, args := range map[string][]string{
-		"no results":       {"report"},
-		"unknown format":   {"report", "--results", dir, "--format", "yaml"},
-		"zero minimum":     {"report", "--results", dir, "--min-cases", "0"},
-		"extra argument":   {"report", "--results", dir, "extra"},
-		"unknown flag":     {"report", "--results", dir, "--verbose"},
-		"negative minimum": {"report", "--results", dir, "--min-cases", "-2"},
+		"no results":          {"report"},
+		"unknown format":      {"report", "--results", dir, "--format", "yaml"},
+		"zero minimum":        {"report", "--results", dir, "--min-cases", "0"},
+		"extra argument":      {"report", "--results", dir, "extra"},
+		"unknown flag":        {"report", "--results", dir, "--verbose"},
+		"negative minimum":    {"report", "--results", dir, "--min-cases", "-2"},
+		"wait not a duration": {"report", "--results", dir, "--min-human-wait", "soon"},
+		"negative wait":       {"report", "--results", dir, "--min-human-wait", "-1s"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer

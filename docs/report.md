@@ -4,7 +4,8 @@
 Dramaturg recommends what a person actually decided, and what that would have cost.
 
 ```sh
-dramaturg report --results DIR [--records FILE] [--min-cases N] [--format markdown|json] [--out FILE]
+dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION]
+    [--format markdown|json] [--out FILE]
 ```
 
 | Flag | Effect |
@@ -12,12 +13,13 @@ dramaturg report --results DIR [--records FILE] [--min-cases N] [--format markdo
 | `--results DIR` | Read every `*.result.json` file in `DIR`. Required. |
 | `--records FILE` | Add token and cost totals from a run record file. |
 | `--min-cases N` | Fewest cases a decision kind needs before rates are shown. Default 10. |
+| `--min-human-wait DURATION` | Count a decision as considered only when its measured wait is at least this long. |
 | `--format` | `markdown` (default) or `json`. |
 | `--out FILE` | Write the report to `FILE` and print nothing. |
 
-The report holds counts, rates and timings. It never holds a question, an answer or a reason.
-A decision kind that is not a plain name (letters, digits and `._:/+-`) is shown as a digest of
-itself.
+The report holds counts, rates and timings. It never holds a question, an answer, a reason or
+the text of a missing fact. A decision kind, option id or confidence level that is not a plain
+name (letters, digits and `._:/+-`) is shown as a digest of itself.
 
 ## Agreement by decision kind
 
@@ -37,7 +39,58 @@ Every rate is a share of all the cases of that kind. Abstentions, failures and u
 stay in the denominator, so a rate cannot be raised by leaving hard cases out. A kind with fewer
 than `--min-cases` cases shows counts and is marked as not enough data; it has no rates.
 
+## Considered decisions
+
+The three sections below cover considered decisions only. Without `--min-human-wait`, every
+decision a person made is considered. With it, a decision is considered when its measured wait
+is at least that long; a wait equal to the minimum counts. Decisions made faster, decisions
+with no measured wait and automatic decisions are each counted apart and left out. `preflight`
+takes the same flag with the same meaning.
+
+A decision recorded in the same step as its question was never waiting on anyone. A minimum
+such as `1s` keeps those out of the comparison.
+
+## Fixed-option decisions against the most common choice
+
+For each decision kind with fixed options:
+
+- **Advice against a baseline.** How often the advice agreed, beside how often always
+  recommending one option would have agreed: the option chosen most often in these same
+  decisions. That baseline is picked with the answers in hand, so it flatters the baseline,
+  not the advice. `preflight` gives the version that uses only earlier decisions. When two
+  options tie for most chosen there is no baseline.
+- **What the person chose against what the advice said.** One row per chosen option, with a
+  column for each recommended option, for abstentions, and for cases with no advice. Matched
+  is the share of that option's choices where the advice recommended the same option. A low
+  share on a rarely chosen option means the advice misses the rare choice.
+- **Recommendations the person rejected.** For each option the advice recommended, how often
+  the person chose another.
+
+Both sides of every rate are considered decisions, and abstentions stay in the denominator.
+A rate needs at least `--min-cases` decisions behind it: the considered decisions of the kind,
+the times an option was chosen, or the times it was recommended.
+
+Results written before `chosen_option` existed do not say what the person chose. They are
+counted as not recording the choice and left out. Run the backtest again to include them.
+
+## Agreement by stated confidence
+
+Scored considered decisions, fixed-option and free-text together, grouped by the confidence
+the advice stated. If agreement does not rise with confidence, the confidence cannot be used
+to decide which advice to act on.
+
+## Missing facts named by abstaining advice
+
+How many considered decisions the advice abstained on, how many of those named a missing
+fact, and the facts counted by label. The label is the text before the first colon when it is
+a short lowercase name followed by a space, such as `deploy` in `deploy: which build is live`.
+The assessment prompt asks for that form. Other facts are counted as carrying no label. Labels
+are ordered by the number of cases that named them, and Markdown shows the first 20.
+
 ## The other sections
+
+These cover every case, whatever its wait.
+
 
 - **Agreements with a decision that later went wrong.** Of the cases where Dramaturg agreed
   with the person, how many of those decisions were later reopened, reverted or rolled back.

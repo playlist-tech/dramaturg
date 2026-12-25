@@ -38,7 +38,7 @@ func initialResult(c format.Case, d decisions.Decision, err error) Result {
 		r.Status, r.Failure = StatusFailed, "invalid_decision"
 		return r
 	}
-	r.Source, r.HumanWait, r.Outcome = d.Source, d.HumanWait, d.Outcome
+	r.Source, r.HumanWait, r.Outcome, r.ChosenOption = d.Source, d.HumanWait, d.Outcome, d.OptionID
 	return r
 }
 
@@ -87,6 +87,7 @@ func (it item) matches(r Result) bool {
 		r.CaseID != want.CaseID || r.CaseRevision != want.CaseRevision || r.Scope != want.Scope ||
 		r.DecisionKind != want.DecisionKind || r.BlockerKey != want.BlockerKey ||
 		r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||
+		r.ChosenOption != want.ChosenOption ||
 		r.Failure != "" || r.DurationMS < 0 || want.Status == StatusFailed {
 		return false
 	}
