@@ -2239,4 +2239,140 @@ func TestExportAppliesLoweredRefineTiersAndResetsReplacedWithdrawnOrReworkedPRSt
 	if !strings.Contains(fAmendRoles[metronome.EvidenceSlice].Summary, "Status: queued") {
 		t.Errorf("amend-replaced slice should reset to queued, got:\n%s", fAmendRoles[metronome.EvidenceSlice].Summary)
 	}
+
+	extraReplay := []metronome.Event{
+		{
+			Seq: 1, ID: "X1", Type: "workstream_created", At: ts("2026-04-05T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "X2", Type: "item_added", At: ts("2026-04-05T09:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "I30",
+				"title":          "Metadata clear, appended amend slice and planned release",
+				"intent":         "Verify cleared metadata, appended amend slice IDs and planned release membership.",
+				"labels":         []string{"CLEARED_LABEL_V1"},
+				"after":          []string{"CLEARED_AFTER_V1"},
+				"prs":            []string{"acme/app#1"},
+				"owner":          "pat@example.com",
+				"predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 3, ID: "X3", Type: "item_updated", At: ts("2026-04-05T09:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I30",
+				"title":   "Metadata clear, appended amend slice and planned release",
+				"intent":  "Verify cleared metadata, appended amend slice IDs and planned release membership.",
+				"after":   []string{"PRESERVED_DURING_PLANNING_REFRESH"},
+			}),
+		},
+		{
+			Seq: 4, ID: "X4", Type: "plan_started", At: ts("2026-04-05T09:02:20Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I30", "workstream": "acme"}),
+		},
+		{
+			Seq: 5, ID: "X5", Type: "item_updated", At: ts("2026-04-05T09:02:40Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I30",
+				"title":   "Metadata clear, appended amend slice and planned release",
+				"intent":  "Verify cleared metadata, appended amend slice IDs and planned release membership.",
+			}),
+		},
+		{
+			Seq: 6, ID: "X6", Type: "plan_proposed", At: ts("2026-04-05T09:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I30",
+				"approver": "pat@example.com",
+				"slices":   []map[string]any{{"title": "Base slice", "repo": "acme/app", "criteria": []string{"Base"}}},
+			}),
+		},
+		{
+			Seq: 7, ID: "X7", Type: "plan_approved", At: ts("2026-04-05T09:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":        "I30",
+				"revision":       6,
+				"confirmed_tier": 2,
+				"slice_ids":      []string{"I30.1"},
+			}),
+		},
+		{
+			Seq: 8, ID: "X8", Type: "amend_proposed", At: ts("2026-04-05T09:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I30",
+				"approver": "pat@example.com",
+				"slices": []map[string]any{
+					{"replaces": 1, "title": "Base slice patched", "repo": "acme/app", "criteria": []string{"Base v2"}},
+					{"title": "Appended slice two", "repo": "acme/app", "criteria": []string{"Second slice"}},
+				},
+			}),
+		},
+		{
+			Seq: 9, ID: "X9", Type: "amend_approved", At: ts("2026-04-05T09:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I30",
+				"revision": 8,
+			}),
+		},
+		{
+			Seq: 10, ID: "X10", Type: "planned_release_created", At: ts("2026-04-05T09:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"release_id": "REL1",
+				"workstream": "acme",
+				"name":       "Q2 quota wave",
+				"members":    []map[string]any{{"item_id": "I30"}},
+			}),
+		},
+		{
+			Seq: 11, ID: "X11", Type: "planned_release_started", At: ts("2026-04-05T09:08:00Z"),
+			Data: mustRawJSON(t, map[string]any{"release_id": "REL1"}),
+		},
+		{
+			Seq: 12, ID: "X12", Type: "flag_raised", At: ts("2026-04-05T09:09:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F30",
+				"subject":  map[string]any{"kind": "slice", "id": "I30.2"},
+				"ask":      "answer",
+				"question": "Check appended slice I30.2, cleared item metadata and planned release status?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 13, ID: "X13", Type: "flag_resolved", At: ts("2026-04-05T09:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F30", "answer": "All present", "resolution": "answered",
+			}),
+		},
+	}
+
+	extraDir := t.TempDir()
+	extraCases := filepath.Join(extraDir, "cases")
+	extraDec := filepath.Join(extraDir, "decisions.json")
+	if _, err := metronome.ExportEvents(extraReplay, metronome.Options{Workstream: "acme"}, extraCases, extraDec); err != nil {
+		t.Fatalf("extraReplay ExportEvents failed: %v", err)
+	}
+
+	f30, err := format.ReadCaseFile(filepath.Join(extraCases, "ask-F30-seq-12.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f30Roles := evidenceByID(f30)
+	for _, cleared := range []string{"CLEARED_LABEL_V1", "CLEARED_AFTER_V1", "acme/app#1"} {
+		if strings.Contains(f30Roles[metronome.EvidenceItem].Summary, cleared) {
+			t.Errorf("cleared metadata %q persisted in item role:\n%s", cleared, f30Roles[metronome.EvidenceItem].Summary)
+		}
+	}
+	if !strings.Contains(f30Roles[metronome.EvidenceItem].Summary, "PRESERVED_DURING_PLANNING_REFRESH") {
+		t.Errorf("planningRefresh item_updated cleared after dependency:\n%s", f30Roles[metronome.EvidenceItem].Summary)
+	}
+	if !strings.Contains(f30Roles[metronome.EvidencePlan].Summary, "Slice 2 (I30.2): Appended slice two") {
+		t.Errorf("appended amend slice I30.2 missing from plan role:\n%s", f30Roles[metronome.EvidencePlan].Summary)
+	}
+	if !strings.Contains(f30Roles[metronome.EvidenceSlice].Summary, "Appended slice two") {
+		t.Errorf("appended amend slice I30.2 missing from slice role:\n%s", f30Roles[metronome.EvidenceSlice].Summary)
+	}
+	if !strings.Contains(f30Roles[metronome.EvidenceRelease].Summary, "Planned release: Q2 quota wave (started)") {
+		t.Errorf("planned release membership missing from release role:\n%s", f30Roles[metronome.EvidenceRelease].Summary)
+	}
 }

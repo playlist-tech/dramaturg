@@ -549,6 +549,7 @@ type itemState struct {
 	confirmedTier   int
 	tierConfirmed   bool
 	owner           string
+	status          string
 	criteriaRevised bool
 	lastRunID       string
 
@@ -620,11 +621,22 @@ type subjectPayload struct {
 	ID   string `json:"id"`
 }
 
+type plannedReleaseMemberPayload struct {
+	ItemID string `json:"item_id"`
+}
+
+type plannedReleaseState struct {
+	id      string
+	name    string
+	members []string
+}
+
 func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord, error) {
 	workstreams := map[string]*workstreamState{}
 	items := map[string]*itemState{}
 	slicesByID := map[string]*sliceState{}
 	runs := map[string]*runState{}
+	plannedReleases := map[string]*plannedReleaseState{}
 	openFlags := map[string]*openAsk{}
 	pairedApprovalFlags := map[string]bool{}
 	autoNoticeFlags := map[string]bool{}
@@ -1008,6 +1020,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			it.prs = cleanList(p.PRs)
 			it.rollout = p.Rollout
 			it.owner = p.Owner
+			it.status = "ready"
 			it.predictedTier = p.PredictedTier
 			it.tierDefaulted = p.TierDefaulted
 
@@ -1035,14 +1048,14 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if !it.criteriaRevised {
 				it.criteria = cleanList(p.Criteria)
 			}
-			if len(p.Labels) > 0 {
-				it.labels = cleanList(p.Labels)
-			}
-			if len(p.After) > 0 {
+			it.labels = cleanList(p.Labels)
+			planningRefresh := ev.Type == "item_updated" && (it.status == "planning" || it.status == "refining")
+			if !planningRefresh {
 				it.after = cleanList(p.After)
-			}
-			if len(p.PRs) > 0 {
 				it.prs = cleanList(p.PRs)
+			}
+			if ev.Type == "item_restored" {
+				it.status = "ready"
 			}
 
 		case "item_prs_observed":
@@ -1135,6 +1148,30 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				}
 			}
 
+		case "refine_started":
+			var p struct {
+				ItemID string `json:"item_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				ensureItem(p.ItemID).status = "refining"
+			}
+
+		case "plan_started":
+			var p struct {
+				ItemID string `json:"item_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				ensureItem(p.ItemID).status = "planning"
+			}
+
+		case "item_shelved":
+			var p struct {
+				ItemID string `json:"item_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				ensureItem(p.ItemID).status = "shelved"
+			}
+
 		case "refine_decided":
 			var p struct {
 				RunID    string `json:"run_id"`
@@ -1199,6 +1236,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 						it.predictedTier = *it.refinement.tier
 						it.tierDefaulted = false
 					}
+				} else if it.refinement.outcome == "not_yet" {
+					it.status = "ready"
 				}
 			}
 			if pending := it.pendingRefineAsk; pending != nil {
@@ -1397,6 +1436,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			it.lastApprovedPlanIdx = idx
 			it.pendingPlan = nil
+			it.status = "executing"
 			it.predictedTier = p.ConfirmedTier
 			it.confirmedTier = p.ConfirmedTier
 			it.tierConfirmed = true
@@ -1538,6 +1578,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			appendedIdx := len(it.sliceIDs)
 			if len(p.SliceIDs) > len(it.sliceIDs) {
 				it.sliceIDs = slices.Clone(p.SliceIDs)
+			} else {
+				for _, spec := range patchSpecs {
+					if spec.Replaces == 0 {
+						it.sliceIDs = append(it.sliceIDs, fmt.Sprintf("%s.%d", it.id, len(it.sliceIDs)+1))
+					}
+				}
 			}
 			for _, spec := range patchSpecs {
 				if spec.Replaces > 0 && spec.Replaces <= len(it.sliceIDs) {
@@ -1600,6 +1646,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
 				if it := items[p.ItemID]; it != nil {
 					it.pendingPlan = nil
+					it.status = "ready"
 				}
 			}
 
@@ -1642,7 +1689,13 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				if trimBlank(p.SliceID) != "" {
 					ensureSlice(p.SliceID, p.ItemID).lastRunID = p.RunID
 				} else if trimBlank(p.ItemID) != "" {
-					ensureItem(p.ItemID).lastRunID = p.RunID
+					it := ensureItem(p.ItemID)
+					it.lastRunID = p.RunID
+					if stage == "plan" {
+						it.status = "planning"
+					} else if stage == "refine" {
+						it.status = "refining"
+					}
 				}
 			}
 
@@ -2051,19 +2104,83 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				rel.reason = trimBlank(p.Reason)
 			}
 
-		case "planned_release_created", "planned_release_started", "planned_release_signed_off", "planned_release_abandoned":
+		case "planned_release_created":
 			var p struct {
-				ItemID  string   `json:"item_id"`
-				ItemIDs []string `json:"item_ids"`
+				ReleaseID string                        `json:"release_id"`
+				Name      string                        `json:"name"`
+				Members   []plannedReleaseMemberPayload `json:"members"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ReleaseID) != "" {
+				pr := &plannedReleaseState{
+					id:   trimBlank(p.ReleaseID),
+					name: trimBlank(p.Name),
+				}
+				label := "planned"
+				if pr.name != "" {
+					label = pr.name + " (planned)"
+				}
+				for _, m := range p.Members {
+					if id := trimBlank(m.ItemID); id != "" {
+						if !slices.Contains(pr.members, id) {
+							pr.members = append(pr.members, id)
+						}
+						ensureRelease(ensureItem(id), ev.Seq).plannedStatus = label
+					}
+				}
+				plannedReleases[pr.id] = pr
+			}
+
+		case "planned_release_joined":
+			var p struct {
+				ReleaseID string `json:"release_id"`
+				ItemID    string `json:"item_id"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
+				relID := trimBlank(p.ReleaseID)
+				itemID := trimBlank(p.ItemID)
+				label := "planned"
+				if pr := plannedReleases[relID]; pr != nil {
+					if !slices.Contains(pr.members, itemID) {
+						pr.members = append(pr.members, itemID)
+					}
+					if pr.name != "" {
+						label = pr.name + " (planned)"
+					}
+				}
+				ensureRelease(ensureItem(itemID), ev.Seq).plannedStatus = label
+			}
+
+		case "planned_release_started", "planned_release_signed_off", "planned_release_abandoned":
+			var p struct {
+				ReleaseID string   `json:"release_id"`
+				ItemID    string   `json:"item_id"`
+				ItemIDs   []string `json:"item_ids"`
+				Finished  []string `json:"finished"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil {
 				status := strings.TrimPrefix(ev.Type, "planned_release_")
-				ids := cleanList(p.ItemIDs)
+				relID := trimBlank(p.ReleaseID)
+				var ids []string
+				name := ""
+				if pr := plannedReleases[relID]; pr != nil {
+					name = pr.name
+					ids = append(ids, pr.members...)
+				}
+				ids = append(ids, cleanList(p.ItemIDs)...)
 				if trimBlank(p.ItemID) != "" {
 					ids = append(ids, trimBlank(p.ItemID))
 				}
+				label := status
+				if name != "" {
+					label = fmt.Sprintf("%s (%s)", name, status)
+				}
 				for _, id := range ids {
-					ensureRelease(ensureItem(id), ev.Seq).plannedStatus = status
+					ensureRelease(ensureItem(id), ev.Seq).plannedStatus = label
+				}
+				if ev.Type == "planned_release_signed_off" {
+					for _, fin := range cleanList(p.Finished) {
+						markItemOutcome(fin, ev.Seq, "", "clean", true)
+					}
 				}
 			}
 
