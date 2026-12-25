@@ -70,6 +70,23 @@ that reads the prompt on standard input and prints one advice JSON object.
 Dramaturg opens no network connection itself. It writes only to `--out`, `--work-dir` and
 the run record file.
 
+## Inspect the history before a backtest
+
+Run a [preflight check](docs/preflight.md) to count cases by scope and decision kind,
+inspect human wait times and see how often the most frequent earlier choice would have
+predicted the next one. This reads local files and prints a summary without a runner.
+
+```sh
+./dramaturg preflight --cases examples/backtest/cases \
+  --decisions examples/backtest/decisions.json
+```
+
+The example has two plan approvals. The first has no history. The second differs from
+the earlier decision, so the baseline gets zero of its one prediction right.
+Add `--require-evidence plan_approval=review` to count plans missing a review
+summary. Use `--min-human-wait 1s` to separate rapid responses and unknown waits
+from the baseline. Use `--format json` for the same counts in a script.
+
 ## Backtest past decisions
 
 Replay three fictional cases offline with a scripted runner. Run this from the repository root.
@@ -86,6 +103,10 @@ cat "$results"/*.result.json
 Expect one exact agreement, one exact disagreement and one judged agreement. The
 script deliberately gives one poor recommendation. These numbers exercise the scorer
 and say nothing about how a model would perform on real decisions.
+
+Use `--jobs N` to run up to N cases concurrently. The default is one. Keep the
+output directory private. Failed calls can leave an owner-only file containing
+the last 8192 bytes of the runner's standard error.
 
 See [the backtest guide](examples/backtest/README.md) for the file format, runner
 access, scoring rules and how to resume. Results include private advice.

@@ -36,6 +36,44 @@ call receives no case history, owner ID, wait or later outcome. A model can stil
 influenced by wording in either answer. Keep judged results separate and spot-check
 a sample before using them to change a policy.
 
+### Running cases in parallel
+
+The default is one case at a time. Set `--jobs 4` to run up to four cases at once.
+Use a positive integer within your runner's rate and resource limits. The assessment
+and the optional free-text comparison for a case run in sequence within one slot.
+Each call gets its own temporary directory. The runner must support concurrent calls.
+
+A single command owns the output directory. Results and records can arrive in any
+order. Join them by run ID. Changing `--jobs` alone keeps completed results reusable
+with `--resume`. On interruption, workers stop and completed files remain available.
+
+### Passing a proxy to a runner
+
+If your runner needs a proxy, set the variables in the parent environment and pass
+their names explicitly. For example, a runner using the uppercase variables can use
+
+```sh
+dramaturg backtest --cases DIR --decisions FILE --runner CMD --out RESULTS \
+  --runner-env HTTPS_PROXY --runner-env HTTP_PROXY --runner-env NO_PROXY
+```
+
+Some runners read `https_proxy`, `http_proxy`, `no_proxy` or `ALL_PROXY` instead.
+Pass only the names your runner uses. Keep proxy URLs and credentials out of the
+command line. The same settings apply to free-text comparisons.
+
+### Diagnosing a failed call
+
+If an assessment or comparison fails and its runner wrote to standard error,
+Dramaturg saves the last 8192 bytes in a new owner-only file under the output
+directory. The CLI prints the run ID and file path to standard error. Match the
+ID to `run_id` or `judge_run_id` in the result. Successful calls discard the buffer.
+A problem saving the diagnostic produces a warning and preserves the failure result.
+
+Treat `*.stderr` files as untrusted private data. They can contain prompts,
+held-out answers or credentials. They stay outside results and run records and
+remain available when telemetry is off. Each retry gets a new run ID. Remove the
+files when you finish troubleshooting and exclude them from anything you share.
+
 ## Reading the results
 
 Each `name.case.json` produces a private `name.result.json` with `schema_version`
