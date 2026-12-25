@@ -163,7 +163,7 @@ func TestReportCountsDecisionsFasterThanTheMinimumWaitApart(t *testing.T) {
 	if code := run([]string{"report", "--results", dir, "--min-cases", "1", "--min-human-wait", "1s"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if want := "They cover the 1 decision a person made after a measured wait of at least 1s. Left out: 1 decided faster, 0 with no measured wait and 0 automatic."; !strings.Contains(stdout.String(), want) {
+	if want := "A decision is considered when a person made it after a measured wait of at least 1s: 1 of 2 cases. Decided faster: 1. No measured wait: 0. Automatic: 0. No recorded decision: 0."; !strings.Contains(stdout.String(), want) {
 		t.Errorf("report is missing %q:\n%s", want, stdout.String())
 	}
 

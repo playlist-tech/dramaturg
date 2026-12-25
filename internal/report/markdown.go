@@ -30,6 +30,7 @@ func Markdown(report Report) []byte {
 			group(kind.Abstained), group(kind.Failed), group(kind.ComparisonAbstained), group(kind.NotScored))
 	}
 
+	consideredMarkdown(&b, report)
 	choicesMarkdown(&b, report)
 	confidenceMarkdown(&b, report)
 	missingFactsMarkdown(&b, report)
@@ -124,13 +125,16 @@ func seconds(s float64) string {
 	return time.Duration(s * float64(time.Second)).Round(time.Second).String()
 }
 
-func cohortNote(report Report) string {
+func consideredMarkdown(b *strings.Builder, report Report) {
 	c := report.Cohorts
+	b.WriteString("\n## Considered decisions\n\n")
 	if report.MinHumanWait == "" {
-		return fmt.Sprintf("They cover every decision a person made: %d. Automatic decisions (%d) are left out.", c.Considered, c.Automatic)
+		fmt.Fprintf(b, "Every decision a person made is considered: %d of %s. Automatic: %d. No recorded decision: %d.\n",
+			c.Considered, plural(report.Cases, "case"), c.Automatic, c.NoDecision)
+		return
 	}
-	return fmt.Sprintf("They cover the %s a person made after a measured wait of at least %s. Left out: %d decided faster, %d with no measured wait and %d automatic.",
-		plural(c.Considered, "decision"), report.MinHumanWait, c.Rapid, c.UnknownWait, c.Automatic)
+	fmt.Fprintf(b, "A decision is considered when a person made it after a measured wait of at least %s: %d of %s. Decided faster: %d. No measured wait: %d. Automatic: %d. No recorded decision: %d.\n",
+		report.MinHumanWait, c.Considered, plural(report.Cases, "case"), c.Rapid, c.UnknownWait, c.Automatic, c.NoDecision)
 }
 
 func choicesMarkdown(b *strings.Builder, report Report) {
@@ -138,7 +142,7 @@ func choicesMarkdown(b *strings.Builder, report Report) {
 		return
 	}
 	b.WriteString("\n## Fixed-option decisions against the most common choice\n\n")
-	fmt.Fprintf(b, "%s A rate needs at least %d decisions behind it.\n", cohortNote(report), report.MinCases)
+	fmt.Fprintf(b, "Each kind counts its own considered decisions. A rate needs at least %d decisions behind it.\n", report.MinCases)
 	for _, kind := range report.Choices {
 		fmt.Fprintf(b, "\n### `%s`\n\n", kind.DecisionKind)
 		fmt.Fprintf(b, "%s considered. Advice agreed on %s.", plural(kind.Considered, "decision"), group(kind.Agreed))
@@ -149,7 +153,7 @@ func choicesMarkdown(b *strings.Builder, report Report) {
 		case kind.BaselineTied:
 			b.WriteString(" No single option was chosen most often.")
 		}
-		fmt.Fprintf(b, "\n\nLeft out: %d decided faster than the minimum wait, %d with no measured wait, %d automatic, %d whose result does not record the choice.\n",
+		fmt.Fprintf(b, "\n\nLeft out: %d decided faster than the minimum wait, %d with no measured wait, %d automatic, %d by a person with no recorded choice.\n",
 			kind.Rapid, kind.UnknownWait, kind.Automatic, kind.ChoiceNotRecorded)
 		if len(kind.Options) == 0 {
 			continue
@@ -186,7 +190,7 @@ func confidenceMarkdown(b *strings.Builder, report Report) {
 		b.WriteString("No considered decision was scored.\n")
 		return
 	}
-	b.WriteString("Scored decisions from the same group, fixed-option and free-text together.\n\n")
+	b.WriteString("Scored considered decisions of every kind, fixed-option and free-text together.\n\n")
 	b.WriteString("| Confidence | Scored | Agreed |\n| --- | --- | --- |\n")
 	for _, level := range report.Confidence {
 		fmt.Fprintf(b, "| `%s` | %d | %s |\n", level.Confidence, level.Scored, group(level.Agreed))
@@ -196,7 +200,7 @@ func confidenceMarkdown(b *strings.Builder, report Report) {
 func missingFactsMarkdown(b *strings.Builder, report Report) {
 	m := report.MissingFacts
 	b.WriteString("\n## Missing facts named by abstaining advice\n\n")
-	fmt.Fprintf(b, "%s in the same group. %d named at least one missing fact, %d in all, of which %d carry no label.\n",
+	fmt.Fprintf(b, "%s among the considered decisions of every kind. %d named at least one missing fact, %d in all, of which %d carry no label.\n",
 		plural(m.Abstentions, "abstention"), m.NamingFacts, m.Facts, m.Unlabelled)
 	if len(m.Labels) == 0 {
 		return

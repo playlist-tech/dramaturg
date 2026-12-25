@@ -265,8 +265,11 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 		case result.Source == sourceAutomatic:
 			report.HumanWait.NotApplicable++
 		case result.Source == sourceHuman && result.HumanWait != "":
-			wait, _ := time.ParseDuration(result.HumanWait)
-			waits = append(waits, wait.Seconds())
+			if wait, err := time.ParseDuration(result.HumanWait); err == nil && wait >= 0 {
+				waits = append(waits, wait.Seconds())
+			} else {
+				report.HumanWait.Unknown++
+			}
 		default:
 			report.HumanWait.Unknown++
 		}

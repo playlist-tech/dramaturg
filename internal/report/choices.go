@@ -14,7 +14,7 @@ const noConfidence = "none"
 
 var (
 	confidenceOrder = []string{"high", "medium", "low"}
-	factLabel       = regexp.MustCompile(`^([a-z0-9][a-z0-9_-]{0,31}): \S`)
+	factLabel       = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]{0,63}): \S`)
 )
 
 type Cohorts struct {
@@ -96,7 +96,11 @@ func cohortOf(result backtest.Result, minimum *time.Duration) cohort {
 	case result.HumanWait == "":
 		return cohortUnknownWait
 	}
-	if wait, _ := time.ParseDuration(result.HumanWait); wait < *minimum {
+	wait, err := time.ParseDuration(result.HumanWait)
+	switch {
+	case err != nil || wait < 0:
+		return cohortUnknownWait
+	case wait < *minimum:
 		return cohortRapid
 	}
 	return cohortConsidered
@@ -144,31 +148,33 @@ func choices(results []backtest.Result, minCases int, minimum *time.Duration) []
 	}
 	byKind := map[string]*table{}
 	for _, result := range results {
-		fixed := result.ChosenOption != ""
-		if !fixed && result.Status != backtest.StatusExact {
-			continue
+		if name := kindName(result); byKind[name] == nil && (result.ChosenOption != "" || result.Status == backtest.StatusExact) {
+			byKind[name] = &table{Choices: Choices{DecisionKind: name}, rows: map[string]*ChoiceRow{}}
 		}
-		name := kindName(result)
-		kind := byKind[name]
+	}
+	for _, result := range results {
+		kind := byKind[kindName(result)]
 		if kind == nil {
-			kind = &table{Choices: Choices{DecisionKind: name}, rows: map[string]*ChoiceRow{}}
-			byKind[name] = kind
-		}
-		if !fixed {
-			kind.ChoiceNotRecorded++
 			continue
 		}
-		switch cohortOf(result, minimum) {
-		case cohortRapid:
-			kind.Rapid++
+		group := cohortOf(result, minimum)
+		freeText := result.Status == backtest.StatusJudged || result.JudgeRunID != ""
+		switch {
+		case group == cohortNoDecision:
 			continue
-		case cohortUnknownWait:
-			kind.UnknownWait++
-			continue
-		case cohortAutomatic:
+		case group == cohortAutomatic:
 			kind.Automatic++
 			continue
-		case cohortNoDecision:
+		case result.ChosenOption == "" && freeText:
+			continue
+		case result.ChosenOption == "":
+			kind.ChoiceNotRecorded++
+			continue
+		case group == cohortRapid:
+			kind.Rapid++
+			continue
+		case group == cohortUnknownWait:
+			kind.UnknownWait++
 			continue
 		}
 		row := func(option string) *ChoiceRow {

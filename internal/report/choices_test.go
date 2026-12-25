@@ -2,6 +2,8 @@ package report
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +218,79 @@ func TestAResultThatDoesNotRecordTheChoiceIsCountedApart(t *testing.T) {
 	}
 }
 
+func TestOlderResultsOfAFixedOptionKindAreCountedAsNotRecordingTheChoice(t *testing.T) {
+	old := func(r backtest.Result) backtest.Result {
+		r.ChosenOption = ""
+		return r
+	}
+	automatic := old(decided("approve", "approve"))
+	automatic.Source, automatic.Status, automatic.Agreed, automatic.Advice = "automatic", backtest.StatusNotScored, nil, nil
+	judged := result("plan_approval", backtest.StatusJudged, yes())
+	judged.JudgeRunID = "judge"
+	comparisonAbstained := result("plan_approval", backtest.StatusNotScored, nil)
+	comparisonAbstained.JudgeRunID = "judge"
+	results := []backtest.Result{
+		decided("approve", "approve"),
+		old(decided("approve", "approve")),
+		old(decided("approve", abstains)),
+		old(decided("approve", fails)),
+		automatic,
+		judged,
+		comparisonAbstained,
+		{Status: backtest.StatusNotScored, DecisionKind: "plan_approval"},
+	}
+
+	kind := choicesNamed(t, Build(results, nil, 1), "plan_approval")
+
+	if kind.ChoiceNotRecorded != 3 || kind.Considered != 1 || kind.Automatic != 1 {
+		t.Errorf("choices: %+v", kind)
+	}
+}
+
+func TestAKindWithNoRecordedChoiceOrExactComparisonHasNoChoiceTable(t *testing.T) {
+	old := decided("approve", abstains)
+	old.ChosenOption = ""
+
+	if report := Build([]backtest.Result{old}, nil, 1); len(report.Choices) != 0 {
+		t.Errorf("choices: %+v", report.Choices)
+	}
+}
+
+func TestAWaitThatCannotBeReadIsNotCountedAsConsidered(t *testing.T) {
+	minimum := time.Duration(0)
+	results := []backtest.Result{
+		waited(decided("approve", "approve"), "soon"),
+		waited(decided("approve", "approve"), "-3s"),
+		waited(decided("approve", "approve"), "0s"),
+	}
+
+	report := BuildWith(results, nil, Options{MinCases: 1, MinHumanWait: &minimum})
+
+	if kind := choicesNamed(t, report, "plan_approval"); kind.Considered != 1 || kind.UnknownWait != 2 {
+		t.Errorf("choices: %+v", kind)
+	}
+	if report.HumanWait.Measured != 1 || report.HumanWait.Unknown != 2 {
+		t.Errorf("waits: %+v", report.HumanWait)
+	}
+}
+
+func TestTheCoverageLineCountsEveryCaseNotOnlyFixedOptionOnes(t *testing.T) {
+	results := append(mixedPlanApprovals(), result("question", backtest.StatusJudged, yes()), result("question", backtest.StatusJudged, no()))
+
+	report := Build(results, nil, 4)
+	markdown := string(Markdown(report))
+
+	for _, want := range []string{
+		"Every decision a person made is considered: 14 of 14 cases.",
+		"Each kind counts its own considered decisions.",
+		"12 decisions considered. Advice agreed on 6 (50%).",
+	} {
+		if !strings.Contains(markdown, want) {
+			t.Errorf("markdown is missing %q:\n%s", want, markdown)
+		}
+	}
+}
+
 func TestFreeTextDecisionsHaveNoChoiceTable(t *testing.T) {
 	judged := result("question", backtest.StatusJudged, yes())
 
@@ -277,19 +352,51 @@ func TestMissingFactsAreTalliedByLabel(t *testing.T) {
 	results := []backtest.Result{
 		abstained("deploy: which build is live", "deploy: whether the rollout finished", "review: the latest verdict"),
 		abstained("deploy: which build is live", "Whether the owner agrees"),
-		abstained("https://tracker.example/item/7 was not readable", "Deploy: capitalised labels are text", "review:no space"),
 		abstained(),
 		recommended,
 	}
 
 	facts := Build(results, nil, 1).MissingFacts
 
-	if facts.Abstentions != 4 || facts.NamingFacts != 3 || facts.Facts != 8 || facts.Unlabelled != 4 {
+	if facts.Abstentions != 3 || facts.NamingFacts != 2 || facts.Facts != 5 || facts.Unlabelled != 1 {
 		t.Errorf("totals: %+v", facts)
 	}
 	want := []FactLabel{{Label: "deploy", Facts: 3, Cases: 2}, {Label: "review", Facts: 1, Cases: 1}}
 	if len(facts.Labels) != len(want) || facts.Labels[0] != want[0] || facts.Labels[1] != want[1] {
 		t.Errorf("labels %+v, want %+v", facts.Labels, want)
+	}
+}
+
+func TestALabelIsOneWordInTheFormThePromptAsksFor(t *testing.T) {
+	prompt, err := os.ReadFile(filepath.Join("..", "assess", "prompt.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(prompt), "A label is one word of\n  letters, digits, dots, hyphens and underscores.") {
+		t.Fatalf("the prompt no longer states the label form the report counts:\n%s", prompt)
+	}
+	r := decided("approve", abstains)
+	r.Advice = &format.Advice{Verdict: format.VerdictAbstain, MissingFacts: []string{
+		"PROJ-123: an evidence id with capitals",
+		"deploy.status: an evidence id with a dot",
+		"tier_policy: an evidence id with an underscore",
+		"https://tracker.example/item/7: a link is not a label",
+		"urn:item:7: neither is an id with a colon",
+		"Two words: are not a label",
+		"review:no space after the colon",
+		"review: ",
+		strings.Repeat("x", 65) + ": too long to be a label",
+		": nothing before the colon",
+	}}
+
+	facts := Build([]backtest.Result{r}, nil, 1).MissingFacts
+
+	var labels []string
+	for _, label := range facts.Labels {
+		labels = append(labels, label.Label)
+	}
+	if got := strings.Join(labels, ","); got != "PROJ-123,deploy.status,tier_policy" || facts.Unlabelled != 7 {
+		t.Errorf("labels %s with %d unlabelled, want the three evidence ids and 7 unlabelled", got, facts.Unlabelled)
 	}
 }
 
@@ -355,7 +462,8 @@ func TestMarkdownShowsTheChoiceTableAndTheBaseline(t *testing.T) {
 
 	for _, want := range []string{
 		"## Fixed-option decisions against the most common choice",
-		"They cover the 12 decisions a person made after a measured wait of at least 1s. Left out: 1 decided faster, 0 with no measured wait and 0 automatic.",
+		"A decision is considered when a person made it after a measured wait of at least 1s: 12 of 13 cases. Decided faster: 1. No measured wait: 0. Automatic: 0. No recorded decision: 0.",
+		"Left out: 1 decided faster than the minimum wait, 0 with no measured wait, 0 automatic, 0 by a person with no recorded choice.",
 		"12 decisions considered. Advice agreed on 6 (50%). Always recommending `approve`, the option chosen most often in these same decisions, would have agreed on 8 (67%).",
 		"| Person chose | Decisions | Advice said `approve` | Advice said `send_back` | Abstained | No advice | Matched |",
 		"| `approve` | 8 | 5 | 2 | 1 | 0 | 5 (63%) |",
@@ -363,7 +471,7 @@ func TestMarkdownShowsTheChoiceTableAndTheBaseline(t *testing.T) {
 		"| `approve` | 7 | 2 (29%) |",
 		"| `send_back` | 3 | 2 |",
 		"| `medium` | 10 | 6 (60%) |",
-		"1 abstention in the same group. 0 named at least one missing fact, 0 in all, of which 0 carry no label.",
+		"1 abstention among the considered decisions of every kind. 0 named at least one missing fact, 0 in all, of which 0 carry no label.",
 	} {
 		if !strings.Contains(markdown, want) {
 			t.Errorf("markdown is missing %q:\n%s", want, markdown)
@@ -374,7 +482,7 @@ func TestMarkdownShowsTheChoiceTableAndTheBaseline(t *testing.T) {
 func TestMarkdownWithoutAMinimumWaitSaysEveryDecisionIsCovered(t *testing.T) {
 	markdown := string(Markdown(Build(mixedPlanApprovals(), nil, 4)))
 
-	if want := "They cover every decision a person made: 12. Automatic decisions (0) are left out."; !strings.Contains(markdown, want) {
+	if want := "Every decision a person made is considered: 12 of 12 cases. Automatic: 0. No recorded decision: 0."; !strings.Contains(markdown, want) {
 		t.Errorf("markdown is missing %q:\n%s", want, markdown)
 	}
 }

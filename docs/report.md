@@ -18,8 +18,8 @@ dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wai
 | `--out FILE` | Write the report to `FILE` and print nothing. |
 
 The report holds counts, rates and timings. It never holds a question, an answer, a reason or
-the text of a missing fact. A decision kind, option id or confidence level that is not a plain
-name (letters, digits and `._:/+-`) is shown as a digest of itself.
+the text of a missing fact beyond its one-word label. A decision kind, option id or confidence
+level that is not a plain name (letters, digits and `._:/+-`) is shown as a digest of itself.
 
 ## Agreement by decision kind
 
@@ -41,7 +41,8 @@ than `--min-cases` cases shows counts and is marked as not enough data; it has n
 
 ## Considered decisions
 
-The three sections below cover considered decisions only. Without `--min-human-wait`, every
+This section counts every case by group. The three sections below it cover considered
+decisions only. Without `--min-human-wait`, every
 decision a person made is considered. With it, a decision is considered when its measured wait
 is at least that long; a wait equal to the minimum counts. Decisions made faster, decisions
 with no measured wait and automatic decisions are each counted apart and left out. `preflight`
@@ -70,8 +71,12 @@ Both sides of every rate are considered decisions, and abstentions stay in the d
 A rate needs at least `--min-cases` decisions behind it: the considered decisions of the kind,
 the times an option was chosen, or the times it was recommended.
 
-Results written before `chosen_option` existed do not say what the person chose. They are
-counted as not recording the choice and left out. Run the backtest again to include them.
+A result by a person that does not say what they chose is counted apart and left out. It is
+either a free-text decision of the same kind that was not compared, or a fixed-option result
+written before `chosen_option` existed; run the backtest again to include those. A kind has
+this section when at least one of its results records a choice or an exact comparison. A kind
+whose results are all older abstentions or failures cannot be told from a free-text kind and
+has no section.
 
 ## Agreement by stated confidence
 
@@ -83,9 +88,12 @@ to decide which advice to act on.
 
 How many considered decisions the advice abstained on, how many of those named a missing
 fact, and the facts counted by label. The label is the text before the first colon when it is
-a short lowercase name followed by a space, such as `deploy` in `deploy: which build is live`.
-The assessment prompt asks for that form. Other facts are counted as carrying no label. Labels
-are ordered by the number of cases that named them, and Markdown shows the first 20.
+one word of at most 64 letters, digits, dots, hyphens and underscores, followed by a colon and
+a space, such as `deploy` in `deploy: which build is live`. The assessment prompt asks for
+that form and for an evidence id from the case where one fits. Other facts are counted as
+carrying no label. A label is shown as the runner wrote it; the rest of the fact is never
+shown. Labels are ordered by the number of cases that named them, and Markdown shows the
+first 20.
 
 ## The other sections
 
