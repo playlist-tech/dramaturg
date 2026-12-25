@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/playlist-tech/dramaturg/schemas"
@@ -56,23 +57,43 @@ func formatPath(segments []pathSegment) string {
 		if i > 0 {
 			b.WriteByte('.')
 		}
-		b.WriteString(truncateRunes(seg.key, maxPathKeyRunes))
+		b.WriteString(sanitizeKeyForDisplay(seg.key, maxPathKeyRunes))
 	}
 	return b.String()
 }
 
-func truncateRunes(s string, limit int) string {
-	if utf8.RuneCountInString(s) <= limit {
-		return s
-	}
+func sanitizeKeyForDisplay(s string, limit int) string {
+	var b strings.Builder
+	escaped := false
 	count := 0
-	for idx := range s {
+	for idx, r := range s {
 		if count == limit {
-			return s[:idx] + "…"
+			if !escaped {
+				return s[:idx] + "…"
+			}
+			b.WriteString("…")
+			return b.String()
+		}
+		if isTerminalControl(r) {
+			if !escaped {
+				b.WriteString(s[:idx])
+				escaped = true
+			}
+			quoted := strconv.QuoteRuneToASCII(r)
+			b.WriteString(quoted[1 : len(quoted)-1])
+		} else if escaped {
+			b.WriteRune(r)
 		}
 		count++
 	}
-	return s
+	if !escaped {
+		return s
+	}
+	return b.String()
+}
+
+func isTerminalControl(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
 }
 
 var (
@@ -313,7 +334,7 @@ func parseStrictJSON(data []byte) (any, error) {
 		if err != nil {
 			return nil, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
 		}
-		return nil, &ValidationError{Issues: []FieldError{{Message: fmt.Sprintf("unexpected trailing JSON token %v", extra)}}}
+		return nil, &ValidationError{Issues: []FieldError{{Message: fmt.Sprintf("unexpected trailing JSON token %q", fmt.Sprint(extra))}}}
 	}
 	if len(issues) > 0 {
 		return nil, &ValidationError{Issues: issues}
