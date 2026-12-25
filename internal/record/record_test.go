@@ -129,7 +129,7 @@ func TestIdentifiersThatAreNotPlainTokensAreReplacedByADigest(t *testing.T) {
 	if got := Token(plain); got != plain {
 		t.Errorf("plain identifier became %q", got)
 	}
-	for _, value := range []string{"two words", "line\nbreak", strings.Repeat("a", 200)} {
+	for _, value := range []string{"two words", "line\nbreak", strings.Repeat("a", 200), "owner@example.com", "team/owner@example.com"} {
 		got := Token(value)
 		if !strings.HasPrefix(got, "sha256:") || got != Token(value) {
 			t.Errorf("Token(%q) = %q, want a stable digest", value, got)

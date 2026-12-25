@@ -36,7 +36,7 @@ var (
 	outcomes    = []string{OutcomeAdvice, OutcomeInvalidCase, OutcomeTimeout, OutcomeRunnerFailed, OutcomeNoAdvice, OutcomeInvalidAdvice, OutcomeError}
 	verdicts    = []string{"recommend", "abstain"}
 	confidences = []string{"low", "medium", "high"}
-	plainToken  = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
+	plainToken  = regexp.MustCompile(`^[A-Za-z0-9._:/+-]+$`)
 )
 
 type Run struct {

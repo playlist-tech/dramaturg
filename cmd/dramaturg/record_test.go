@@ -217,3 +217,16 @@ func TestUsageErrorsWriteNoRecord(t *testing.T) {
 		t.Errorf("a record was written for a usage error (stat error %v)", err)
 	}
 }
+
+func TestAnEmailAddressUsedAsARunnerLabelIsNotStoredAsWritten(t *testing.T) {
+	recordPath := filepath.Join(t.TempDir(), "runs.jsonl")
+	code, stderr := assessWithRecord(t, recordPath,
+		"--case", examplePath(t, "fixed-option-plan.case.json"), "--runner", goodRunner(t), "--runner-label", "owner@example.com")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	fields, line := onlyRecord(t, recordPath)
+	if strings.Contains(line, "example.com") || !strings.HasPrefix(fields["runner_label"].(string), "sha256:") {
+		t.Errorf("runner_label = %v", fields["runner_label"])
+	}
+}

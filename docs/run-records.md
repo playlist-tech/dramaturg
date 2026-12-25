@@ -21,7 +21,11 @@ produces a warning on standard error and does not change the command's result.
 Format version `v1`. A record holds identifiers, categories, flags and numbers. It never holds
 the question, the answer, the reason, context or playbook text, the runner command or anything
 the runner printed. An identifier that is long or contains anything other than letters, digits
-and `._:/@+-` is replaced by a digest of itself.
+and `._:/+-` is replaced by a digest of itself, so an email address used as an id or a label is
+not stored as written.
+
+Use opaque ids. A case id, scope, advice id or runner label made of plain characters is stored
+as written, so do not put a person's name or anything else private in one.
 
 | Field | Meaning |
 | --- | --- |
