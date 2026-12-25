@@ -2666,4 +2666,62 @@ func TestExportAppliesAmendDecisionChangesGuardsStaleRefineAsksAndClearsFinished
 	if !strings.Contains(f51Item, "KEEP_DEP_AFTER_SEND_BACK") || !strings.Contains(f51Item, "acme/app#77") {
 		t.Errorf("in-flight item_updated after refine_sent_back lost after or prs:\n%s", f51Item)
 	}
+
+	manualDone := []metronome.Event{
+		{
+			Seq: 1, ID: "M1", Type: "workstream_created", At: ts("2026-04-08T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "M2", Type: "item_added", At: ts("2026-04-08T09:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I60", "title": "Manual completion stage text",
+				"intent": "Ensure manual deploy_recorded and release_done clear waiting lines.", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 3, ID: "M3", Type: "deploy_started", At: ts("2026-04-08T09:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I60"}),
+		},
+		{
+			Seq: 4, ID: "M4", Type: "deploy_recorded", At: ts("2026-04-08T09:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I60"}),
+		},
+		{
+			Seq: 5, ID: "M5", Type: "item_awaits_release", At: ts("2026-04-08T09:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I60"}),
+		},
+		{
+			Seq: 6, ID: "M6", Type: "release_done", At: ts("2026-04-08T09:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I60"}),
+		},
+		{
+			Seq: 7, ID: "M7", Type: "flag_raised", At: ts("2026-04-08T09:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F60", "subject": map[string]any{"kind": "item", "id": "I60"},
+				"ask": "answer", "question": "Post-completion check?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 8, ID: "M8", Type: "flag_resolved", At: ts("2026-04-08T09:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F60", "answer": "Done", "resolution": "answered"}),
+		},
+	}
+	mdDir := t.TempDir()
+	mdCases := filepath.Join(mdDir, "cases")
+	mdDec := filepath.Join(mdDir, "decisions.json")
+	if _, err := metronome.ExportEvents(manualDone, metronome.Options{Workstream: "acme"}, mdCases, mdDec); err != nil {
+		t.Fatalf("manualDone ExportEvents failed: %v", err)
+	}
+	f60, err := format.ReadCaseFile(filepath.Join(mdCases, "ask-F60-seq-7.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f60Roles := evidenceByID(f60)
+	if strings.Contains(f60Roles[metronome.EvidenceDeploy].Summary, "waiting for deploy report") {
+		t.Errorf("completed deploy still printed waiting line:\n%s", f60Roles[metronome.EvidenceDeploy].Summary)
+	}
+	if strings.Contains(f60Roles[metronome.EvidenceRelease].Summary, "awaiting release verification") {
+		t.Errorf("completed release still printed awaiting line:\n%s", f60Roles[metronome.EvidenceRelease].Summary)
+	}
 }

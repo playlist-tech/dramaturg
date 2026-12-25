@@ -750,7 +750,7 @@ func buildDeployRole(it *itemState, redact bool, dig digester) (format.Evidence,
 				lines = append(lines, "Suggested follow-up: "+t)
 			}
 		}
-	} else if dp.started {
+	} else if dp.started && !dp.recordedDone {
 		lines = append(lines, "Deploy stage active: waiting for deploy report")
 	}
 	if dp.recordedDone {
@@ -784,7 +784,7 @@ func buildReleaseRole(it *itemState, redact bool, dig digester) (format.Evidence
 		if ev := trimBlank(rel.evidence); ev != "" {
 			lines = append(lines, "Evidence: "+ev)
 		}
-	} else if rel.awaiting {
+	} else if rel.awaiting && !rel.done {
 		lines = append(lines, "Release stage: awaiting release verification")
 	}
 	if ps := trimBlank(rel.plannedStatus); ps != "" {

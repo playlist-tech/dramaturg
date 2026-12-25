@@ -2122,6 +2122,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				dp := ensureDeploy(ensureItem(p.ItemID), ev.Seq)
 				dp.started = true
+				dp.recordedDone = false
 			}
 
 		case "deploy_reported":
@@ -2151,7 +2152,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				ItemID string `json:"item_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
-				ensureRelease(ensureItem(p.ItemID), ev.Seq).awaiting = true
+				rel := ensureRelease(ensureItem(p.ItemID), ev.Seq)
+				rel.awaiting = true
+				rel.done = false
 			}
 
 		case "release_reported":
@@ -2524,9 +2527,20 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
 				it := ensureItem(p.ItemID)
 				if ev.Type == "release_done" {
-					ensureRelease(it, ev.Seq).done = true
+					rel := ensureRelease(it, ev.Seq)
+					rel.done = true
+					rel.awaiting = false
 				} else if ev.Type == "deploy_recorded" {
-					ensureDeploy(it, ev.Seq).recordedDone = true
+					dp := ensureDeploy(it, ev.Seq)
+					dp.recordedDone = true
+					dp.started = false
+				} else if ev.Type == "item_done" {
+					if it.deploy != nil {
+						it.deploy.started = false
+					}
+					if it.release != nil {
+						it.release.awaiting = false
+					}
 				}
 				markItemOutcome(p.ItemID, ev.Seq, "", "clean", true)
 			}
