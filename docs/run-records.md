@@ -1,0 +1,57 @@
+# Run records
+
+Every command that calls a runner appends one JSON line to a local file. The records are how
+you measure whether Dramaturg helps: how often it produced usable advice, how long it took and
+what it cost. Nothing is sent anywhere.
+
+## Where they go
+
+| Setting | Effect |
+| --- | --- |
+| `--record FILE` | Append to `FILE`. |
+| `DRAMATURG_RECORD_FILE=FILE` | Append to `FILE` when `--record` is not given. |
+| neither | Append to `$HOME/.dramaturg/runs.jsonl`. |
+| `DRAMATURG_TELEMETRY=off` or `DO_NOT_TRACK=1` | Write no record, whatever else is set. |
+
+The file and its directory are created for the owner only. A record that cannot be written
+produces a warning on standard error and does not change the command's result.
+
+## What a record holds
+
+Format version `v1`. A record holds identifiers, categories, flags and numbers. It never holds
+the question, the answer, the reason, context or playbook text, the runner command or anything
+the runner printed. An identifier that is long or contains anything other than letters, digits
+and `._:/@+-` is replaced by a digest of itself.
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | Version of this record format. |
+| `run_id` | Random id for this run. A retry is a new run. |
+| `started_at` | When the run started, in UTC. |
+| `command` | The Dramaturg command, such as `assess`. |
+| `outcome` | `advice`, `invalid_case`, `timeout`, `runner_failed`, `no_advice`, `invalid_advice` or `error`. |
+| `case_id` | Id of the case that was assessed. |
+| `case_revision` | Revision of the thing being decided. With `case_id`, it tells a retry from a new decision. |
+| `scope` | The case's scope, when it has one. |
+| `decision_kind` | The case's decision kind. |
+| `case_schema_version` | Format version of the case. |
+| `advice_schema_version` | Format version of the advice. |
+| `contract_digest` | Digest of the instructions and advice schema sent to the runner. It changes when the prompt contract changes. |
+| `playbook_digest` | Digest of the playbook entries in the case. Absent when the case has none. |
+| `runner_label` | The name you gave the runner with `--runner-label`. |
+| `runner_invoked` | Whether the runner was started. |
+| `runner_exit_status` | The runner's exit status. Absent when it was not started or was stopped at the timeout. |
+| `duration_ms` | How long the assessment took. |
+| `advice_valid` | Whether the runner returned valid advice for the case. |
+| `advice_id` | Id of the advice. |
+| `verdict` | `recommend` or `abstain`. |
+| `confidence` | `low`, `medium` or `high`. |
+| `input_tokens` | Input tokens, when the runner reported them. |
+| `output_tokens` | Output tokens, when the runner reported them. |
+| `cost_usd` | Cost in US dollars, when the runner reported it. |
+
+## Reporting usage
+
+A runner started with `--work-dir` can report usage by writing a JSON object to the path in
+`DRAMATURG_USAGE_FILE`, with any of `input_tokens`, `output_tokens` and `cost_usd`. Figures that
+are missing, negative or malformed are left out of the record.

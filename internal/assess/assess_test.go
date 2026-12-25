@@ -293,3 +293,52 @@ func TestRequestWithoutARunnerOrTimeoutIsRefused(t *testing.T) {
 		t.Error("a zero timeout was accepted")
 	}
 }
+
+func TestUsageReportThatIsMalformedOrNegativeIsIgnored(t *testing.T) {
+	reports := map[string]string{
+		"not json":       `tokens: many`,
+		"negative count": `{"input_tokens": -5}`,
+		"negative cost":  `{"cost_usd": -0.5}`,
+		"unknown field":  `{"input_tokens": 5, "note": "free text"}`,
+		"empty object":   `{}`,
+	}
+	for name, report := range reports {
+		t.Run(name, func(t *testing.T) {
+			runner := fakeRunner(t, strings.Join([]string{
+				"cat >/dev/null",
+				`printf '%s' '` + report + `' >"$` + UsageFileVariable + `"`,
+				"cat '" + absExample(t, exampleAdvice) + "'",
+			}, "\n"))
+			req := request(t, runner)
+			req.WorkDir = t.TempDir()
+
+			result, err := Run(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Usage != nil {
+				t.Errorf("usage %+v was accepted", *result.Usage)
+			}
+		})
+	}
+}
+
+func TestResultSaysWhetherTheRunnerRanAndHowItExited(t *testing.T) {
+	failed, err := Run(context.Background(), request(t, fakeRunner(t, "cat >/dev/null; exit 7")))
+	if err == nil || !failed.RunnerInvoked || failed.ExitStatus == nil || *failed.ExitStatus != 7 {
+		t.Errorf("failing runner: invoked %v, status %v, error %v", failed.RunnerInvoked, failed.ExitStatus, err)
+	}
+
+	slow := request(t, fakeRunner(t, "sleep 30"))
+	slow.Timeout = 200 * time.Millisecond
+	stopped, err := Run(context.Background(), slow)
+	if err == nil || !stopped.RunnerInvoked || stopped.ExitStatus != nil {
+		t.Errorf("stopped runner: invoked %v, status %v, error %v", stopped.RunnerInvoked, stopped.ExitStatus, err)
+	}
+}
+
+func TestContractDigestIsStableAndNamesItsAlgorithm(t *testing.T) {
+	if digest := ContractDigest(); digest != ContractDigest() || !strings.HasPrefix(digest, "sha256:") {
+		t.Errorf("digest %q", digest)
+	}
+}
