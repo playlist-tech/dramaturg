@@ -518,40 +518,44 @@ type pendingProposal struct {
 }
 
 type openAsk struct {
-	seq           int64
-	askedAt       time.Time
-	rawWorkstream string
-	itemID        string
-	subjectLabel  string
-	flagID        string
-	askedOwner    string
-	rawQuestion   string
-	isRefineFlag  bool
-	caseDoc       format.Case
+	seq                 int64
+	closedSeq           int64
+	closedWithoutAnswer bool
+	askedAt             time.Time
+	rawWorkstream       string
+	itemID              string
+	subjectLabel        string
+	flagID              string
+	askedOwner          string
+	rawQuestion         string
+	isRefineFlag        bool
+	caseDoc             format.Case
 }
 
 type itemState struct {
-	id              string
-	workstream      string
-	workstreamKnown bool
-	ref             string
-	title           string
-	intent          string
-	details         string
-	criteria        []string
-	labels          []string
-	after           []string
-	prs             []string
-	rollout         *rolloutPayload
-	skippedStages   []string
-	predictedTier   int
-	tierDefaulted   bool
-	confirmedTier   int
-	tierConfirmed   bool
-	owner           string
-	status          string
-	criteriaRevised bool
-	lastRunID       string
+	id                string
+	workstream        string
+	workstreamKnown   bool
+	ref               string
+	title             string
+	intent            string
+	details           string
+	criteria          []string
+	labels            []string
+	after             []string
+	prs               []string
+	rollout           *rolloutPayload
+	skippedStages     []string
+	predictedTier     int
+	tierDefaulted     bool
+	confirmedTier     int
+	tierConfirmed     bool
+	owner             string
+	status            string
+	activePlanRunID   string
+	activeRefineRunID string
+	criteriaRevised   bool
+	lastRunID         string
 
 	refinement          *refinementState
 	pendingRefineAsk    *openAsk
@@ -1049,7 +1053,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				it.criteria = cleanList(p.Criteria)
 			}
 			it.labels = cleanList(p.Labels)
-			planningRefresh := ev.Type == "item_updated" && (it.status == "planning" || it.status == "refining")
+			planningRefresh := ev.Type == "item_updated" &&
+				((it.status == "planning" && it.activePlanRunID == "" && it.pendingPlan == nil && !it.hasApprovedPlan) ||
+					(it.status == "refining" && it.activeRefineRunID == ""))
 			if !planningRefresh {
 				it.after = cleanList(p.After)
 				it.prs = cleanList(p.PRs)
@@ -1192,6 +1198,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			it.activeRefineRunID = ""
+			it.pendingRefineAsk = nil
 			var tierCopy *int
 			if p.Decision.Tier != nil {
 				v := *p.Decision.Tier
@@ -1222,13 +1230,18 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			it.activeRefineRunID = ""
+			expectedFlagID := ""
 			if it.refinement != nil {
+				expectedFlagID = it.refinement.flagID
 				if trimBlank(p.By) == "auto" {
 					it.refinement.status = "auto"
 				} else {
 					it.refinement.status = "accepted"
 				}
-				if it.refinement.outcome == "go" {
+				switch it.refinement.outcome {
+				case "go":
+					it.status = "ready"
 					if !it.criteriaRevised && len(it.refinement.criteria) > 0 {
 						it.criteria = slices.Clone(it.refinement.criteria)
 					}
@@ -1236,14 +1249,23 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 						it.predictedTier = *it.refinement.tier
 						it.tierDefaulted = false
 					}
-				} else if it.refinement.outcome == "not_yet" {
+				case "no_go":
+					it.status = "dropped"
+				default:
 					it.status = "ready"
 				}
+			} else {
+				it.status = "ready"
 			}
-			if pending := it.pendingRefineAsk; pending != nil {
-				it.pendingRefineAsk = nil
+			pending := it.pendingRefineAsk
+			it.pendingRefineAsk = nil
+			if pending != nil {
 				delete(openFlags, pending.flagID)
-				if trimBlank(p.By) != "auto" {
+				if expectedFlagID != "" &&
+					pending.flagID == expectedFlagID &&
+					pending.closedWithoutAnswer &&
+					ev.Seq == pending.closedSeq+1 &&
+					trimBlank(p.By) != "auto" {
 					if _, err := finalizeAskDecision(pending, "Agreed", it.owner, true, ev.Seq, ev.At); err != nil {
 						return nil, err
 					}
@@ -1262,19 +1284,29 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			it.activeRefineRunID = ""
+			it.status = "ready"
+			expectedFlagID := ""
 			if it.refinement != nil {
+				expectedFlagID = it.refinement.flagID
 				it.refinement.status = "sent_back"
 			}
 			reason := trimBlank(p.Reason)
-			if pending := it.pendingRefineAsk; pending != nil {
-				it.pendingRefineAsk = nil
+			pending := it.pendingRefineAsk
+			it.pendingRefineAsk = nil
+			if pending != nil {
 				delete(openFlags, pending.flagID)
-				ans := "send-back"
-				if reason != "" {
-					ans = "send-back: " + reason
-				}
-				if _, err := finalizeAskDecision(pending, ans, it.owner, false, ev.Seq, ev.At); err != nil {
-					return nil, err
+				if expectedFlagID != "" &&
+					pending.flagID == expectedFlagID &&
+					pending.closedWithoutAnswer &&
+					ev.Seq == pending.closedSeq+1 {
+					ans := "send-back"
+					if reason != "" {
+						ans = "send-back: " + reason
+					}
+					if _, err := finalizeAskDecision(pending, ans, it.owner, false, ev.Seq, ev.At); err != nil {
+						return nil, err
+					}
 				}
 			}
 			if reason != "" {
@@ -1464,6 +1496,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			var p struct {
 				ItemID    string                    `json:"item_id"`
 				Overrides []decisionOverridePayload `json:"overrides"`
+				Changes   []decisionChangePayload   `json:"changes"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				if it := items[p.ItemID]; it != nil && len(it.approvedDecisions) > 0 {
@@ -1475,6 +1508,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 							d.overridden = ans != d.assumed
 						}
 					}
+					applyDecisionChanges(it.approvedDecisions, p.Changes)
 				}
 			}
 
@@ -1572,6 +1606,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				return nil, err
 			}
 			it.pendingAmend = nil
+			applyDecisionChanges(it.approvedDecisions, it.queuedAmendChanges)
 			it.queuedAmendChanges = nil
 			it.queuedAmendAffected = nil
 			it.approvedPlanSeq = ev.Seq
@@ -1693,8 +1728,10 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 					it.lastRunID = p.RunID
 					if stage == "plan" {
 						it.status = "planning"
+						it.activePlanRunID = p.RunID
 					} else if stage == "refine" {
 						it.status = "refining"
+						it.activeRefineRunID = p.RunID
 					}
 				}
 			}
@@ -1729,6 +1766,16 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				r.closedNote = trimBlank(p.Note)
 				r.giveUpReason = trimBlank(p.GiveUpReason)
 				r.actNext = trimBlank(p.ActNext)
+				if r.itemID != "" {
+					if it := items[r.itemID]; it != nil {
+						if it.activePlanRunID == r.id {
+							it.activePlanRunID = ""
+						}
+						if it.activeRefineRunID == r.id {
+							it.activeRefineRunID = ""
+						}
+					}
+				}
 				if r.sliceID != "" {
 					if sl := slicesByID[r.sliceID]; sl != nil {
 						if b := trimBlank(p.Branch); b != "" {
@@ -1967,10 +2014,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				}
 				rv.reviewDecision = ""
 				rv.approvalCount = 0
-				if ev.Type == "pr_changes_requested" {
-					rv.approvedSHA = ""
-					rv.approvedKind = ""
-				}
+				rv.approvedSHA = ""
+				rv.approvedKind = ""
 				trig := trimBlank(p.Trigger)
 				if trig == "" {
 					trig = "changes_requested"
@@ -1994,6 +2039,15 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				if trimBlank(p.HeadSHA) != "" {
 					rv.headSHA = p.HeadSHA
 				}
+				rv.checksRecorded = false
+				rv.checksGreen = false
+				rv.checksDetail = ""
+				rv.failingChecks = nil
+				rv.failingSignature = ""
+				rv.reviewDecision = ""
+				rv.approvalCount = 0
+				rv.approvedSHA = ""
+				rv.approvedKind = ""
 				rv.reworkTrigger = ""
 				rv.comments = nil
 				rv.runnerNotes = nil
@@ -2013,6 +2067,15 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				if trimBlank(p.HeadSHA) != "" {
 					rv.headSHA = p.HeadSHA
 				}
+				rv.checksRecorded = false
+				rv.checksGreen = false
+				rv.checksDetail = ""
+				rv.failingChecks = nil
+				rv.failingSignature = ""
+				rv.reviewDecision = ""
+				rv.approvalCount = 0
+				rv.approvedSHA = ""
+				rv.approvedKind = ""
 				rv.reworkTrigger = ""
 				rv.comments = nil
 				rv.runnerNotes = nil
@@ -2325,6 +2388,16 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			if p.Resolution == "closed_without_answer" {
+				if open.isRefineFlag && open.itemID != "" {
+					it := items[open.itemID]
+					if it != nil && it.refinement != nil && it.refinement.flagID != "" && open.flagID == it.refinement.flagID {
+						open.closedSeq = ev.Seq
+						open.closedWithoutAnswer = true
+						it.pendingRefineAsk = open
+					} else if it != nil && it.pendingRefineAsk != nil && it.pendingRefineAsk.flagID == p.FlagID {
+						it.pendingRefineAsk = nil
+					}
+				}
 				continue
 			}
 			if open.isRefineFlag && open.itemID != "" {
@@ -2381,6 +2454,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				if it := items[p.ItemID]; it != nil {
+					it.status = "dropped"
+					it.activePlanRunID = ""
+					it.activeRefineRunID = ""
 					it.pendingRefineAsk = nil
 					it.pendingPlan = nil
 					it.pendingAmend = nil

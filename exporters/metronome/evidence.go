@@ -864,3 +864,14 @@ func applyDecisionOverrides(base []planDecisionPayload, overrides []decisionOver
 	}
 	return out
 }
+
+func applyDecisionChanges(decisions []approvedDecisionState, changes []decisionChangePayload) {
+	for _, ch := range changes {
+		if ch.Decision >= 1 && ch.Decision <= len(decisions) && trimBlank(ch.Answer) != "" {
+			ans := trimBlank(ch.Answer)
+			d := &decisions[ch.Decision-1]
+			d.answer = ans
+			d.overridden = ans != d.assumed
+		}
+	}
+}

@@ -2119,8 +2119,11 @@ func TestExportAppliesLoweredRefineTiersAndResetsReplacedWithdrawnOrReworkedPRSt
 	}
 	f23Roles := evidenceByID(f23)
 	if strings.Contains(f23Roles[metronome.EvidenceReview].Summary, "STALE_COMMENT_BEFORE_REWORK_FIXED") ||
-		strings.Contains(f23Roles[metronome.EvidenceReview].Summary, "STALE_RUNNER_NOTE_BEFORE_REWORK_FIXED") {
-		t.Errorf("rework_fixed should clear stale review comments and runner notes, got:\n%s", f23Roles[metronome.EvidenceReview].Summary)
+		strings.Contains(f23Roles[metronome.EvidenceReview].Summary, "STALE_RUNNER_NOTE_BEFORE_REWORK_FIXED") ||
+		strings.Contains(f23Roles[metronome.EvidenceReview].Summary, "Checks: green") ||
+		strings.Contains(f23Roles[metronome.EvidenceReview].Summary, "approved_head=") ||
+		strings.Contains(f23Roles[metronome.EvidenceReview].Summary, "APPROVED") {
+		t.Errorf("rework_fixed should clear prior head checks, approval, comments and runner notes, got:\n%s", f23Roles[metronome.EvidenceReview].Summary)
 	}
 
 	f24, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F24-seq-24.case.json"))
@@ -2374,5 +2377,169 @@ func TestExportAppliesLoweredRefineTiersAndResetsReplacedWithdrawnOrReworkedPRSt
 	}
 	if !strings.Contains(f30Roles[metronome.EvidenceRelease].Summary, "Planned release: Q2 quota wave (started)") {
 		t.Errorf("planned release membership missing from release role:\n%s", f30Roles[metronome.EvidenceRelease].Summary)
+	}
+}
+
+func TestExportAppliesAmendDecisionChangesGuardsStaleRefineAsksAndClearsFinishedRefineStatus(t *testing.T) {
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "workstream_created", At: ts("2026-04-06T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "item_added", At: ts("2026-04-06T09:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream":     "acme",
+				"item_id":        "I40",
+				"title":          "Refine close guard and amend decision change",
+				"intent":         "Ensure stale closed_without_answer refine asks never mispair and amend_approved applies decision changes.",
+				"after":          []string{"STALE_AFTER_BEFORE_POST_REFINE_EDIT"},
+				"owner":          "pat@example.com",
+				"predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "refine_started", At: ts("2026-04-06T09:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I40", "workstream": "acme"}),
+		},
+		{
+			Seq: 4, ID: "E4", Type: "refine_decided", At: ts("2026-04-06T09:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id":  "R40",
+				"item_id": "I40",
+				"flag_id": "F40",
+				"decision": map[string]any{
+					"outcome":  "go",
+					"reason":   "First refine",
+					"owner":    "pat@example.com",
+					"tier":     2,
+					"criteria": []string{"Criterion 1"},
+				},
+			}),
+		},
+		{
+			Seq: 5, ID: "E5", Type: "flag_raised", At: ts("2026-04-06T09:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F40",
+				"subject":  map[string]any{"kind": "item", "id": "I40"},
+				"ask":      "verify",
+				"question": "Accept first refine?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 6, ID: "E6", Type: "flag_resolved", At: ts("2026-04-06T09:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":    "F40",
+				"answer":     "superseded without accept",
+				"resolution": "closed_without_answer",
+			}),
+		},
+		{
+			Seq: 7, ID: "E7", Type: "heartbeat", At: ts("2026-04-06T09:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R40", "note": "intervening event"}),
+		},
+		{
+			Seq: 8, ID: "E8", Type: "refine_accepted", At: ts("2026-04-06T09:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I40",
+				"by":      "pat@example.com",
+				"outcome": "go",
+			}),
+		},
+		{
+			Seq: 9, ID: "E9", Type: "item_updated", At: ts("2026-04-06T09:11:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I40",
+				"title":   "Refine close guard and amend decision change",
+				"intent":  "Ensure stale closed_without_answer refine asks never mispair and amend_approved applies decision changes.",
+			}),
+		},
+		{
+			Seq: 10, ID: "E10", Type: "plan_proposed", At: ts("2026-04-06T09:12:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I40",
+				"approver": "pat@example.com",
+				"slices":   []map[string]any{{"title": "Slice 1", "repo": "acme/app", "criteria": []string{"Criterion 1"}}},
+				"decisions": []map[string]any{{
+					"question": "Storage backend?",
+					"options":  []string{"sqlite", "postgres"},
+					"assumed":  "sqlite",
+					"affects":  []int{1},
+				}},
+			}),
+		},
+		{
+			Seq: 11, ID: "E11", Type: "plan_approved", At: ts("2026-04-06T09:13:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":        "I40",
+				"revision":       10,
+				"confirmed_tier": 2,
+				"slice_ids":      []string{"I40.1"},
+			}),
+		},
+		{
+			Seq: 12, ID: "E12", Type: "amend_queued", At: ts("2026-04-06T09:14:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I40",
+				"affected": []int{1},
+				"changes":  []map[string]any{{"decision": 1, "previous": "sqlite", "answer": "postgres"}},
+			}),
+		},
+		{
+			Seq: 13, ID: "E13", Type: "amend_proposed", At: ts("2026-04-06T09:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I40",
+				"approver": "pat@example.com",
+				"slices":   []map[string]any{{"replaces": 1, "title": "Slice 1 postgres", "repo": "acme/app", "criteria": []string{"Criterion 1"}}},
+			}),
+		},
+		{
+			Seq: 14, ID: "E14", Type: "amend_approved", At: ts("2026-04-06T09:16:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I40",
+				"revision": 13,
+			}),
+		},
+		{
+			Seq: 15, ID: "E15", Type: "flag_raised", At: ts("2026-04-06T09:17:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F41",
+				"subject":  map[string]any{"kind": "item", "id": "I40"},
+				"ask":      "answer",
+				"question": "Verify post-amend decision answer and post-refine cleared after?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 16, ID: "E16", Type: "flag_resolved", At: ts("2026-04-06T09:18:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F41", "answer": "Confirmed", "resolution": "answered",
+			}),
+		},
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decisionsPath := filepath.Join(outDir, "decisions.json")
+
+	res, err := metronome.ExportEvents(events, metronome.Options{Workstream: "acme"}, casesDir, decisionsPath)
+	if err != nil {
+		t.Fatalf("ExportEvents failed: %v", err)
+	}
+	if res.CasesWritten != 3 {
+		t.Fatalf("CasesWritten = %d, want 3 (plan-I40, amend-I40, ask-F41; stale F40 must not mispair)", res.CasesWritten)
+	}
+
+	f41, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F41-seq-15.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f41Roles := evidenceByID(f41)
+	if strings.Contains(f41Roles[metronome.EvidenceItem].Summary, "STALE_AFTER_BEFORE_POST_REFINE_EDIT") {
+		t.Errorf("post-refine item_updated failed to clear stale after dependency:\n%s", f41Roles[metronome.EvidenceItem].Summary)
+	}
+	if !strings.Contains(f41Roles[metronome.EvidencePlan].Summary, "Storage backend? -> postgres (overridden from \"sqlite\")") {
+		t.Errorf("amend_approved failed to apply queuedAmendChanges to approvedDecisions:\n%s", f41Roles[metronome.EvidencePlan].Summary)
 	}
 }
