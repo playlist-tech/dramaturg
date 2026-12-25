@@ -67,11 +67,11 @@ func TestAssessWritesAdviceToTheOutFileAndNothingToStandardOutput(t *testing.T) 
 }
 
 func TestAssessLeavesTheOutFileAbsentAndSaysWhyWhenTheRunnerFails(t *testing.T) {
-	runners := map[string]struct{ body, want string }{
-		"no output":      {"cat >/dev/null", "no advice"},
-		"not advice":     {"cat >/dev/null; echo 'I would approve it.'", "not valid advice"},
-		"failure status": {"cat >/dev/null; exit 3", "status 3"},
-		"too slow":       {"sleep 30", "timed out"},
+	runners := map[string]struct{ body, timeout, want string }{
+		"no output":      {"cat >/dev/null", "1m", "no advice"},
+		"not advice":     {"cat >/dev/null; echo 'I would approve it.'", "1m", "not valid advice"},
+		"failure status": {"cat >/dev/null; exit 3", "1m", "status 3"},
+		"too slow":       {"sleep 30", "500ms", "timed out"},
 	}
 	for name, tc := range runners {
 		t.Run(name, func(t *testing.T) {
@@ -79,7 +79,7 @@ func TestAssessLeavesTheOutFileAbsentAndSaysWhyWhenTheRunnerFails(t *testing.T) 
 			var stdout, stderr bytes.Buffer
 			args := []string{
 				"assess", "--case", examplePath(t, "fixed-option-plan.case.json"),
-				"--runner", fakeRunner(t, tc.body), "--out", out, "--timeout", "500ms",
+				"--runner", fakeRunner(t, tc.body), "--out", out, "--timeout", tc.timeout,
 			}
 			if code := run(args, &stdout, &stderr); code != 1 {
 				t.Fatalf("exit %d, want 1", code)
