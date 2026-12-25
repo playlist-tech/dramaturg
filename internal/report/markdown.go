@@ -15,16 +15,16 @@ func Markdown(report Report) []byte {
 
 	b.WriteString("## Agreement by decision kind\n\n")
 	fmt.Fprintf(&b, "Every rate is a share of all the cases of that kind. A kind with fewer than %d cases is shown as not enough data.\n\n", report.MinCases)
-	b.WriteString("| Decision kind | Cases | Exact match | Judged match | Disagreed | Abstained | Failed | Not scored |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Decision kind | Cases | Exact match | Judged match | Disagreed | Abstained | Failed | Comparison abstained | Not scored |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, kind := range report.Kinds {
 		name := "`" + kind.DecisionKind + "`"
 		if !kind.EnoughData {
 			name += " (not enough data)"
 		}
-		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s | %s | %s |\n", name, kind.Cases,
+		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s | %s | %s | %s |\n", name, kind.Cases,
 			group(kind.ExactMatch), group(kind.JudgedMatch), group(kind.Disagreed),
-			group(kind.Abstained), group(kind.Failed), group(kind.NotScored))
+			group(kind.Abstained), group(kind.Failed), group(kind.ComparisonAbstained), group(kind.NotScored))
 	}
 
 	a := report.Agreements
