@@ -1,8 +1,13 @@
 # Run records
 
-Every command that calls a runner appends one JSON line to a local file. The records are how
+Each runner call appends one JSON line to a local file. The records are how
 you measure whether Dramaturg helps: how often it produced usable advice, how long it took and
 what it cost. Nothing is sent anywhere.
+
+A backtest writes a record per assessment and another for each free-text comparison.
+Both use command `backtest`. The comparison has decision kind `answer_comparison`.
+Use the [result file](../examples/backtest/README.md#reading-the-results) to join the
+two run IDs. Reusing a completed result writes no new records.
 
 ## Where they go
 
