@@ -28,23 +28,23 @@ func TestMissingReferencesAndRedactionsRemainSeparateFromUsableSummaries(t *test
 		c.Evidence = []format.Evidence{{ID: "review", Label: "Private findings", Ref: "urn:example:review", Summary: summary}, {ID: "item", Label: "Summary", Ref: "urn:example:item", Summary: "This summary cannot replace the review."}}
 		writeJSON(t, path, c)
 	}
-	got, err := Inspect(dir, file, Requirements{"approval": {"review"}})
+	got, err := Inspect(dir, file, Options{Rules: Requirements{"approval": {"review"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	g := got.Groups[0]
 	check := g.EvidenceCheck
-	if check == nil || check.Checked != 4 || check.Covered != 1 || len(check.Requirements) != 1 {
+	if check == nil || check.Checked != 6 || check.Covered != 1 || len(check.Requirements) != 1 {
 		t.Fatalf("wrong check %+v", check)
 	}
-	if r := check.Requirements[0]; r.ID != "review" || r.Missing != 1 || r.ReferenceOnly != 1 || r.Redacted != 1 {
+	if r := check.Requirements[0]; r.ID != "review" || r.Missing != 3 || r.ReferenceOnly != 1 || r.Redacted != 1 {
 		t.Fatalf("wrong requirement %+v", r)
 	}
 	encoded, err := json.Marshal(got)
 	if err != nil || strings.Contains(string(encoded), "abcdef") || strings.Contains(string(encoded), "private") || strings.Contains(string(encoded), "urn:example") {
 		t.Fatalf("unsafe output %s %v", encoded, err)
 	}
-	if g.Majority.NoHistory != 4 || g.HumanFixed != 4 || g.Automatic != 1 || g.Unmatched != 1 {
+	if g.Baseline.NoHistory != 4 || g.HumanFixed != 4 || g.Automatic != 1 || g.Unmatched != 1 {
 		t.Fatalf("evidence check changed scoring: %+v", g)
 	}
 }

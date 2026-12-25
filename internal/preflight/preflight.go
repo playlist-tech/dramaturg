@@ -16,7 +16,13 @@ import (
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
+type Options struct {
+	Rules        Requirements
+	MinHumanWait *time.Duration
+}
+
 type Summary struct {
+	MinHumanWait   string   `json:"min_human_wait,omitempty"`
 	UnmatchedKinds []string `json:"unmatched_evidence_kinds,omitempty"`
 	SchemaVersion  string   `json:"schema_version"`
 	Cases          int      `json:"cases"`
@@ -25,6 +31,7 @@ type Summary struct {
 }
 
 type Group struct {
+	Recorded            int            `json:"recorded"`
 	EvidenceCheck       *EvidenceCheck `json:"evidence_check,omitempty"`
 	Scope               string         `json:"scope"`
 	DecisionKind        string         `json:"decision_kind"`
@@ -38,21 +45,24 @@ type Group struct {
 	WithBlockerKey      int            `json:"with_blocker_key"`
 	DistinctBlockerKeys int            `json:"distinct_blocker_keys"`
 	HumanWait           Wait           `json:"human_wait"`
-	Majority            Majority       `json:"majority"`
+	Baseline            Baseline       `json:"baseline"`
 }
 
 type Wait struct {
+	Considered    int      `json:"considered"`
+	Rapid         int      `json:"rapid"`
 	Measured      int      `json:"measured"`
 	Unknown       int      `json:"unknown"`
 	MedianSeconds *float64 `json:"median_seconds,omitempty"`
 	P90Seconds    *float64 `json:"p90_seconds,omitempty"`
 }
 
-type Majority struct {
+type Baseline struct {
+	Eligible    int `json:"eligible"`
 	Predicted   int `json:"predicted"`
 	Correct     int `json:"correct"`
 	NoHistory   int `json:"no_history"`
-	NoMajority  int `json:"no_majority"`
+	Tied        int `json:"tied"`
 	MissingTime int `json:"missing_time"`
 }
 
@@ -63,7 +73,7 @@ type cohort struct {
 	histories map[string][]choice
 }
 
-func Inspect(dir, decisionsPath string, rules Requirements) (Summary, error) {
+func Inspect(dir, decisionsPath string, opts Options) (Summary, error) {
 	f, err := os.Open(decisionsPath)
 	if err != nil {
 		return Summary{}, err
@@ -78,6 +88,9 @@ func Inspect(dir, decisionsPath string, rules Requirements) (Summary, error) {
 		return Summary{}, err
 	}
 	result := Summary{SchemaVersion: "v1", Groups: []Group{}}
+	if opts.MinHumanWait != nil {
+		result.MinHumanWait = opts.MinHumanWait.String()
+	}
 	groups := map[[2]string]*cohort{}
 	seen := map[[3]string]bool{}
 	for _, e := range entries {
@@ -106,14 +119,14 @@ func Inspect(dir, decisionsPath string, rules Requirements) (Summary, error) {
 				Group: Group{
 					Scope:         record.Token(c.Scope),
 					DecisionKind:  record.Token(c.DecisionKind),
-					EvidenceCheck: newEvidenceCheck(rules[c.DecisionKind]),
+					EvidenceCheck: newEvidenceCheck(opts.Rules[c.DecisionKind]),
 				},
 				keys:      map[string]bool{},
 				histories: map[string][]choice{},
 			}
 			groups[key] = g
 		}
-		g.add(c, set)
+		g.add(c, set, opts.MinHumanWait)
 	}
 	if result.Cases == 0 {
 		return Summary{}, errors.New("no *.case.json files in cases directory")
@@ -123,7 +136,7 @@ func Inspect(dir, decisionsPath string, rules Requirements) (Summary, error) {
 		seenKinds[key[1]] = true
 		result.Groups = append(result.Groups, g.finish())
 	}
-	for kind := range rules {
+	for kind := range opts.Rules {
 		if !seenKinds[kind] {
 			result.UnmatchedKinds = append(result.UnmatchedKinds, record.Token(kind))
 		}
@@ -135,7 +148,7 @@ func Inspect(dir, decisionsPath string, rules Requirements) (Summary, error) {
 	return result, nil
 }
 
-func (g *cohort) add(c format.Case, set decisions.Set) {
+func (g *cohort) add(c format.Case, set decisions.Set, minimum *time.Duration) {
 	g.Cases++
 	if len(c.Evidence) > 0 {
 		g.WithEvidence++
@@ -144,11 +157,15 @@ func (g *cohort) add(c format.Case, set decisions.Set) {
 		g.WithBlockerKey++
 		g.keys[c.BlockerKey] = true
 	}
+	if g.EvidenceCheck != nil {
+		g.EvidenceCheck.observe(c.Evidence)
+	}
 	d, err := set.Lookup(c)
 	if errors.Is(err, decisions.ErrNotFound) {
 		g.Unmatched++
 		return
 	}
+	g.Recorded++
 	var asked time.Time
 	if err == nil && c.AskedAt != "" {
 		asked, err = format.ParseRFC3339DateTime(c.AskedAt)
@@ -161,20 +178,30 @@ func (g *cohort) add(c format.Case, set decisions.Set) {
 		g.Automatic++
 		return
 	}
-	if g.EvidenceCheck != nil {
-		g.EvidenceCheck.observe(c.Evidence)
-	}
-	if d.HumanWait != "" {
+	eligible := minimum == nil
+	if d.HumanWait == "" {
+		g.HumanWait.Unknown++
+	} else {
+		g.HumanWait.Measured++
 		duration, _ := time.ParseDuration(d.HumanWait)
-		g.waits = append(g.waits, duration.Seconds())
+		if minimum != nil && duration < *minimum {
+			g.HumanWait.Rapid++
+		} else {
+			eligible = true
+			g.waits = append(g.waits, duration.Seconds())
+		}
 	}
 	if len(c.Options) == 0 {
 		g.HumanText++
 		return
 	}
 	g.HumanFixed++
+	if !eligible {
+		return
+	}
+	g.Baseline.Eligible++
 	if c.AskedAt == "" {
-		g.Majority.MissingTime++
+		g.Baseline.MissingTime++
 		return
 	}
 	key := optionSet(c.Options)
@@ -194,8 +221,7 @@ func optionSet(options []format.Option) string {
 func (g *cohort) finish() Group {
 	g.DistinctBlockerKeys = len(g.keys)
 	n := len(g.waits)
-	g.HumanWait.Measured = n
-	g.HumanWait.Unknown = g.HumanFixed + g.HumanText - n
+	g.HumanWait.Considered = n
 	if n > 0 {
 		slices.Sort(g.waits)
 		median := (g.waits[(n-1)/2] + g.waits[n/2]) / 2
@@ -204,7 +230,7 @@ func (g *cohort) finish() Group {
 		g.HumanWait.P90Seconds = &p90
 	}
 	for _, history := range g.histories {
-		g.Majority.evaluate(history)
+		g.Baseline.evaluate(history)
 	}
 	return g.Group
 }
@@ -214,27 +240,31 @@ type choice struct {
 	option         string
 }
 
-func (m *Majority) evaluate(asks []choice) {
+func (m *Baseline) evaluate(asks []choice) {
 	answers := slices.Clone(asks)
 	slices.SortFunc(asks, func(a, b choice) int { return a.asked.Compare(b.asked) })
 	slices.SortFunc(answers, func(a, b choice) int { return a.decided.Compare(b.decided) })
 	votes := map[string]int{}
 	known := 0
 	leader := ""
+	tied := false
 	for _, ask := range asks {
 		for known < len(answers) && answers[known].decided.Before(ask.asked) {
 			option := answers[known].option
 			votes[option]++
-			if votes[option] > votes[leader] {
-				leader = option
+			switch {
+			case option == leader || votes[option] > votes[leader]:
+				leader, tied = option, false
+			case votes[option] == votes[leader]:
+				tied = true
 			}
 			known++
 		}
 		switch {
 		case known == 0:
 			m.NoHistory++
-		case votes[leader] <= known/2:
-			m.NoMajority++
+		case tied:
+			m.Tied++
 		default:
 			m.Predicted++
 			if leader == ask.option {

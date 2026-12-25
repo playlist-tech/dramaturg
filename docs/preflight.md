@@ -4,7 +4,7 @@ Use preflight to find a decision kind that keeps people waiting and has enough c
 choices to evaluate. It also shows how much a simple rule can predict from earlier decisions.
 
 ```sh
-dramaturg preflight --cases DIR --decisions FILE [--require-evidence KIND=ID]... [--format markdown|json]
+dramaturg preflight --cases DIR --decisions FILE [--min-human-wait DURATION] [--require-evidence KIND=ID]... [--format markdown|json]
 ```
 
 Use the same [case directory and decisions file](../examples/backtest/README.md) as
@@ -19,7 +19,9 @@ defined by its scope and decision kind. An omitted scope forms a separate group.
 Use opaque identifiers. The report displays short token names and digests other names.
 It omits the questions, evidence contents, blocker keys, personal identifiers and answers.
 
-Each group divides its cases into five counts.
+The `recorded` count includes every matching decision, even an invalid one.
+It equals the case count minus `unmatched`. The five counts below add up to the
+case count.
 
 | JSON field | Meaning |
 | --- | --- |
@@ -39,6 +41,20 @@ An empty directory, unreadable input, duplicate case identity or invalid decisio
 fails the command. Inspect invalid and unmatched counts even when it succeeds. Decisions
 without a corresponding case file are outside the sample.
 
+## Separate rapid responses
+
+Use `--min-human-wait 1s` to evaluate only choices where a person waited at least
+one second. This is an operator-selected cutoff. A short wait alone cannot tell
+you whether the decision was automated.
+
+- Measured waits at or above the cutoff count as considered. Shorter waits count
+  as rapid. Median and P90 use the considered waits.
+- When the flag is present, rapid and unknown waits stay visible in the counts.
+  Both are excluded from predictions and earlier votes. An explicit `0s` keeps
+  measured zeroes and excludes unknown waits.
+- Without the flag every measured wait counts as considered. Human choices with
+  unknown waits also qualify for the baseline. Automatic decisions never vote.
+
 ## Check the evidence available to the runner
 
 A case can describe an item yet omit the review that the question asks about. Use a
@@ -52,8 +68,8 @@ dramaturg preflight --cases examples/backtest/cases \
   --require-evidence plan_approval=review
 ```
 
-For each scope and configured kind, `evidence_check.checked` counts valid human
-decisions. The `covered` count includes only cases with a nonempty inline summary
+For each scope and configured kind, `evidence_check.checked` counts valid case
+snapshots, including cases without a human decision. The `covered` count includes only cases with a nonempty inline summary
 for every required ID. Each required ID has three gap counts.
 
 | Gap | What the runner would see |
@@ -80,8 +96,9 @@ current ask time. File order, answers still pending and later outcomes have no e
 Times that collapse to the same nanosecond are treated as simultaneous. A missing ask
 time excludes the choice from both prediction and history.
 
-Predict an option only if it has more than half the votes. The four counts
-`predicted`, `no_history`, `no_majority` and `missing_time` add up to `human_fixed`.
+Predict the single most frequent option. Leave a tie unpredicted. The four counts
+`predicted`, `no_history`, `tied` and `missing_time` add up to `baseline.eligible`,
+the human choices that passed the wait filter.
 The `correct` count is a subset of `predicted`. A dash means no prediction was possible
 or a wait statistic had no observations.
 

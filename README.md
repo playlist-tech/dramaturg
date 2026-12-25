@@ -73,7 +73,7 @@ the run record file.
 ## Inspect the history before a backtest
 
 Run a [preflight check](docs/preflight.md) to count cases by scope and decision kind,
-inspect human wait times and see how often the majority of earlier choices would have
+inspect human wait times and see how often the most frequent earlier choice would have
 predicted the next one. This reads local files and prints a summary without a runner.
 
 ```sh
@@ -84,7 +84,8 @@ predicted the next one. This reads local files and prints a summary without a ru
 The example has two plan approvals. The first has no history. The second differs from
 the earlier decision, so the baseline gets zero of its one prediction right.
 Add `--require-evidence plan_approval=review` to count plans missing a review
-summary. Use `--format json` for the same counts in a script.
+summary. Use `--min-human-wait 1s` to separate rapid responses and unknown waits
+from the baseline. Use `--format json` for the same counts in a script.
 
 ## Backtest past decisions
 

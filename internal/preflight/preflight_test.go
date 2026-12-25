@@ -84,12 +84,12 @@ func TestOnlyDecisionsStrictlyBeforeEachAskCanVote(t *testing.T) {
 	var first []byte
 	for range 2 {
 		dir, file := dataset(t, rows)
-		got, err := Inspect(dir, file, nil)
+		got, err := Inspect(dir, file, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := Majority{NoHistory: 3, NoMajority: 1, Predicted: 2, Correct: 1}
-		if len(got.Groups) != 1 || got.Groups[0].Majority != want {
+		want := Baseline{Eligible: 6, NoHistory: 3, Tied: 1, Predicted: 2, Correct: 1}
+		if len(got.Groups) != 1 || got.Groups[0].Baseline != want {
 			t.Fatalf("got %+v, want %+v", got, want)
 		}
 		encoded, err := json.Marshal(got)
@@ -120,7 +120,7 @@ func TestPreflightSeparatesCohortsAndAccountsForEveryInput(t *testing.T) {
 	}
 	dir, file := dataset(t, rows)
 	writeJSON(t, filepath.Join(dir, "bad.case.json"), "malformed case")
-	got, err := Inspect(dir, file, nil)
+	got, err := Inspect(dir, file, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestPreflightSeparatesCohortsAndAccountsForEveryInput(t *testing.T) {
 	}
 	g := got.Groups[0]
 	if g.Scope != "" || g.DecisionKind != "approval" || g.Cases != 7 || g.HumanFixed != 3 || g.HumanText != 1 || g.Automatic != 1 || g.Unmatched != 1 || g.InvalidDecisions != 1 ||
-		g.WithBlockerKey != 7 || g.WithEvidence != 0 || g.Majority != (Majority{NoHistory: 2, MissingTime: 1}) {
+		g.WithBlockerKey != 7 || g.WithEvidence != 0 || g.Baseline != (Baseline{Eligible: 3, NoHistory: 2, MissingTime: 1}) {
 		t.Fatalf("unexpected group %+v", g)
 	}
 	w := g.HumanWait
@@ -145,13 +145,13 @@ func TestPreflightSeparatesCohortsAndAccountsForEveryInput(t *testing.T) {
 func TestPreflightRejectsDuplicatesAndBrokenBatches(t *testing.T) {
 	for _, rows := range [][]sample{nil, {{id: "duplicate"}, {id: "duplicate"}}} {
 		dir, file := dataset(t, rows)
-		if _, err := Inspect(dir, file, nil); err == nil {
+		if _, err := Inspect(dir, file, Options{}); err == nil {
 			t.Fatalf("accepted %+v", rows)
 		}
 	}
 	dir, file := dataset(t, []sample{{id: "single"}})
 	writeJSON(t, file, "not a decisions file")
-	if _, err := Inspect(dir, file, nil); err == nil {
+	if _, err := Inspect(dir, file, Options{}); err == nil {
 		t.Fatal("accepted bad decisions")
 	}
 }
@@ -161,26 +161,26 @@ func TestAReversedClockCannotTeachTheBaselineItsOwnAnswer(t *testing.T) {
 		{id: "reversed", asked: "2400-01-01T00:00:00Z", decided: "1990-12-31T23:59:60Z", choice: "a"},
 		{id: "target", asked: "2026-01-01T00:00:00Z", decided: "2026-01-01T00:00:01Z", choice: "a"},
 	})
-	got, err := Inspect(dir, file, nil)
+	got, err := Inspect(dir, file, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	g := got.Groups[0]
-	if g.InvalidDecisions != 1 || g.Majority != (Majority{NoHistory: 1}) {
+	if g.InvalidDecisions != 1 || g.Baseline != (Baseline{Eligible: 1, NoHistory: 1}) {
 		t.Fatalf("reversed interval changed the baseline: %+v", g)
 	}
 }
 
-func TestTheMostCommonChoiceMustHaveMoreThanHalfOfEarlierVotes(t *testing.T) {
+func TestUniqueMostCommonChoiceCanWinWithoutHalfOfEarlierVotes(t *testing.T) {
 	var history []choice
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i, option := range []string{"a", "a", "b", "c", "a"} {
 		when := t0.Add(time.Duration(i) * time.Second)
 		history = append(history, choice{when, when, option})
 	}
-	var m Majority
+	var m Baseline
 	m.evaluate(history)
-	if m != (Majority{Predicted: 3, Correct: 1, NoHistory: 1, NoMajority: 1}) {
+	if m != (Baseline{Predicted: 4, Correct: 2, NoHistory: 1}) {
 		t.Fatalf("baseline %+v", m)
 	}
 }
