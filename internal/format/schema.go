@@ -17,7 +17,12 @@ import (
 	"github.com/playlist-tech/dramaturg/schemas"
 )
 
-const MaxDocumentBytes = 4 << 20
+const (
+	MaxDocumentBytes = 4 << 20
+	MaxJSONDepth     = 64
+
+	ecma262WhiteSpaceRanges = `\t\n\v\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}`
+)
 
 var (
 	compiledOnce   sync.Once
@@ -246,7 +251,7 @@ func parseStrictJSON(data []byte) (any, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	val, issues, err := readJSONValue(dec, "")
+	val, issues, err := readJSONValue(dec, "", 0)
 	if err != nil {
 		return nil, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
 	}
@@ -262,7 +267,7 @@ func parseStrictJSON(data []byte) (any, error) {
 	return val, nil
 }
 
-func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
+func readJSONValue(dec *json.Decoder, path string, depth int) (any, []FieldError, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, nil, err
@@ -270,6 +275,10 @@ func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
 	delim, ok := tok.(json.Delim)
 	if !ok {
 		return tok, nil, nil
+	}
+	nextDepth := depth + 1
+	if nextDepth > MaxJSONDepth {
+		return nil, nil, fmt.Errorf("JSON nesting exceeds maximum depth of %d", MaxJSONDepth)
 	}
 	switch delim {
 	case '{':
@@ -288,7 +297,7 @@ func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
 			if _, exists := obj[key]; exists {
 				issues = append(issues, FieldError{Field: childPath, Message: "duplicate field"})
 			}
-			childVal, childIssues, err := readJSONValue(dec, childPath)
+			childVal, childIssues, err := readJSONValue(dec, childPath, nextDepth)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -307,7 +316,7 @@ func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
 			if path == "" {
 				childPath = fmt.Sprintf("[%d]", i)
 			}
-			childVal, childIssues, err := readJSONValue(dec, childPath)
+			childVal, childIssues, err := readJSONValue(dec, childPath, nextDepth)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -425,7 +434,7 @@ func compileSchema(raw []byte) (*compiledSchema, error) {
 		cs.disallowAdditional = true
 	}
 	if node.Pattern != nil {
-		re, err := regexp.Compile(*node.Pattern)
+		re, err := compileECMA262Pattern(*node.Pattern)
 		if err != nil {
 			return nil, err
 		}
@@ -683,6 +692,50 @@ func summarizeOneOfFailure(val any, path string, branches []*compiledSchema, bra
 		return branchErrors[0]
 	}
 	return []FieldError{{Field: path, Message: "must match exactly one schema branch"}}
+}
+
+func compileECMA262Pattern(expr string) (*regexp.Regexp, error) {
+	var translated bytes.Buffer
+	inClass := false
+	for i := 0; i < len(expr); {
+		r, width := utf8.DecodeRuneInString(expr[i:])
+		if r == '\\' {
+			if i+width >= len(expr) {
+				return nil, fmt.Errorf("trailing backslash in pattern %q", expr)
+			}
+			next, nextWidth := utf8.DecodeRuneInString(expr[i+width:])
+			switch next {
+			case 's':
+				if inClass {
+					translated.WriteString(ecma262WhiteSpaceRanges)
+				} else {
+					translated.WriteByte('[')
+					translated.WriteString(ecma262WhiteSpaceRanges)
+					translated.WriteByte(']')
+				}
+			case 'S':
+				if inClass {
+					return nil, fmt.Errorf("unsupported \\S inside character class in pattern %q", expr)
+				}
+				translated.WriteString("[^")
+				translated.WriteString(ecma262WhiteSpaceRanges)
+				translated.WriteByte(']')
+			default:
+				translated.WriteRune('\\')
+				translated.WriteRune(next)
+			}
+			i += width + nextWidth
+			continue
+		}
+		if r == '[' && !inClass {
+			inClass = true
+		} else if r == ']' && inClass {
+			inClass = false
+		}
+		translated.WriteRune(r)
+		i += width
+	}
+	return regexp.Compile(translated.String())
 }
 
 func joinPath(prefix, key string) string {
