@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,19 +29,34 @@ func runBacktest(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&cfg.CasesDir, "cases", "", "directory of *.case.json snapshots")
 	fs.StringVar(&cfg.DecisionsFile, "decisions", "", "held-out decisions")
 	fs.StringVar(&cfg.OutDir, "out", "", "private result directory")
+	fs.IntVar(&cfg.Jobs, "jobs", 1, "maximum concurrent cases")
 	fs.BoolVar(&cfg.Resume, "resume", false, "reuse completed results and retry failures")
 	fs.StringVar(&runner, "runner", "", "command that returns advice for each case")
 	fs.StringVar(&recordPath, "record", "", "file for run records")
 	fs.StringVar(&label, "runner-label", "", "name for the runner in run records")
 	fs.DurationVar(&timeout, "timeout", defaultAssessTimeout, "time limit per runner call")
 	fs.Var(&passEnv, "runner-env", "name of an environment variable to pass to the runner")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || cfg.CasesDir == "" || cfg.DecisionsFile == "" || cfg.OutDir == "" || strings.TrimSpace(runner) == "" || timeout <= 0 {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || cfg.CasesDir == "" || cfg.DecisionsFile == "" || cfg.OutDir == "" || strings.TrimSpace(runner) == "" || timeout <= 0 || cfg.Jobs < 1 {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
 	cfg.RecordFile, _, _ = record.Location(recordPath, os.LookupEnv)
 	contract, _ := json.Marshal([]any{assess.ContractDigest(), runner, label, passEnv, timeout})
 	cfg.Contract = record.Digest(contract)
+	var writes sync.Mutex
+	finish := func(run record.Run, tail stderrTail) {
+		writes.Lock()
+		defer writes.Unlock()
+		appendRecord(recordPath, run, stderr)
+		if !run.AdviceValid && len(tail) > 0 {
+			path, err := saveTail(cfg.OutDir, run.RunID, tail)
+			if err != nil {
+				fmt.Fprintf(stderr, "dramaturg: %s could not save private runner stderr: %v\n", run.RunID, err)
+			} else {
+				fmt.Fprintf(stderr, "dramaturg: %s private runner stderr: %q\n", run.RunID, path)
+			}
+		}
+	}
 	cfg.Invoke = func(ctx context.Context, c format.Case, judge bool) (format.Advice, record.Run) {
 		started := time.Now()
 		run := record.Run{
@@ -53,16 +69,17 @@ func runBacktest(args []string, stdout, stderr io.Writer) int {
 		dir, err := os.MkdirTemp("", "dramaturg-call-*")
 		if err != nil {
 			run.Outcome = record.OutcomeError
-			appendRecord(recordPath, run, stderr)
+			finish(run, nil)
 			return format.Advice{}, run
 		}
 		defer os.RemoveAll(dir)
+		var tail stderrTail
 		res, _ := invokeAssessment(ctx, assess.Request{
 			Case: c, Runner: runner, Timeout: timeout, PassEnv: passEnv,
-			WorkDir: dir, Dir: dir, Stderr: io.Discard,
+			WorkDir: dir, Dir: dir, Stderr: &tail,
 		}, &run)
 		run.DurationMS = time.Since(started).Milliseconds()
-		appendRecord(recordPath, run, stderr)
+		finish(run, tail)
 		return res.Advice, run
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

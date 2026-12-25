@@ -104,6 +104,10 @@ Expect one exact agreement, one exact disagreement and one judged agreement. The
 script deliberately gives one poor recommendation. These numbers exercise the scorer
 and say nothing about how a model would perform on real decisions.
 
+Use `--jobs N` to run up to N cases concurrently. The default is one. Keep the
+output directory private. Failed calls can leave an owner-only file containing
+the last 8192 bytes of the runner's standard error.
+
 See [the backtest guide](examples/backtest/README.md) for the file format, runner
 access, scoring rules and how to resume. Results include private advice.
 
