@@ -1,0 +1,28 @@
+{
+  "schema_version": "v1",
+  "scope": "acme",
+  "decision_kind": "plan_approval",
+  "blocker_key": "sandbox-access",
+  "id": "export",
+  "revision": "r2",
+  "asked_at": "2026-02-01T09:05:00Z",
+  "question": "Can work on the export formatter start while access to the partner sandbox is pending?",
+  "options": [
+    {
+      "id": "approve",
+      "label": "Approve this plan"
+    },
+    {
+      "id": "hold",
+      "label": "Hold this plan"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "criteria",
+      "label": "Acceptance criteria",
+      "ref": "https://example.com/work/export/r2",
+      "summary": "Check the CSV header and quoting against local fixtures. This change makes no network calls."
+    }
+  ]
+}
