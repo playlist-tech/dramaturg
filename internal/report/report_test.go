@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
+	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
@@ -436,5 +437,23 @@ func TestResultsDirectoryNameIsNotReadAsAPattern(t *testing.T) {
 	}
 	if len(results) != 1 || results[0].CaseID != "case-in-named-directory" {
 		t.Errorf("results %+v", results)
+	}
+}
+
+func TestAResultFileAsLargeAsBacktestAcceptsIsRead(t *testing.T) {
+	dir := t.TempDir()
+	large := result("plan_approval", backtest.StatusExact, yes())
+	large.Advice = &format.Advice{Reason: strings.Repeat("a", format.MaxDocumentBytes+1024)}
+	writeResult(t, dir, "large.result.json", large)
+
+	results, err := ReadResults(dir)
+	if err != nil || len(results) != 1 {
+		t.Fatalf("results %d, error %v", len(results), err)
+	}
+
+	large.Advice.Reason = strings.Repeat("a", backtest.MaxResultBytes+1)
+	writeResult(t, dir, "large.result.json", large)
+	if _, err := ReadResults(dir); err == nil || !strings.Contains(err.Error(), "large.result.json") {
+		t.Errorf("error %v, want one naming the oversized file", err)
 	}
 }

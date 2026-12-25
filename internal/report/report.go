@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
-	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
@@ -151,12 +150,12 @@ func readResult(path string) (backtest.Result, error) {
 		return result, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, format.MaxDocumentBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, backtest.MaxResultBytes+1))
 	if err != nil {
 		return result, err
 	}
-	if len(data) > format.MaxDocumentBytes {
-		return result, errors.New("result is larger than the document limit")
+	if len(data) > backtest.MaxResultBytes {
+		return result, errors.New("result is larger than the result file limit")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
