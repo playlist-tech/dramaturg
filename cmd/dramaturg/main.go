@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strings"
 
 	"github.com/playlist-tech/dramaturg/internal/format"
 )
@@ -58,13 +59,27 @@ func runValidate(args []string, stderr io.Writer) int {
 	fs.StringVar(&casePath, "case", "", "path to case JSON file")
 	fs.StringVar(&advicePath, "advice", "", "path to advice JSON file")
 
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (casePath == "" && advicePath == "") {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+
+	var caseSet, adviceSet bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "case":
+			caseSet = true
+		case "advice":
+			adviceSet = true
+		}
+	})
+	if (!caseSet && !adviceSet) || (caseSet && strings.TrimSpace(casePath) == "") || (adviceSet && strings.TrimSpace(advicePath) == "") {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
 
 	var parsedCase format.Case
-	if casePath != "" {
+	if caseSet {
 		var err error
 		parsedCase, err = format.ReadCaseFile(casePath)
 		if err != nil {
@@ -74,7 +89,7 @@ func runValidate(args []string, stderr io.Writer) int {
 	}
 
 	var parsedAdvice format.Advice
-	if advicePath != "" {
+	if adviceSet {
 		var err error
 		parsedAdvice, err = format.ReadAdviceFile(advicePath)
 		if err != nil {
@@ -83,7 +98,7 @@ func runValidate(args []string, stderr io.Writer) int {
 		}
 	}
 
-	if casePath != "" && advicePath != "" {
+	if caseSet && adviceSet {
 		if err := format.ValidateAdviceForCase(parsedCase, parsedAdvice); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

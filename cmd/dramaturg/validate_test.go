@@ -83,10 +83,19 @@ func TestValidateCommandReportsFieldNameOnSchemaCrossFileAndReadFailures(t *test
 }
 
 func TestValidateCommandRejectsMissingTargetFlagsWithUsageExitCode(t *testing.T) {
+	examplesDir := filepath.Join("..", "..", "examples")
+	casePath := filepath.Join(examplesDir, "fixed-option-plan.case.json")
+	advicePath := filepath.Join(examplesDir, "fixed-option-plan.advice.json")
+
 	for _, args := range [][]string{
 		{"validate"},
 		{"validate", "positional.json"},
 		{"validate", "--unknown", "file.json"},
+		{"validate", "--case", ""},
+		{"validate", "--advice", ""},
+		{"validate", "--case", "   "},
+		{"validate", "--case", "", "--advice", advicePath},
+		{"validate", "--case", casePath, "--advice", ""},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(args, &stdout, &stderr)

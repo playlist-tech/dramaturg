@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/schemas"
@@ -337,6 +339,105 @@ func TestValidationRejectsInvalidUTF8TrailingTokensAndOversizedFiles(t *testing.
 	}
 	if _, err := format.ReadCaseFile(oversizedPath); err == nil {
 		t.Fatal("expected oversized case file to fail")
+	}
+}
+
+func TestValidationRejectsDeeplyNestedJSONBeforeStackOverflow(t *testing.T) {
+	deepArrays := strings.Repeat("[", 128) + strings.Repeat("]", 128)
+	if _, err := format.ParseCase([]byte(deepArrays)); err == nil || !strings.Contains(err.Error(), "depth") {
+		t.Fatalf("expected deep array nesting error, got %v", err)
+	}
+
+	deepObjects := strings.Repeat(`{"a":`, 128) + `{}` + strings.Repeat(`}`, 128)
+	if _, err := format.ParseAdvice([]byte(deepObjects)); err == nil || !strings.Contains(err.Error(), "depth") {
+		t.Fatalf("expected deep object nesting error, got %v", err)
+	}
+}
+
+func TestValidationHandlesHugeKeyWithManyElementsWithoutQuadraticPathAllocation(t *testing.T) {
+	var buf bytes.Buffer
+	buf.WriteString(`{"`)
+	buf.WriteString(strings.Repeat("k", 512*1024))
+	buf.WriteString(`":[`)
+	for i := range 100000 {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		buf.WriteByte('0')
+	}
+	buf.WriteString(`]}`)
+	payload := buf.Bytes()
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	_, err := format.ParseCase(payload)
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+
+	if err == nil {
+		t.Fatal("expected invalid huge-key payload to fail validation")
+	}
+	if allocDelta := after.TotalAlloc - before.TotalAlloc; allocDelta > 64<<20 {
+		t.Fatalf("expected linear path allocation under 64 MiB, allocated %d MiB", allocDelta>>20)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected linear-time rejection under 2s, took %s", elapsed)
+	}
+}
+
+func TestValidationRejectsUnicodeWhitespaceOnlyStringsMatchingECMA262(t *testing.T) {
+	ecmaWhiteSpace := []rune{
+		0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x0020, 0x00A0, 0x1680,
+		0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
+		0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+		0xFEFF,
+	}
+	for _, r := range ecmaWhiteSpace {
+		payload, err := json.Marshal(map[string]any{
+			"schema_version": "v1",
+			"id":             string(r),
+			"revision":       "rev-1",
+			"decision_kind":  "plan_approval",
+			"question":       "Approve?",
+			"evidence":       []any{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := format.ParseCase(payload); err == nil || !strings.Contains(err.Error(), "id") {
+			t.Fatalf("expected ECMA-262 whitespace U+%04X to be rejected naming id, got %v", r, err)
+		}
+	}
+
+	nelPayload, err := json.Marshal(map[string]any{
+		"schema_version": "v1",
+		"id":             "\u0085",
+		"revision":       "rev-1",
+		"decision_kind":  "plan_approval",
+		"question":       "Approve?",
+		"evidence":       []any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := format.ParseCase(nelPayload); err != nil {
+		t.Fatalf("expected U+0085 (not ECMA-262 whitespace) to match ECMA-262 \\S, got %v", err)
+	}
+
+	advicePayload, err := json.Marshal(map[string]any{
+		"schema_version": "v1",
+		"case_id":        "case-1",
+		"case_revision":  "rev-1",
+		"verdict":        "abstain",
+		"reason":         string(ecmaWhiteSpace),
+		"confidence":     "low",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := format.ParseAdvice(advicePayload); err == nil || !strings.Contains(err.Error(), "reason") {
+		t.Fatalf("expected unicode-whitespace reason to be rejected naming reason, got %v", err)
 	}
 }
 

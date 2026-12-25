@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -17,7 +19,61 @@ import (
 	"github.com/playlist-tech/dramaturg/schemas"
 )
 
-const MaxDocumentBytes = 4 << 20
+const (
+	MaxDocumentBytes = 4 << 20
+	MaxJSONDepth     = 64
+	maxPathKeyRunes  = 256
+
+	ecma262WhiteSpaceRanges = `\t\n\v\f\r \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}`
+)
+
+type pathSegment struct {
+	key     string
+	index   int
+	isIndex bool
+}
+
+func pushKey(segments []pathSegment, key string) []pathSegment {
+	return append(segments, pathSegment{key: key})
+}
+
+func pushIndex(segments []pathSegment, index int) []pathSegment {
+	return append(segments, pathSegment{index: index, isIndex: true})
+}
+
+func formatPath(segments []pathSegment) string {
+	if len(segments) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, seg := range segments {
+		if seg.isIndex {
+			b.WriteByte('[')
+			b.WriteString(strconv.Itoa(seg.index))
+			b.WriteByte(']')
+			continue
+		}
+		if i > 0 {
+			b.WriteByte('.')
+		}
+		b.WriteString(truncateRunes(seg.key, maxPathKeyRunes))
+	}
+	return b.String()
+}
+
+func truncateRunes(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	count := 0
+	for idx := range s {
+		if count == limit {
+			return s[:idx] + "…"
+		}
+		count++
+	}
+	return s
+}
 
 var (
 	compiledOnce   sync.Once
@@ -78,7 +134,8 @@ func ParseCase(data []byte) (Case, error) {
 	if err != nil {
 		return Case{}, err
 	}
-	issues := caseSchema.validate(val, "")
+	var stack [MaxJSONDepth]pathSegment
+	issues := caseSchema.validate(val, stack[:0])
 	if len(issues) > 0 {
 		return Case{}, &ValidationError{Issues: issues}
 	}
@@ -105,7 +162,8 @@ func ParseAdvice(data []byte) (Advice, error) {
 	if err != nil {
 		return Advice{}, err
 	}
-	issues := adviceSchema.validate(val, "")
+	var stack [MaxJSONDepth]pathSegment
+	issues := adviceSchema.validate(val, stack[:0])
 	if len(issues) > 0 {
 		return Advice{}, &ValidationError{Issues: issues}
 	}
@@ -246,7 +304,8 @@ func parseStrictJSON(data []byte) (any, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	val, issues, err := readJSONValue(dec, "")
+	var stack [MaxJSONDepth]pathSegment
+	val, issues, err := readJSONValue(dec, stack[:0], 0)
 	if err != nil {
 		return nil, &ValidationError{Issues: []FieldError{{Message: err.Error()}}}
 	}
@@ -262,7 +321,7 @@ func parseStrictJSON(data []byte) (any, error) {
 	return val, nil
 }
 
-func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
+func readJSONValue(dec *json.Decoder, segments []pathSegment, depth int) (any, []FieldError, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, nil, err
@@ -270,6 +329,10 @@ func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
 	delim, ok := tok.(json.Delim)
 	if !ok {
 		return tok, nil, nil
+	}
+	nextDepth := depth + 1
+	if nextDepth > MaxJSONDepth {
+		return nil, nil, fmt.Errorf("JSON nesting exceeds maximum depth of %d", MaxJSONDepth)
 	}
 	switch delim {
 	case '{':
@@ -282,13 +345,13 @@ func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
 			}
 			key, ok := keyTok.(string)
 			if !ok {
-				return nil, nil, fmt.Errorf("expected string key at %s", path)
+				return nil, nil, fmt.Errorf("expected string key at %s", formatPath(segments))
 			}
-			childPath := joinPath(path, key)
+			childSegments := pushKey(segments, key)
 			if _, exists := obj[key]; exists {
-				issues = append(issues, FieldError{Field: childPath, Message: "duplicate field"})
+				issues = append(issues, FieldError{Field: formatPath(childSegments), Message: "duplicate field"})
 			}
-			childVal, childIssues, err := readJSONValue(dec, childPath)
+			childVal, childIssues, err := readJSONValue(dec, childSegments, nextDepth)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -303,11 +366,8 @@ func readJSONValue(dec *json.Decoder, path string) (any, []FieldError, error) {
 		var arr []any
 		var issues []FieldError
 		for i := 0; dec.More(); i++ {
-			childPath := fmt.Sprintf("%s[%d]", path, i)
-			if path == "" {
-				childPath = fmt.Sprintf("[%d]", i)
-			}
-			childVal, childIssues, err := readJSONValue(dec, childPath)
+			childSegments := pushIndex(segments, i)
+			childVal, childIssues, err := readJSONValue(dec, childSegments, nextDepth)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -425,7 +485,7 @@ func compileSchema(raw []byte) (*compiledSchema, error) {
 		cs.disallowAdditional = true
 	}
 	if node.Pattern != nil {
-		re, err := regexp.Compile(*node.Pattern)
+		re, err := compileECMA262Pattern(*node.Pattern)
 		if err != nil {
 			return nil, err
 		}
@@ -499,47 +559,47 @@ func compileSchema(raw []byte) (*compiledSchema, error) {
 	return cs, nil
 }
 
-func (s *compiledSchema) validate(val any, path string) []FieldError {
+func (s *compiledSchema) validate(val any, segments []pathSegment) []FieldError {
 	var issues []FieldError
 
 	switch s.typ {
 	case "":
 	case "object":
 		if _, ok := val.(map[string]any); !ok {
-			return []FieldError{{Field: path, Message: "must be a JSON object"}}
+			return []FieldError{{Field: formatPath(segments), Message: "must be a JSON object"}}
 		}
 	case "array":
 		if _, ok := val.([]any); !ok {
-			return []FieldError{{Field: path, Message: "must be a JSON array"}}
+			return []FieldError{{Field: formatPath(segments), Message: "must be a JSON array"}}
 		}
 	case "string":
 		if _, ok := val.(string); !ok {
-			return []FieldError{{Field: path, Message: "must be a string"}}
+			return []FieldError{{Field: formatPath(segments), Message: "must be a string"}}
 		}
 	default:
-		return []FieldError{{Field: path, Message: fmt.Sprintf("unsupported type %q", s.typ)}}
+		return []FieldError{{Field: formatPath(segments), Message: fmt.Sprintf("unsupported type %q", s.typ)}}
 	}
 
 	if str, ok := val.(string); ok {
 		if s.constVal != nil && str != *s.constVal {
-			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must equal %q", *s.constVal)})
+			issues = append(issues, FieldError{Field: formatPath(segments), Message: fmt.Sprintf("must equal %q", *s.constVal)})
 		}
 		if len(s.enum) > 0 && !slices.Contains(s.enum, str) {
-			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must be one of %v", s.enum)})
+			issues = append(issues, FieldError{Field: formatPath(segments), Message: fmt.Sprintf("must be one of %v", s.enum)})
 		}
 		runes := utf8.RuneCountInString(str)
 		if s.minLength != nil && runes < *s.minLength {
-			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must have length at least %d", *s.minLength)})
+			issues = append(issues, FieldError{Field: formatPath(segments), Message: fmt.Sprintf("must have length at least %d", *s.minLength)})
 		}
 		if s.maxLength != nil && runes > *s.maxLength {
-			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must have length at most %d", *s.maxLength)})
+			issues = append(issues, FieldError{Field: formatPath(segments), Message: fmt.Sprintf("must have length at most %d", *s.maxLength)})
 		}
 		if s.pattern != nil && !s.pattern.MatchString(str) {
-			issues = append(issues, FieldError{Field: path, Message: "must not be blank"})
+			issues = append(issues, FieldError{Field: formatPath(segments), Message: "must not be blank"})
 		}
 		if s.format == "date-time" {
 			if _, err := time.Parse(time.RFC3339Nano, str); err != nil {
-				issues = append(issues, FieldError{Field: path, Message: "must be an RFC 3339 timestamp"})
+				issues = append(issues, FieldError{Field: formatPath(segments), Message: "must be an RFC 3339 timestamp"})
 			}
 		}
 	}
@@ -547,7 +607,7 @@ func (s *compiledSchema) validate(val any, path string) []FieldError {
 	if obj, ok := val.(map[string]any); ok {
 		for _, req := range s.required {
 			if _, present := obj[req]; !present {
-				issues = append(issues, FieldError{Field: joinPath(path, req), Message: "required field is missing"})
+				issues = append(issues, FieldError{Field: formatPath(pushKey(segments, req)), Message: "required field is missing"})
 			}
 		}
 		if s.disallowAdditional {
@@ -559,7 +619,7 @@ func (s *compiledSchema) validate(val any, path string) []FieldError {
 			}
 			sort.Strings(extras)
 			for _, k := range extras {
-				issues = append(issues, FieldError{Field: joinPath(path, k), Message: "unexpected field"})
+				issues = append(issues, FieldError{Field: formatPath(pushKey(segments, k)), Message: "unexpected field"})
 			}
 		}
 		var keys []string
@@ -570,13 +630,13 @@ func (s *compiledSchema) validate(val any, path string) []FieldError {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			issues = append(issues, s.properties[k].validate(obj[k], joinPath(path, k))...)
+			issues = append(issues, s.properties[k].validate(obj[k], pushKey(segments, k))...)
 		}
 	}
 
 	if arr, ok := val.([]any); ok {
 		if s.minItems != nil && len(arr) < *s.minItems {
-			issues = append(issues, FieldError{Field: path, Message: fmt.Sprintf("must contain at least %d item(s)", *s.minItems)})
+			issues = append(issues, FieldError{Field: formatPath(segments), Message: fmt.Sprintf("must contain at least %d item(s)", *s.minItems)})
 		}
 		if s.uniqueItems {
 			seen := map[string]bool{}
@@ -584,7 +644,7 @@ func (s *compiledSchema) validate(val any, path string) []FieldError {
 				encoded, _ := json.Marshal(elem)
 				key := string(encoded)
 				if seen[key] {
-					issues = append(issues, FieldError{Field: fmt.Sprintf("%s[%d]", path, i), Message: "duplicate array element"})
+					issues = append(issues, FieldError{Field: formatPath(pushIndex(segments, i)), Message: "duplicate array element"})
 					continue
 				}
 				seen[key] = true
@@ -592,32 +652,28 @@ func (s *compiledSchema) validate(val any, path string) []FieldError {
 		}
 		if s.items != nil {
 			for i, elem := range arr {
-				elemPath := fmt.Sprintf("%s[%d]", path, i)
-				if path == "" {
-					elemPath = fmt.Sprintf("[%d]", i)
-				}
-				issues = append(issues, s.items.validate(elem, elemPath)...)
+				issues = append(issues, s.items.validate(elem, pushIndex(segments, i))...)
 			}
 		}
 	}
 
-	if s.not != nil && len(s.not.validate(val, path)) == 0 {
-		notField := path
+	if s.not != nil && len(s.not.validate(val, segments)) == 0 {
+		notSegments := segments
 		if len(s.not.required) == 1 {
-			notField = joinPath(path, s.not.required[0])
+			notSegments = pushKey(segments, s.not.required[0])
 		}
-		issues = append(issues, FieldError{Field: notField, Message: "must not be set"})
+		issues = append(issues, FieldError{Field: formatPath(notSegments), Message: "must not be set"})
 	}
 
 	for _, sub := range s.allOf {
-		issues = append(issues, sub.validate(val, path)...)
+		issues = append(issues, sub.validate(val, segments)...)
 	}
 
 	if len(s.oneOf) > 0 {
 		matches := 0
 		var branchErrors [][]FieldError
 		for _, sub := range s.oneOf {
-			subIssues := sub.validate(val, path)
+			subIssues := sub.validate(val, segments)
 			if len(subIssues) == 0 {
 				matches++
 			} else {
@@ -625,24 +681,24 @@ func (s *compiledSchema) validate(val any, path string) []FieldError {
 			}
 		}
 		if matches != 1 {
-			issues = append(issues, summarizeOneOfFailure(val, path, s.oneOf, branchErrors)...)
+			issues = append(issues, summarizeOneOfFailure(val, segments, s.oneOf, branchErrors)...)
 		}
 	}
 
 	if s.ifSchema != nil {
-		if len(s.ifSchema.validate(val, path)) == 0 {
+		if len(s.ifSchema.validate(val, segments)) == 0 {
 			if s.thenSchema != nil {
-				issues = append(issues, s.thenSchema.validate(val, path)...)
+				issues = append(issues, s.thenSchema.validate(val, segments)...)
 			}
 		} else if s.elseSchema != nil {
-			issues = append(issues, s.elseSchema.validate(val, path)...)
+			issues = append(issues, s.elseSchema.validate(val, segments)...)
 		}
 	}
 
 	return issues
 }
 
-func summarizeOneOfFailure(val any, path string, branches []*compiledSchema, branchErrors [][]FieldError) []FieldError {
+func summarizeOneOfFailure(val any, segments []pathSegment, branches []*compiledSchema, branchErrors [][]FieldError) []FieldError {
 	obj, isObj := val.(map[string]any)
 	if isObj {
 		var presentForbidden []string
@@ -666,7 +722,7 @@ func summarizeOneOfFailure(val any, path string, branches []*compiledSchema, bra
 			out := make([]FieldError, len(presentForbidden))
 			for i, f := range presentForbidden {
 				out[i] = FieldError{
-					Field:   joinPath(path, f),
+					Field:   formatPath(pushKey(segments, f)),
 					Message: fmt.Sprintf("only one of %v may be set", presentForbidden),
 				}
 			}
@@ -674,7 +730,7 @@ func summarizeOneOfFailure(val any, path string, branches []*compiledSchema, bra
 		}
 		if len(candidateRequired) > 0 {
 			return []FieldError{{
-				Field:   joinPath(path, candidateRequired[0]),
+				Field:   formatPath(pushKey(segments, candidateRequired[0])),
 				Message: fmt.Sprintf("exactly one of %v is required", candidateRequired),
 			}}
 		}
@@ -682,12 +738,49 @@ func summarizeOneOfFailure(val any, path string, branches []*compiledSchema, bra
 	if len(branchErrors) > 0 && len(branchErrors[0]) > 0 {
 		return branchErrors[0]
 	}
-	return []FieldError{{Field: path, Message: "must match exactly one schema branch"}}
+	return []FieldError{{Field: formatPath(segments), Message: "must match exactly one schema branch"}}
 }
 
-func joinPath(prefix, key string) string {
-	if prefix == "" {
-		return key
+func compileECMA262Pattern(expr string) (*regexp.Regexp, error) {
+	var translated bytes.Buffer
+	inClass := false
+	for i := 0; i < len(expr); {
+		r, width := utf8.DecodeRuneInString(expr[i:])
+		if r == '\\' {
+			if i+width >= len(expr) {
+				return nil, fmt.Errorf("trailing backslash in pattern %q", expr)
+			}
+			next, nextWidth := utf8.DecodeRuneInString(expr[i+width:])
+			switch next {
+			case 's':
+				if inClass {
+					translated.WriteString(ecma262WhiteSpaceRanges)
+				} else {
+					translated.WriteByte('[')
+					translated.WriteString(ecma262WhiteSpaceRanges)
+					translated.WriteByte(']')
+				}
+			case 'S':
+				if inClass {
+					return nil, fmt.Errorf("unsupported \\S inside character class in pattern %q", expr)
+				}
+				translated.WriteString("[^")
+				translated.WriteString(ecma262WhiteSpaceRanges)
+				translated.WriteByte(']')
+			default:
+				translated.WriteRune('\\')
+				translated.WriteRune(next)
+			}
+			i += width + nextWidth
+			continue
+		}
+		if r == '[' && !inClass {
+			inClass = true
+		} else if r == ']' && inClass {
+			inClass = false
+		}
+		translated.WriteRune(r)
+		i += width
 	}
-	return prefix + "." + key
+	return regexp.Compile(translated.String())
 }
