@@ -72,8 +72,8 @@ the run record file.
 
 ## Run records
 
-Each `assess` appends one JSON line to a local file, `$HOME/.dramaturg/runs.jsonl` unless
-you pass `--record FILE` or set `DRAMATURG_RECORD_FILE`. A record holds identifiers,
+Each `assess` appends one JSON line to a local file, `.dramaturg/runs.jsonl` in your home
+directory unless you pass `--record FILE` or set `DRAMATURG_RECORD_FILE`. A record holds identifiers,
 categories, timings and outcomes, and never the question, the answer or the reason. Nothing
 is sent anywhere.
 

@@ -102,7 +102,7 @@ func assessCase(ctx context.Context, req assess.Request, casePath, outPath strin
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	run.Outcome = record.OutcomeAdvice
+	run.Outcome = record.OutcomeOutputFailed
 	run.AdviceValid = true
 	run.AdviceID = result.Advice.ID
 	run.AdviceSchemaVersion = result.Advice.SchemaVersion
@@ -114,12 +114,11 @@ func assessCase(ctx context.Context, req assess.Request, casePath, outPath strin
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		return 0
-	}
-	if _, err := stdout.Write(result.JSON); err != nil {
+	} else if _, err := stdout.Write(result.JSON); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	run.Outcome = record.OutcomeAdvice
 	return 0
 }
 

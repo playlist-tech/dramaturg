@@ -166,6 +166,7 @@ func TestLocationFollowsFlagThenVariableThenHome(t *testing.T) {
 		want string
 	}{
 		{"default under home", "", home, "/home/acme/.dramaturg/runs.jsonl"},
+		{"home from the profile variable", "", map[string]string{"USERPROFILE": "/users/acme"}, "/users/acme/.dramaturg/runs.jsonl"},
 		{"variable", "", map[string]string{"HOME": "/home/acme", FileVariable: "/var/acme/runs.jsonl"}, "/var/acme/runs.jsonl"},
 		{"flag wins", "/tmp/acme.jsonl", map[string]string{"HOME": "/home/acme", FileVariable: "/var/acme/runs.jsonl"}, "/tmp/acme.jsonl"},
 	}
@@ -205,5 +206,20 @@ func TestAppendReportsAFileItCannotWrite(t *testing.T) {
 	}
 	if err := Append(filepath.Join(blocker, "runs.jsonl"), Run{RunID: NewRunID()}); err == nil {
 		t.Error("writing under a regular file succeeded")
+	}
+}
+
+func TestAdviceIDIsNeverStoredAsWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs.jsonl")
+	for _, id := range []string{"approve-the-export-and-ask-pat", "sha256:approve-the-export", "QXBwcm92ZSB0aGUgZXhwb3J0"} {
+		if err := Append(path, Run{RunID: NewRunID(), Command: "assess", Outcome: OutcomeAdvice, AdviceID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, line := range readLines(t, path) {
+		written := line["advice_id"].(string)
+		if !strings.HasPrefix(written, "sha256:") || len(written) != len("sha256:")+32 || strings.Contains(written, "approve") {
+			t.Errorf("advice_id stored as %q", written)
+		}
 	}
 }
