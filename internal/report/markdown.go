@@ -56,6 +56,7 @@ func Markdown(report Report) []byte {
 		fmt.Fprintf(&b, "Median %s, 90th percentile %s, over %s.\n",
 			milliseconds(*report.RunnerTime.MedianMS), milliseconds(*report.RunnerTime.P90MS), plural(report.RunnerTime.Cases, "case"))
 	}
+	fmt.Fprintf(&b, "\nCases where no runner was started, which have no time: %d.\n", report.RunnerTime.NotRun)
 
 	w := report.HumanWait
 	b.WriteString("\n## How long decisions waited on a person\n\n")
@@ -71,18 +72,18 @@ func Markdown(report Report) []byte {
 		b.WriteString("\n## Usage from run records\n\n")
 		fmt.Fprintf(&b, "%d of %s were found in the run records.\n\n", u.RunsFound, plural(u.Runs, "run"))
 		b.WriteString("| Figure | Total | Runs that reported it |\n| --- | --- | --- |\n")
-		tokens := func(total int64) string {
-			if u.RunsWithTokens == 0 {
+		tokens := func(total *int64) string {
+			if total == nil {
 				return notReported
 			}
-			return fmt.Sprint(total)
+			return fmt.Sprint(*total)
 		}
 		cost := notReported
-		if u.RunsWithCost > 0 {
-			cost = fmt.Sprintf("%.4f", u.CostUSD)
+		if u.CostUSD != nil {
+			cost = fmt.Sprintf("%.4f", *u.CostUSD)
 		}
 		fmt.Fprintf(&b, "| Input tokens | %s | %d |\n| Output tokens | %s | %d |\n| Cost in US dollars | %s | %d |\n",
-			tokens(u.InputTokens), u.RunsWithTokens, tokens(u.OutputTokens), u.RunsWithTokens, cost, u.RunsWithCost)
+			tokens(u.InputTokens), u.RunsWithInputTokens, tokens(u.OutputTokens), u.RunsWithOutputTokens, cost, u.RunsWithCost)
 	}
 	return []byte(b.String())
 }

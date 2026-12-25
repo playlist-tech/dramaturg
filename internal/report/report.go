@@ -25,6 +25,7 @@ const (
 
 	resultSuffix = ".result.json"
 	unknownKind  = "unknown"
+	otherFailure = "other"
 
 	sourceHuman     = "human"
 	sourceAutomatic = "automatic"
@@ -33,6 +34,11 @@ const (
 var (
 	statuses      = []string{backtest.StatusExact, backtest.StatusJudged, backtest.StatusAbstained, backtest.StatusFailed, backtest.StatusNotScored}
 	wrongOutcomes = []string{"reopened", "reverted", "rolled_back"}
+
+	failureReasons = []string{
+		record.OutcomeInvalidCase, record.OutcomeTimeout, record.OutcomeRunnerFailed, record.OutcomeNoAdvice,
+		record.OutcomeInvalidAdvice, record.OutcomeOutputFailed, record.OutcomeError, "invalid_decision",
+	}
 )
 
 type Report struct {
@@ -88,6 +94,7 @@ type FailureKind struct {
 
 type RunnerTime struct {
 	Cases    int    `json:"cases"`
+	NotRun   int    `json:"not_run"`
 	MedianMS *int64 `json:"median_ms,omitempty"`
 	P90MS    *int64 `json:"p90_ms,omitempty"`
 }
@@ -101,25 +108,30 @@ type HumanWait struct {
 }
 
 type Usage struct {
-	Runs           int     `json:"runs"`
-	RunsFound      int     `json:"runs_found"`
-	RunsWithUsage  int     `json:"runs_with_usage"`
-	InputTokens    int64   `json:"input_tokens"`
-	OutputTokens   int64   `json:"output_tokens"`
-	CostUSD        float64 `json:"cost_usd"`
-	RunsWithCost   int     `json:"runs_with_cost"`
-	RunsWithTokens int     `json:"runs_with_tokens"`
+	Runs                 int      `json:"runs"`
+	RunsFound            int      `json:"runs_found"`
+	InputTokens          *int64   `json:"input_tokens,omitempty"`
+	RunsWithInputTokens  int      `json:"runs_with_input_tokens"`
+	OutputTokens         *int64   `json:"output_tokens,omitempty"`
+	RunsWithOutputTokens int      `json:"runs_with_output_tokens"`
+	CostUSD              *float64 `json:"cost_usd,omitempty"`
+	RunsWithCost         int      `json:"runs_with_cost"`
 }
 
 func ReadResults(dir string) ([]backtest.Result, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "*"+resultSuffix))
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
+	}
+	var paths []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), resultSuffix) {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
 	}
 	if len(paths) == 0 {
 		return nil, fmt.Errorf("no %s files in %s", "*"+resultSuffix, dir)
 	}
-	sort.Strings(paths)
 	results := make([]backtest.Result, 0, len(paths))
 	for _, path := range paths {
 		result, err := readResult(path)
@@ -217,13 +229,13 @@ func Build(results []backtest.Result, records []record.Run, minCases int) Report
 			report.BlockerKeys.CasesWithKey++
 		}
 		if result.Status == backtest.StatusFailed {
-			reason := result.Failure
-			if reason == "" {
-				reason = record.OutcomeError
-			}
-			failures[reason]++
+			failures[failureReason(result.Failure)]++
 		}
-		durations = append(durations, result.DurationMS)
+		if result.RunID != "" || result.JudgeRunID != "" {
+			durations = append(durations, result.DurationMS)
+		} else {
+			report.RunnerTime.NotRun++
+		}
 		switch {
 		case result.Source == sourceAutomatic:
 			report.HumanWait.NotApplicable++
@@ -271,6 +283,16 @@ func Build(results []backtest.Result, records []record.Run, minCases int) Report
 	return report
 }
 
+func failureReason(failure string) string {
+	if failure == "" {
+		return record.OutcomeError
+	}
+	if slices.Contains(failureReasons, failure) {
+		return failure
+	}
+	return otherFailure
+}
+
 func agreed(result backtest.Result) bool {
 	return result.Agreed != nil && *result.Agreed
 }
@@ -278,7 +300,7 @@ func agreed(result backtest.Result) bool {
 func kinds(results []backtest.Result, minCases int) []Kind {
 	byKind := map[string]*Kind{}
 	for _, result := range results {
-		name := result.DecisionKind
+		name := record.Token(result.DecisionKind)
 		if name == "" {
 			name = unknownKind
 		}
@@ -337,26 +359,28 @@ func usage(results []backtest.Result, records []record.Run) *Usage {
 				continue
 			}
 			out.RunsFound++
-			tokens := run.InputTokens != nil || run.OutputTokens != nil
-			if tokens {
-				out.RunsWithTokens++
-			}
 			if run.InputTokens != nil {
-				out.InputTokens += *run.InputTokens
+				out.RunsWithInputTokens++
+				out.InputTokens = sum(out.InputTokens, *run.InputTokens)
 			}
 			if run.OutputTokens != nil {
-				out.OutputTokens += *run.OutputTokens
+				out.RunsWithOutputTokens++
+				out.OutputTokens = sum(out.OutputTokens, *run.OutputTokens)
 			}
 			if run.CostUSD != nil {
 				out.RunsWithCost++
-				out.CostUSD += *run.CostUSD
-			}
-			if tokens || run.CostUSD != nil {
-				out.RunsWithUsage++
+				out.CostUSD = sum(out.CostUSD, *run.CostUSD)
 			}
 		}
 	}
 	return out
+}
+
+func sum[T int64 | float64](total *T, value T) *T {
+	if total != nil {
+		value += *total
+	}
+	return &value
 }
 
 func middle[T int64 | float64](sorted []T) float64 {

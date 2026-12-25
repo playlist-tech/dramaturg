@@ -16,6 +16,8 @@ dramaturg report --results DIR [--records FILE] [--min-cases N] [--format markdo
 | `--out FILE` | Write the report to `FILE` and print nothing. |
 
 The report holds counts, rates and timings. It never holds a question, an answer or a reason.
+A decision kind that is not a plain name (letters, digits and `._:/+-`) is shown as a digest of
+itself.
 
 ## Agreement by decision kind
 
@@ -41,8 +43,11 @@ than `--min-cases` cases shows counts and is marked as not enough data; it has n
   Agreeing with a decision that went wrong is not a success.
 - **Blocker keys.** How many distinct blocker keys the cases carry, and how many keys are shared
   by more than one case. Many cases behind few keys means one answer could unblock several.
-- **Failures.** Failed cases counted by reason, most common first.
-- **Runner time per case.** Median and 90th percentile.
+- **Failures.** Failed cases counted by reason, most common first. A reason that is not one of
+  the known categories is counted as `other`.
+- **Runner time per case.** Median and 90th percentile over the cases where a runner was
+  started. A case that never reached a runner, such as an automatic decision or an unusable
+  case file, has no time: it is counted separately and never as zero.
 - **How long decisions waited on a person.** Median and 90th percentile of the measured waits.
   A decision that was made automatically has no wait: it is counted as not applicable and is
   never treated as zero. A decision by a person whose wait was not recorded is counted as not

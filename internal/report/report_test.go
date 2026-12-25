@@ -15,7 +15,7 @@ func yes() *bool { v := true; return &v }
 func no() *bool  { v := false; return &v }
 
 func result(kind, status string, agreed *bool) backtest.Result {
-	return backtest.Result{SchemaVersion: "v1", DecisionKind: kind, Status: status, Agreed: agreed, Source: "human"}
+	return backtest.Result{SchemaVersion: "v1", DecisionKind: kind, Status: status, Agreed: agreed, Source: "human", RunID: "run-" + status}
 }
 
 func kindNamed(t *testing.T, report Report, name string) Kind {
@@ -140,6 +140,10 @@ func TestFailuresAreCountedByReasonMostCommonFirst(t *testing.T) {
 	got := Build([]backtest.Result{failed("timeout"), failed("invalid_advice"), failed("timeout"), failed(""), result("plan_approval", backtest.StatusExact, yes())}, nil, 1).Failures
 
 	want := []FailureKind{{"timeout", 2}, {"error", 1}, {"invalid_advice", 1}}
+	if other := Build([]backtest.Result{failed("the runner said: approve it | now"), failed("invalid_decision")}, nil, 1).Failures; len(other) != 2 ||
+		other[0] != (FailureKind{"invalid_decision", 1}) || other[1] != (FailureKind{"other", 1}) {
+		t.Errorf("a failure that is not a known category was reported as %+v", other)
+	}
 	if len(got) != len(want) {
 		t.Fatalf("failures %+v, want %+v", got, want)
 	}
@@ -236,9 +240,11 @@ func TestUsageIsSummedOverTheRunsTheResultsName(t *testing.T) {
 
 	got := Build([]backtest.Result{first, second, third}, records, 1).Usage
 
-	want := Usage{Runs: 4, RunsFound: 3, RunsWithUsage: 2, InputTokens: 1300, OutputTokens: 200, CostUSD: 0.02, RunsWithCost: 1, RunsWithTokens: 2}
-	if got == nil || *got != want {
-		t.Errorf("usage %+v, want %+v", got, want)
+	if got == nil || got.Runs != 4 || got.RunsFound != 3 || got.RunsWithInputTokens != 2 || got.RunsWithOutputTokens != 1 || got.RunsWithCost != 1 {
+		t.Fatalf("usage counts %+v", got)
+	}
+	if *got.InputTokens != 1300 || *got.OutputTokens != 200 || *got.CostUSD != 0.02 {
+		t.Errorf("usage totals: input %d, output %d, cost %v", *got.InputTokens, *got.OutputTokens, *got.CostUSD)
 	}
 	if Build([]backtest.Result{first}, nil, 1).Usage != nil {
 		t.Error("usage reported without run records")
@@ -340,5 +346,95 @@ func TestUsageNoRunReportedIsShownAsNotReported(t *testing.T) {
 		if !strings.Contains(markdown, want) {
 			t.Errorf("report lacks %q:\n%s", want, markdown)
 		}
+	}
+}
+
+func TestAFigureOnlySomeRunsReportedIsNotMixedWithOneNobodyReported(t *testing.T) {
+	r := result("plan_approval", backtest.StatusExact, yes())
+	r.RunID = "run-a"
+	input := int64(1500)
+	report := Build([]backtest.Result{r}, []record.Run{{RunID: "run-a", InputTokens: &input}}, 1)
+
+	if report.Usage.OutputTokens != nil || report.Usage.CostUSD != nil || report.Usage.RunsWithOutputTokens != 0 {
+		t.Errorf("unreported figures have values: %+v", report.Usage)
+	}
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"output_tokens"`) || strings.Contains(string(data), `"cost_usd"`) {
+		t.Errorf("JSON carries an unreported figure: %s", data)
+	}
+	markdown := string(Markdown(report))
+	for _, want := range []string{"| Input tokens | 1500 | 1 |", "| Output tokens | not reported | 0 |", "| Cost in US dollars | not reported | 0 |"} {
+		if !strings.Contains(markdown, want) {
+			t.Errorf("report lacks %q:\n%s", want, markdown)
+		}
+	}
+}
+
+func TestCasesWhereNoRunnerStartedHaveNoRunnerTime(t *testing.T) {
+	timed := func(ms int64) backtest.Result {
+		r := result("plan_approval", backtest.StatusExact, yes())
+		r.DurationMS = ms
+		return r
+	}
+	automatic := backtest.Result{DecisionKind: "plan_approval", Status: backtest.StatusNotScored, Source: "automatic"}
+	unusable := backtest.Result{Status: backtest.StatusFailed, Failure: "invalid_case"}
+
+	report := Build([]backtest.Result{timed(400), timed(600), automatic, unusable}, nil, 1)
+
+	got := report.RunnerTime
+	if got.Cases != 2 || got.NotRun != 2 || *got.MedianMS != 500 || *got.P90MS != 600 {
+		t.Errorf("runner time %+v, median %d, p90 %d", got, *got.MedianMS, *got.P90MS)
+	}
+	if !strings.Contains(string(Markdown(report)), "Cases where no runner was started, which have no time: 2.") {
+		t.Errorf("Markdown does not count the cases that were not run:\n%s", Markdown(report))
+	}
+
+	none := Build([]backtest.Result{automatic}, nil, 1).RunnerTime
+	if none.MedianMS != nil || none.Cases != 0 || none.NotRun != 1 {
+		t.Errorf("runner time for a case that was not run: %+v", none)
+	}
+}
+
+func TestADecisionKindThatIsNotAPlainNameCannotBreakTheTable(t *testing.T) {
+	r := result("plan|approval `now`\nsecond line", backtest.StatusExact, yes())
+	report := Build([]backtest.Result{r}, nil, 1)
+
+	name := report.Kinds[0].DecisionKind
+	if !strings.HasPrefix(name, "sha256:") || strings.ContainsAny(name, "|`\n ") {
+		t.Errorf("decision kind reported as %q", name)
+	}
+	for _, line := range strings.Split(string(Markdown(report)), "\n") {
+		if strings.HasPrefix(line, "| `sha256:") && strings.Count(line, "|") != 9 {
+			t.Errorf("table row has the wrong number of cells: %s", line)
+		}
+	}
+	if strings.Contains(string(Markdown(report)), "second line") {
+		t.Error("free text from a decision kind reached the report")
+	}
+}
+
+func TestResultsDirectoryNameIsNotReadAsAPattern(t *testing.T) {
+	parent := t.TempDir()
+	for _, name := range []string{"run1", "run2", "run[12]"} {
+		if err := os.Mkdir(filepath.Join(parent, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sibling := result("plan_approval", backtest.StatusAbstained, nil)
+	sibling.CaseID = "case-in-sibling"
+	writeResult(t, filepath.Join(parent, "run1"), "a.result.json", sibling)
+	wanted := result("plan_approval", backtest.StatusAbstained, nil)
+	wanted.CaseID = "case-in-named-directory"
+	writeResult(t, filepath.Join(parent, "run[12]"), "a.result.json", wanted)
+
+	results, err := ReadResults(filepath.Join(parent, "run[12]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].CaseID != "case-in-named-directory" {
+		t.Errorf("results %+v", results)
 	}
 }
