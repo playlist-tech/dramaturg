@@ -114,7 +114,7 @@ func loadSchemas() error {
 }
 
 func ReadCaseFile(path string) (Case, error) {
-	data, err := readBoundedFile(path)
+	data, err := ReadBoundedFile(path)
 	if err != nil {
 		return Case{}, err
 	}
@@ -122,14 +122,14 @@ func ReadCaseFile(path string) (Case, error) {
 }
 
 func ReadAdviceFile(path string) (Advice, error) {
-	data, err := readBoundedFile(path)
+	data, err := ReadBoundedFile(path)
 	if err != nil {
 		return Advice{}, err
 	}
 	return ParseAdvice(data)
 }
 
-func readBoundedFile(path string) ([]byte, error) {
+func ReadBoundedFile(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -479,6 +479,9 @@ func compileSchema(raw []byte) (*compiledSchema, error) {
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &rawMap); err != nil {
 		return nil, err
+	}
+	if len(rawMap) == 1 && string(rawMap["$ref"]) == `"advice.schema.json"` {
+		return compileSchema(schemas.AdviceSchemaJSON)
 	}
 	for k := range rawMap {
 		if !supportedSchemaKeywords[k] {

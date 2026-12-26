@@ -12,8 +12,9 @@ import (
 )
 
 const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FILE] [--advice FILE]\n" +
+	"  dramaturg validate --attachment FILE --case FILE --bind-to KEY [--playbook FILE]\n" +
 	"  dramaturg assess --case FILE --runner CMD [--out FILE] [--timeout DURATION] [--runner-env NAME]... [--work-dir DIR]\n" +
-	"      [--record FILE] [--runner-label NAME] [--playbook FILE]\n" +
+	"      [--record FILE] [--runner-label NAME] [--playbook FILE] [--bind-to KEY]\n" +
 	"  dramaturg preflight --cases DIR --decisions FILE [--min-human-wait DURATION] [--require-evidence KIND=ID]... [--format markdown|json]\n" +
 	"  dramaturg backtest --cases DIR --decisions FILE --runner CMD --out DIR [--resume] [--jobs N] [--playbook FILE [--counterfactual]]\n" +
 	"      [--timeout DURATION] [--runner-env NAME]... [--record FILE] [--runner-label NAME]\n" +
@@ -67,25 +68,27 @@ func runVersion(stdout, stderr io.Writer) int {
 func runValidate(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var casePath, advicePath string
+	var casePath, advicePath, attachmentPath, bookPath, recipient string
 	fs.StringVar(&casePath, "case", "", "path to case JSON file")
 	fs.StringVar(&advicePath, "advice", "", "path to advice JSON file")
+	fs.StringVar(&attachmentPath, "attachment", "", "path to a saved advice attachment")
+	fs.StringVar(&bookPath, "playbook", "", "shared playbook file")
+	bindFlag(fs, &recipient)
 
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
 
-	var caseSet, adviceSet bool
+	blank := false
 	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "case":
-			caseSet = true
-		case "advice":
-			adviceSet = true
+		if f.Name != "bind-to" && strings.TrimSpace(f.Value.String()) == "" {
+			blank = true
 		}
 	})
-	if (!caseSet && !adviceSet) || (caseSet && strings.TrimSpace(casePath) == "") || (adviceSet && strings.TrimSpace(advicePath) == "") {
+	caseSet, adviceSet := casePath != "", advicePath != ""
+	bound := attachmentPath != "" || recipient != "" || bookPath != ""
+	if blank || (!caseSet && !adviceSet) || (bound && (!caseSet || adviceSet || attachmentPath == "" || recipient == "")) {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
@@ -98,6 +101,14 @@ func runValidate(args []string, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
+	}
+
+	if bound {
+		if err := validateAttachment(parsedCase, attachmentPath, bookPath, recipient); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
 	}
 
 	var parsedAdvice format.Advice
