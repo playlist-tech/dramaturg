@@ -945,25 +945,29 @@ func replayHistory(events []Event, redact, collectCodeHost bool, dig digester) (
 
 		case "workstream_refine_confirm_set":
 			var p struct {
-				Workstream   string `json:"workstream"`
-				ConfirmAbove int    `json:"confirm_above"`
+				Own          *[]string `json:"own"`
+				Workstream   string    `json:"workstream"`
+				ConfirmAbove int       `json:"confirm_above"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
 			}
 			ws := ensureWorkstream(p.Workstream)
+			ws.ownRefineConfirm = p.Own == nil || len(*p.Own) > 0
 			ws.refineConfirmAbove = p.ConfirmAbove
 			ws.lastSeq = ev.Seq
 
 		case "workstream_rank_confirm_set":
 			var p struct {
-				Workstream   string `json:"workstream"`
-				ConfirmAbove int    `json:"confirm_above"`
+				Own          *[]string `json:"own"`
+				Workstream   string    `json:"workstream"`
+				ConfirmAbove int       `json:"confirm_above"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
 			}
 			ws := ensureWorkstream(p.Workstream)
+			ws.ownRankConfirm = p.Own == nil || len(*p.Own) > 0
 			ws.rankConfirmAbove = p.ConfirmAbove
 			ws.lastSeq = ev.Seq
 
@@ -1690,11 +1694,6 @@ func replayHistory(events []Event, redact, collectCodeHost bool, dig digester) (
 			for _, sid := range p.SliceIDs {
 				delete(slicesByID, trimBlank(sid))
 			}
-			for _, pr := range plannedReleases {
-				pr.members = slices.DeleteFunc(pr.members, func(m string) bool {
-					return m == it.id
-				})
-			}
 			closeRun(it.lastRunID, runs)
 			closeRun(it.activePlanRunID, runs)
 			closeRun(it.activeRefineRunID, runs)
@@ -1705,7 +1704,14 @@ func replayHistory(events []Event, redact, collectCodeHost bool, dig digester) (
 			it.queuedAmendChanges = nil
 			it.queuedAmendAffected = nil
 			it.deploy = nil
-			it.release = nil
+			if it.release != nil && trimBlank(it.release.plannedStatus) != "" {
+				it.release = &itemReleaseState{
+					lastSeq:       ev.Seq,
+					plannedStatus: it.release.plannedStatus,
+				}
+			} else {
+				it.release = nil
+			}
 			it.sliceIDs = nil
 			it.hasApprovedPlan = false
 			it.approvedPlanSeq = 0

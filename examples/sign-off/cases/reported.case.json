@@ -1,0 +1,23 @@
+{
+  "schema_version": "v1",
+  "scope": "acme",
+  "decision_kind": "release_sign_off",
+  "id": "reported",
+  "revision": "r1",
+  "asked_at": "2026-04-02T09:00:00Z",
+  "question": "The release of the receipt download was reported. Should it be signed off?",
+  "evidence": [
+    {
+      "id": "item",
+      "label": "Work item",
+      "ref": "https://example.com/work/receipts",
+      "summary": "Add a receipt download to the orders page. One slice, merged as change 41."
+    },
+    {
+      "id": "release",
+      "label": "Release report",
+      "ref": "https://example.com/releases/receipts",
+      "summary": "Outcome: released. Build 2026.04.1 is deployed and contains change 41."
+    }
+  ]
+}

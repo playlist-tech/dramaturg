@@ -3125,6 +3125,29 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 			Seq: 71, ID: "S71", Type: "flag_resolved", At: ts("2026-04-09T11:18:00Z"),
 			Data: mustRawJSON(t, map[string]any{"flag_id": "F-SLICE-POST-MERGE", "answer": "Verified", "resolution": "answered"}),
 		},
+		{
+			Seq: 72, ID: "S72", Type: "workstream_refine_confirm_set", At: ts("2026-04-09T11:18:10Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme", "confirm_above": 2}),
+		},
+		{
+			Seq: 73, ID: "S73", Type: "workstream_rank_confirm_set", At: ts("2026-04-09T11:18:20Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme", "confirm_above": 3}),
+		},
+		{
+			Seq: 74, ID: "S74", Type: "planned_release_started", At: ts("2026-04-09T11:18:30Z"),
+			Data: mustRawJSON(t, map[string]any{"release_id": "REL-72"}),
+		},
+		{
+			Seq: 75, ID: "S75", Type: "flag_raised", At: ts("2026-04-09T11:19:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F-CONFIRMED-THRESHOLDS", "subject": map[string]any{"kind": "item", "id": "I72"},
+				"ask": "verify", "question": "Sign off planned release REL-72 for I72?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 76, ID: "S76", Type: "flag_resolved", At: ts("2026-04-09T11:20:00Z"),
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F-CONFIRMED-THRESHOLDS", "answer": "Signed off", "resolution": "answered"}),
+		},
 	}
 
 	dir := t.TempDir()
@@ -3230,8 +3253,8 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 	if _, hasDeploy := sentBackRoles[metronome.EvidenceDeploy]; hasDeploy {
 		t.Errorf("plan_sent_back queued=true case retained withdrawn deploy state")
 	}
-	if _, hasRelease := sentBackRoles[metronome.EvidenceRelease]; hasRelease {
-		t.Errorf("plan_sent_back queued=true case retained withdrawn release state")
+	if !strings.Contains(sentBackRoles[metronome.EvidenceRelease].Summary, "Planned release: v72 (planned)") {
+		t.Errorf("plan_sent_back queued=true case lost planned release membership:\n%s", sentBackRoles[metronome.EvidenceRelease].Summary)
 	}
 
 	closedPRSliceTP := readCase("ask-F-SLICE-CLOSED-PR-seq-66.case.json")[metronome.EvidenceTierPolicy].Summary
@@ -3247,5 +3270,14 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 		if strings.Contains(postMergeSliceTP, forbidden) {
 			t.Errorf("slice question after pr_merged leaked non-governing unset setting %q:\n%s", forbidden, postMergeSliceTP)
 		}
+	}
+
+	configuredThresholdsRoles := readCase("ask-F-CONFIRMED-THRESHOLDS-seq-75.case.json")
+	configuredThresholdsTP := configuredThresholdsRoles[metronome.EvidenceTierPolicy].Summary
+	if !strings.Contains(configuredThresholdsTP, "Refine confirm above tier: 2; rank confirm above tier: 3") {
+		t.Errorf("release case missing explicitly configured refine/rank confirm thresholds:\n%s", configuredThresholdsTP)
+	}
+	if !strings.Contains(configuredThresholdsRoles[metronome.EvidenceRelease].Summary, "Planned release: v72 (started)") {
+		t.Errorf("replanned item lost planned release membership across plan_sent_back:\n%s", configuredThresholdsRoles[metronome.EvidenceRelease].Summary)
 	}
 }
