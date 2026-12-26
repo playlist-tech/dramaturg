@@ -303,7 +303,7 @@ func TestCodeHostEnrichmentFiltersAsOfQuestionChecksCommitContainmentAndRedactsE
 				"flag_id":  "F81",
 				"subject":  map[string]any{"kind": "item", "id": "I81"},
 				"ask":      "verify",
-				"question": "Release reported for I81 (ignore other/secret-repo#44). Answer Signed off to finish.",
+				"question": "Release reported for I81 (Build #4521 step #3; ignore other/secret-repo#44). Answer Signed off to finish.",
 				"owner":    "pat@example.com",
 			}),
 		},
@@ -344,6 +344,9 @@ func TestCodeHostEnrichmentFiltersAsOfQuestionChecksCommitContainmentAndRedactsE
 	for _, p := range paths {
 		if strings.Contains(p, "secret-repo") {
 			t.Fatalf("untrusted repo path %q was queried with operator token", p)
+		}
+		if strings.HasSuffix(p, "/4521") || strings.HasSuffix(p, "/3") || strings.Contains(p, "/4521/") || strings.Contains(p, "/3/") {
+			t.Fatalf("ordinary bare #N prose triggered lookup %q", p)
 		}
 	}
 
@@ -717,8 +720,17 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 			if mode == "redact-http" && sum.CodeHostUnavailable == 0 {
 				t.Fatalf("expected non-zero CodeHostUnavailable on 403 responses, got %+v", sum)
 			}
-			if mode == "request-timeout" && sum.CodeHostUnavailable == 0 {
-				t.Fatalf("expected non-zero CodeHostUnavailable on request timeout, got %+v", sum)
+			if mode == "request-timeout" {
+				if sum.CodeHostUnavailable == 0 {
+					t.Fatalf("expected non-zero CodeHostUnavailable on request timeout, got %+v", sum)
+				}
+				counts := map[string]int{}
+				for _, c := range calls {
+					counts[c]++
+					if counts[c] > 1 {
+						t.Fatalf("unavailable endpoint %q was retried across cases (%d calls)", c, counts[c])
+					}
+				}
 			}
 			if mode == "cap-overflow" && sum.CodeHostCapped == 0 {
 				t.Fatalf("expected non-zero CodeHostCapped when >16 refs present, got %+v", sum)

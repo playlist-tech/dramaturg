@@ -50,9 +50,10 @@ built-in default when unoverridden, and oversized summaries end with an explicit
 ## Opt-in as-of code-host evidence
 
 Pass `--github-repo OWNER/REPO` (repeatable; implies `--github`; optionally combine with
-`--github-api URL` and `--github-timeout DURATION`, default `15s` per code-host request) and
-set `GITHUB_TOKEN` (or `--github-token-env NAME`) to enrich exported cases with read-only
-`GET` responses from the code host as of each question's `asked_at` timestamp:
+`--github-api URL`, `--github-timeout DURATION` default `15s` per request, and
+`--github-total-timeout DURATION` default `2m` overall enrichment budget) and set
+`GITHUB_TOKEN` (or `--github-token-env NAME`) to enrich exported cases with read-only `GET`
+responses from the code host as of each question's `asked_at` timestamp:
 
 - Lookups are strictly restricted to the operator-supplied `--github-repo OWNER/REPO`
   allow-list (`CodeHostOptions.AllowedRepos`). Event payload fields (`item.ref`, `item.prs`,

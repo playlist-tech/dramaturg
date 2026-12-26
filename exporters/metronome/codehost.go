@@ -23,6 +23,7 @@ const (
 	DefaultGitHubAPIURL           = "https://api.github.com"
 	DefaultGitHubTokenVariable    = "GITHUB_TOKEN"
 	DefaultCodeHostRequestTimeout = 15 * time.Second
+	DefaultCodeHostTotalTimeout   = 2 * time.Minute
 	MaxCodeHostResponseBytes      = 8 << 20
 
 	maxCodeHostPages      = 10
@@ -36,7 +37,8 @@ var (
 	githubIssueOrPRURLPattern = regexp.MustCompile(`https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:issues|pull)/([1-9][0-9]{0,8})\b`)
 	githubCompareURLPattern   = regexp.MustCompile(`https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/compare/([0-9a-fA-F]{7,40})\.\.\.?([0-9a-fA-F]{7,40})\b`)
 	repoNumberRefPattern      = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9_.-]{0,99})/([A-Za-z0-9][A-Za-z0-9_.-]{0,99})#([1-9][0-9]{0,8})\b`)
-	bareNumberRefPattern      = regexp.MustCompile(`(?:^|[^A-Za-z0-9_&/])#([1-9][0-9]{0,6})\b`)
+	qualifiedBareRefPattern   = regexp.MustCompile(`(?i)\b(?:issue|pull\s+request|pr)\s+#([1-9][0-9]{0,6})\b`)
+	structuredPRNumberPattern = regexp.MustCompile(`^#?([1-9][0-9]{0,6})$`)
 	ghCLIViewRefPattern       = regexp.MustCompile(`\bgh\s+(?:issue|pr)\s+view\s+([1-9][0-9]{0,6})\b`)
 	mainBuildCommitPattern    = regexp.MustCompile(`\bmain-([0-9a-fA-F]{7,40})\b`)
 	validRepoPartPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
@@ -49,8 +51,28 @@ type CodeHostOptions struct {
 	Token             string
 	AllowedRepos      []string
 	RequestTimeout    time.Duration
+	TotalTimeout      time.Duration
 	AllowInsecureHTTP bool
 	Client            *http.Client
+}
+
+func ValidateAllowedRepoSlug(raw string) error {
+	if _, ok := parseRepoSlug(raw); !ok {
+		return fmt.Errorf("invalid allowed repository %q; expected owner/repo", raw)
+	}
+	return nil
+}
+
+func ValidateCodeHostBaseURL(raw string) error {
+	trimmed := trimBlank(raw)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return fmt.Errorf("invalid code host base URL %q", raw)
+	}
+	return nil
 }
 
 type repoID struct {
@@ -261,16 +283,28 @@ func (t *codeHostTargets) scanRefsAndCompares(text string) {
 	}
 }
 
-func (t *codeHostTargets) scanBareRefs(text string, fallback repoID) {
+func (t *codeHostTargets) scanQualifiedRefs(text string, fallback repoID) {
 	if trimBlank(text) == "" {
 		return
 	}
-	for _, m := range bareNumberRefPattern.FindAllStringSubmatch(text, -1) {
+	for _, m := range qualifiedBareRefPattern.FindAllStringSubmatch(text, -1) {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
 			t.addScopedRef(repoNumber{repoID: fallback, number: n})
 		}
 	}
 	for _, m := range ghCLIViewRefPattern.FindAllStringSubmatch(text, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+			t.addScopedRef(repoNumber{repoID: fallback, number: n})
+		}
+	}
+}
+
+func (t *codeHostTargets) scanStructuredPRField(raw string, fallback repoID) {
+	trimmed := trimBlank(raw)
+	if trimmed == "" {
+		return
+	}
+	if m := structuredPRNumberPattern.FindStringSubmatch(trimmed); len(m) == 2 {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
 			t.addScopedRef(repoNumber{repoID: fallback, number: n})
 		}
@@ -301,7 +335,7 @@ func (t *codeHostTargets) scanAdditionalText(text string) {
 	}
 	t.scanRefsAndCompares(text)
 	if sole, ok := t.soleRepo(); ok {
-		t.scanBareRefs(text, sole)
+		t.scanQualifiedRefs(text, sole)
 	}
 }
 
@@ -370,11 +404,11 @@ func snapshotCodeHostTargets(allowedRepos []repoID, it *itemState, sl *sliceStat
 	if sole, ok := targets.soleRepo(); ok {
 		if it != nil {
 			for _, prRef := range it.prs {
-				targets.scanBareRefs(prRef, sole)
+				targets.scanStructuredPRField(prRef, sole)
 			}
 		}
 		for _, txt := range freeTexts {
-			targets.scanBareRefs(txt, sole)
+			targets.scanQualifiedRefs(txt, sole)
 		}
 	}
 
@@ -471,6 +505,7 @@ type codeHostFetcher struct {
 	allowedRepos   []repoID
 	allowedByKey   map[string]repoID
 	requestTimeout time.Duration
+	totalTimeout   time.Duration
 	client         *http.Client
 	refs           map[string]cachedRepoNumberData
 	cmp            map[string]cachedCompareData
@@ -529,6 +564,10 @@ func newCodeHostFetcher(opts CodeHostOptions) (*codeHostFetcher, error) {
 	if reqTimeout <= 0 {
 		reqTimeout = DefaultCodeHostRequestTimeout
 	}
+	totTimeout := opts.TotalTimeout
+	if totTimeout <= 0 {
+		totTimeout = DefaultCodeHostTotalTimeout
+	}
 
 	var client http.Client
 	if opts.Client != nil {
@@ -545,6 +584,7 @@ func newCodeHostFetcher(opts CodeHostOptions) (*codeHostFetcher, error) {
 		allowedRepos:   allowedList,
 		allowedByKey:   allowedByKey,
 		requestTimeout: reqTimeout,
+		totalTimeout:   totTimeout,
 		client:         &client,
 		refs:           map[string]cachedRepoNumberData{},
 		cmp:            map[string]cachedCompareData{},
@@ -755,9 +795,7 @@ func (f *codeHostFetcher) loadRepoNumber(ctx context.Context, ref repoNumber) (c
 		data.diffCommentsTruncated = diffTruncated
 	}
 
-	if len(data.unavailableGaps) == 0 {
-		f.refs[key] = data
-	}
+	f.refs[key] = data
 	return data, nil
 }
 
@@ -777,9 +815,7 @@ func (f *codeHostFetcher) loadCompare(ctx context.Context, c compareTarget) (cac
 		unavailableGap: res.unavailable,
 		compare:        resp,
 	}
-	if data.unavailableGap == "" {
-		f.cmp[key] = data
-	}
+	f.cmp[key] = data
 	return data, nil
 }
 

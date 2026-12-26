@@ -251,6 +251,31 @@ func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) 
 
 	stdout.Reset()
 	stderr.Reset()
+	code = runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--github-repo", "not-a-valid-slug/extra/part",
+		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+	}, func(string) (string, bool) { return "tok", true }, unexpectedTransport, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("invalid --github-repo in --url mode should fail before FetchEvents with exit 2, got %d (%s)", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--github-repo", "acme/service",
+		"--github-api", "ftp://bad.example.com",
+		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+	}, func(string) (string, bool) { return "tok", true }, unexpectedTransport, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("invalid --github-api in --url mode should fail before FetchEvents with exit 2, got %d (%s)", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
 	code = run([]string{
 		"--events", eventsPath,
 		"--github",

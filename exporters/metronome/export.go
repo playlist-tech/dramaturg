@@ -56,6 +56,7 @@ type HTTPRequest struct {
 	BaseURL           string
 	Token             string
 	PageSize          int
+	FetchTimeout      time.Duration
 	AllowInsecureHTTP bool
 	Client            *http.Client
 	Options           Options
@@ -84,7 +85,13 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 			return Summary{}, err
 		}
 	}
-	events, err := FetchEvents(ctx, req)
+	fetchCtx := ctx
+	var cancel context.CancelFunc
+	if req.FetchTimeout > 0 {
+		fetchCtx, cancel = context.WithTimeout(ctx, req.FetchTimeout)
+		defer cancel()
+	}
+	events, err := FetchEvents(fetchCtx, req)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -367,6 +374,13 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		return Summary{}, err
 	}
 
+	codeHostCtx := ctx
+	if fetcher != nil && fetcher.totalTimeout > 0 {
+		var cancel context.CancelFunc
+		codeHostCtx, cancel = context.WithTimeout(ctx, fetcher.totalTimeout)
+		defer cancel()
+	}
+
 	filterWorkstream := trimBlank(opts.Workstream)
 	var selected []exportedRecord
 	var chEnriched, chNotFound, chUnavailable, chOutOfScope, chCapped int
@@ -375,7 +389,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 			continue
 		}
 		if fetcher != nil {
-			ev, stats, ok, err := fetcher.buildRoleForCase(ctx, rec.caseDoc.AskedAt, rec.targets, opts.Redact, dig)
+			ev, stats, ok, err := fetcher.buildRoleForCase(codeHostCtx, rec.caseDoc.AskedAt, rec.targets, opts.Redact, dig)
 			if err != nil {
 				return Summary{}, err
 			}
