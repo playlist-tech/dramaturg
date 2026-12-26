@@ -36,6 +36,10 @@ func ValidRecipient(key string) bool {
 	return recipientKey.MatchString(key)
 }
 
+func MatchesRecipient(scope, key, binding string) bool {
+	return ValidRecipient(key) && binding == digest([2]string{scope, key})
+}
+
 func CheckStart(c format.Case, recipient, startedAt string) error {
 	if err := checkTarget(c, recipient); err != nil {
 		return err
@@ -138,7 +142,7 @@ func (a Attachment) CheckCurrent(c format.Case, book playbook.Book, recipient st
 	if err := checkTarget(c, recipient); err != nil {
 		return err
 	}
-	if a.RecipientDigest != digest([2]string{c.Scope, recipient}) {
+	if !MatchesRecipient(c.Scope, recipient, a.RecipientDigest) {
 		return errors.New("attachment recipient changed")
 	}
 	if err := a.CheckCase(c); err != nil {

@@ -37,7 +37,7 @@ var (
 	failureReasons = []string{
 		record.OutcomeInvalidCase, record.OutcomeTimeout, record.OutcomeRunnerFailed, record.OutcomeNoAdvice,
 		record.OutcomeInvalidAdvice, record.OutcomeOutputFailed, record.OutcomeError, "invalid_decision",
-		backtest.FailureAdviceAfterDecision, backtest.FailureRecipientChanged,
+		backtest.FailureAdviceAfterDecision, backtest.FailureRecipientChanged, backtest.FailureRecipientUnverified,
 	}
 )
 

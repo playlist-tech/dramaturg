@@ -28,6 +28,7 @@ type Config struct {
 	Contract                        string
 	Invoke                          Invoke
 	Recorded                        func(format.Case) []Recorded
+	MatchAskedPerson                bool
 }
 
 type Recorded struct {
@@ -104,6 +105,9 @@ dispatch:
 }
 
 func prepare(cfg Config) ([]item, error) {
+	if cfg.MatchAskedPerson && cfg.Recorded == nil {
+		return nil, errors.New("matching the asked person requires recorded advice")
+	}
 	if cfg.Recorded != nil && cfg.Counterfactual {
 		return nil, errors.New("recorded advice cannot be scored as a counterfactual simulation")
 	}
@@ -171,7 +175,10 @@ func prepare(cfg Config) ([]item, error) {
 		}
 		if cfg.Recorded != nil {
 			it.result.RecordedAdvice = true
-			inputs = append(inputs, "recorded", it.attach(cfg.Recorded(it.snapshot)))
+			if cfg.MatchAskedPerson {
+				inputs = append(inputs, "match-asked-person")
+			}
+			inputs = append(inputs, "recorded", it.attach(cfg.Recorded(it.snapshot), cfg.MatchAskedPerson))
 		}
 		fingerprint, err := json.Marshal(inputs)
 		if err != nil {

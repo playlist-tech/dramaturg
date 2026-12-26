@@ -11,6 +11,7 @@ const (
 
 	FailureAdviceAfterDecision = "advice_after_decision"
 	FailureRecipientChanged    = "recipient_changed"
+	FailureRecipientUnverified = "recipient_unverified"
 
 	MaxResultBytes = 8 * format.MaxDocumentBytes
 )

@@ -3,6 +3,7 @@ package backtest
 import (
 	"context"
 
+	"github.com/playlist-tech/dramaturg/internal/attachment"
 	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
@@ -14,7 +15,7 @@ type recordedInput struct {
 	Failure    string
 }
 
-func (it *item) attach(candidates []Recorded) recordedInput {
+func (it *item) attach(candidates []Recorded, matchAskedPerson bool) recordedInput {
 	if it.result.Status == StatusFailed || it.decision.Source != "human" {
 		return recordedInput{}
 	}
@@ -36,6 +37,8 @@ func (it *item) attach(candidates []Recorded) recordedInput {
 		it.result.Status, it.result.Failure = StatusFailed, FailureAdviceAfterDecision
 	case reassigned:
 		it.result.Status, it.result.Failure = StatusFailed, FailureRecipientChanged
+	case matchAskedPerson && !attachment.MatchesRecipient(it.snapshot.Scope, it.decision.AskedPersonID, shown.Recipient):
+		it.result.Status, it.result.Failure = StatusFailed, FailureRecipientUnverified
 	case shown.Failure != "":
 		it.result.Status, it.result.Failure = StatusFailed, shown.Failure
 	case !decides(it.snapshot, shown.Advice):
