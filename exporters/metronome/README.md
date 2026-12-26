@@ -45,6 +45,21 @@ built-in default when unoverridden, and oversized summaries end with an explicit
 | `deploy` | Latest deploy verdict, build, summary, adapter ask, failure repeat count, evidence links and suggested follow-ups |
 | `release` | Latest release report outcome, summary, failure reason, evidence link and planned-release status |
 | `history` | Prior plan/amend/refine send-backs and prior answered asks recorded strictly before the ask |
+| `code-host` | Opt-in (`--github` / `--github-api`): referenced issue/PR comments and reviews created and unedited as of `asked_at`, pre-question PR merge commits, and commit-containment (`compare`) results |
+
+## Opt-in as-of code-host evidence
+
+Pass `--github` (or `--github-api URL`) and set `GITHUB_TOKEN` (or `--github-token-env NAME`)
+to enrich exported cases with read-only `GET` responses from the code host as of each
+question's `asked_at` timestamp:
+
+- Issue comments, pull request reviews and pull request diff comments created after `asked_at`
+  or edited after `asked_at` (`updated_at > asked_at`) are omitted.
+- Pull request merge commits are included only when `merged_at < asked_at`.
+- Immutable hex commit comparisons (`compare/<base>...<head>`) report whether `<head>`
+  contains `<base>`.
+- `--redact` replaces `Label`, `Ref` and `Summary` on `code-host` with HMAC-SHA256
+  placeholders.
 
 ## Export from a Metronome event API
 

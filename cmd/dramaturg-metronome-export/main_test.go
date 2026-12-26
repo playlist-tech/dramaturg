@@ -195,3 +195,97 @@ func TestCLIKeyEnvProducesRepeatableRedactedOutputWhenConfigured(t *testing.T) {
 		t.Fatalf("missing --key-env variable: exit %d, stderr %q", code, stderr.String())
 	}
 }
+
+func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) {
+	eventsPath := filepath.Join(t.TempDir(), "events.json")
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "ref": "https://github.com/acme/service/issues/7",
+			"title": "Add timeout check", "intent": "Bound runner runtime.", "owner": "pat@example.com",
+		}},
+		{"seq": 2, "id": "E2", "type": "flag_raised", "at": "2026-02-15T08:05:00Z", "data": map[string]any{
+			"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "answer", "question": "Use 5m default timeout?", "owner": "pat@example.com",
+		}},
+		{"seq": 3, "id": "E3", "type": "flag_resolved", "at": "2026-02-15T08:06:00Z", "data": map[string]any{
+			"flag_id": "F1", "answer": "Yes, 5m default.", "resolution": "answered",
+		}},
+	}
+	rawEvents, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, rawEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	emptyLookup := func(string) (string, bool) { return "", false }
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--events", eventsPath,
+		"--github",
+		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+	}, emptyLookup, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "GITHUB_TOKEN") {
+		t.Fatalf("missing GITHUB_TOKEN: exit %d, stderr %q", code, stderr.String())
+	}
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			if r.Header.Get("Authorization") != "Bearer custom-gh-token" {
+				http.Error(rec, "unauthorized", http.StatusUnauthorized)
+				return rec.Result(), nil
+			}
+			rec.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/repos/acme/service/pulls/7":
+				rec.WriteHeader(http.StatusNotFound)
+				_, _ = rec.Write([]byte(`{"message":"Not Found"}`))
+			case "/repos/acme/service/issues/7/comments":
+				_, _ = rec.Write([]byte(`[{"id":55,"body":"GO_NO_GO_CLEAN_VERDICT","created_at":"2026-02-15T08:03:00Z","updated_at":"2026-02-15T08:03:00Z"}]`))
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	lookup := func(k string) (string, bool) {
+		if k == "CUSTOM_GH_TOKEN" {
+			return "custom-gh-token", true
+		}
+		return "", false
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decPath := filepath.Join(outDir, "decisions.json")
+	stdout.Reset()
+	stderr.Reset()
+	code = runWithClient([]string{
+		"--events", eventsPath,
+		"--github-api", "https://codehost.example.com",
+		"--github-token-env", "CUSTOM_GH_TOKEN",
+		"--cases-dir", casesDir,
+		"--decisions-out", decPath,
+	}, lookup, client, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+
+	c, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F1-seq-2.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range c.Evidence {
+		if ev.ID == "code-host" && strings.Contains(ev.Summary, "GO_NO_GO_CLEAN_VERDICT") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected code-host evidence on exported case, got %+v", c.Evidence)
+	}
+}

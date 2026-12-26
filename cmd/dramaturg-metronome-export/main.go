@@ -17,8 +17,8 @@ import (
 )
 
 const usageText = `usage:
-  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--redact] [--key-env NAME] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--redact] [--key-env NAME]
+  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--github] [--github-api URL] [--github-token-env NAME] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--github] [--github-api URL] [--github-token-env NAME] [--redact] [--key-env NAME] [--timeout DURATION]
 `
 
 const defaultExportTimeout = 2 * time.Minute
@@ -36,7 +36,8 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.SetOutput(io.Discard)
 
 	var baseURL, eventsFile, casesDir, decisionsOut, workstream, tokenEnv, keyEnv string
-	var redact, allowInsecureHTTP bool
+	var githubAPI, githubTokenEnv string
+	var githubEnabled, redact, allowInsecureHTTP bool
 	var timeout time.Duration
 	var pageSize int
 
@@ -46,6 +47,9 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.StringVar(&decisionsOut, "decisions-out", "", "path to write held-out decisions JSON file")
 	fs.StringVar(&workstream, "workstream", "", "optional workstream name filter")
 	fs.StringVar(&tokenEnv, "token-env", metronome.DefaultTokenVariable, "environment variable holding the Metronome read token")
+	fs.BoolVar(&githubEnabled, "github", false, "read as-of pull request, issue and commit-ancestry evidence from the code host")
+	fs.StringVar(&githubAPI, "github-api", "", "optional GitHub REST API base URL (implies --github)")
+	fs.StringVar(&githubTokenEnv, "github-token-env", metronome.DefaultGitHubTokenVariable, "environment variable holding the GitHub read token when --github is enabled")
 	fs.StringVar(&keyEnv, "key-env", "", "optional environment variable holding an HMAC key for repeatable digests across runs")
 	fs.BoolVar(&redact, "redact", false, "redact free text and identifiers with HMAC-SHA256 placeholders (fresh random key per run unless --key-env is set)")
 	fs.BoolVar(&allowInsecureHTTP, "allow-insecure-http", false, "allow sending bearer token over cleartext HTTP")
@@ -60,7 +64,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	explicitEmpty := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "url", "events", "cases-dir", "decisions-out", "workstream", "token-env", "key-env":
+		case "url", "events", "cases-dir", "decisions-out", "workstream", "token-env", "key-env", "github-api", "github-token-env":
 			if strings.TrimSpace(f.Value.String()) == "" {
 				explicitEmpty = true
 			}
@@ -92,11 +96,35 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		hmacKey = []byte(strings.TrimSpace(secret))
 	}
 
+	useCodeHost := githubEnabled || strings.TrimSpace(githubAPI) != ""
+	var codeHostOpts metronome.CodeHostOptions
+	if useCodeHost {
+		ghTokenVar := strings.TrimSpace(githubTokenEnv)
+		ghToken, ok := lookupEnv(ghTokenVar)
+		if !ok || strings.TrimSpace(ghToken) == "" {
+			fmt.Fprintf(stderr, "dramaturg-metronome-export: environment variable %s is not set\n", ghTokenVar)
+			return 1
+		}
+		codeHostOpts = metronome.CodeHostOptions{
+			Enabled:           true,
+			BaseURL:           strings.TrimSpace(githubAPI),
+			Token:             strings.TrimSpace(ghToken),
+			AllowInsecureHTTP: allowInsecureHTTP,
+			Client:            client,
+		}
+	}
+
 	opts := metronome.Options{
 		Workstream: strings.TrimSpace(workstream),
 		Redact:     redact,
 		Key:        hmacKey,
+		CodeHost:   codeHostOpts,
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
 	var summary metronome.Summary
 	var err error
@@ -104,7 +132,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		var events []metronome.Event
 		events, err = metronome.ReadEventsFile(eventsFile)
 		if err == nil {
-			summary, err = metronome.ExportEvents(events, opts, casesDir, decisionsOut)
+			summary, err = metronome.ExportEventsContext(ctx, events, opts, casesDir, decisionsOut)
 		}
 	} else {
 		tokenVar := strings.TrimSpace(tokenEnv)
@@ -113,10 +141,6 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			fmt.Fprintf(stderr, "dramaturg-metronome-export: environment variable %s is not set\n", tokenVar)
 			return 1
 		}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		ctx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
 
 		summary, err = metronome.ExportHTTP(ctx, metronome.HTTPRequest{
 			BaseURL:           baseURL,
