@@ -49,11 +49,27 @@ func Encode(original, effective format.Case, advice format.Advice, recipient, ru
 	}
 	ids, rules := playbook.Identity(effective.Playbook)
 	a := Attachment{
-		SchemaVersion: SchemaVersion, Scope: original.Scope, DecisionKind: original.DecisionKind,
+		SchemaVersion:   SchemaVersion,
+		Scope:           original.Scope,
+		DecisionKind:    original.DecisionKind,
 		RecipientDigest: digest([2]string{original.Scope, recipient}),
-		AssessedAt:      at.UTC().Format(time.RFC3339Nano), RunID: runID,
-		CaseDigest: digest(original), InputDigest: digest(effective),
-		PlaybookIDs: ids, PlaybookDigest: rules, Advice: advice,
+		AssessedAt:      at.UTC().Format(time.RFC3339Nano),
+		RunID:           runID,
+		CaseDigest:      digest(original),
+		InputDigest:     digest(effective),
+		PlaybookIDs:     ids,
+		PlaybookDigest:  rules,
+		Advice:          advice,
+	}
+	if a.CaseDigest != a.InputDigest {
+		n := len(original.Playbook)
+		if len(effective.Playbook) <= n || !slices.Equal(original.Playbook, effective.Playbook[:n]) {
+			return nil, errors.New("effective case must preserve inline rules")
+		}
+		effective.Playbook = original.Playbook
+		if digest(effective) != a.CaseDigest {
+			return nil, errors.New("effective case must preserve the original question and evidence")
+		}
 	}
 	data, err := json.Marshal(a)
 	if err != nil {
