@@ -16,6 +16,8 @@ func Markdown(report Report) []byte {
 	var b strings.Builder
 	if report.Counterfactual {
 		fmt.Fprintf(&b, "# Counterfactual policy simulation\n\n%s. These comparisons simulate a new policy on past decisions. They cannot measure historical agreement.\n\n", plural(report.Cases, "case"))
+	} else if report.RecordedAdvice {
+		fmt.Fprintf(&b, "# Recorded advice report\n\n%s. Each piece of advice was recorded before the person decided. A match means the person chose what the advice said, not that they read it.\n\n", plural(report.Cases, "case"))
 	} else {
 		fmt.Fprintf(&b, "# Backtest report\n\n%s.\n\n", plural(report.Cases, "case"))
 	}

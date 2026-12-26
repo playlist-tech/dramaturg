@@ -89,6 +89,7 @@ func (it item) matches(r Result) bool {
 		r.DecisionKind != want.DecisionKind || r.BlockerKey != want.BlockerKey ||
 		r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||
 		r.ChosenOption != want.ChosenOption || r.Counterfactual != want.Counterfactual ||
+		r.RecordedAdvice != want.RecordedAdvice || r.AdviceLead != want.AdviceLead ||
 		r.PlaybookDigest != want.PlaybookDigest || !slices.Equal(r.PlaybookIDs, want.PlaybookIDs) ||
 		r.Failure != "" || r.DurationMS < 0 || want.Status == StatusFailed {
 		return false

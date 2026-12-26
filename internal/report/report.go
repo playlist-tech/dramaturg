@@ -47,6 +47,7 @@ type Options struct {
 
 type Report struct {
 	Counterfactual bool          `json:"counterfactual,omitempty"`
+	RecordedAdvice bool          `json:"recorded_advice,omitempty"`
 	SchemaVersion  string        `json:"schema_version"`
 	Cases          int           `json:"cases"`
 	MinCases       int           `json:"min_cases"`
@@ -152,6 +153,9 @@ func ReadResults(dir string) ([]backtest.Result, error) {
 		if len(results) > 0 && result.Counterfactual != results[0].Counterfactual {
 			return nil, errors.New("report counterfactual simulations and historical results in separate directories")
 		}
+		if len(results) > 0 && result.RecordedAdvice != results[0].RecordedAdvice {
+			return nil, errors.New("report recorded advice and replayed results in separate directories")
+		}
 		results = append(results, result)
 	}
 	sort.SliceStable(results, func(i, j int) bool { return results[i].CaseID < results[j].CaseID })
@@ -211,6 +215,15 @@ func check(result backtest.Result) error {
 	if result.DurationMS < 0 {
 		return errors.New("duration_ms is negative")
 	}
+	if result.RecordedAdvice && result.Counterfactual {
+		return errors.New("recorded advice cannot be a counterfactual simulation")
+	}
+	if result.AdviceLead != "" {
+		lead, err := time.ParseDuration(result.AdviceLead)
+		if err != nil || lead <= 0 || !result.RecordedAdvice {
+			return fmt.Errorf("advice_lead %q is not a positive duration on recorded advice", result.AdviceLead)
+		}
+	}
 	return nil
 }
 
@@ -244,6 +257,7 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 	var waits []float64
 	for _, result := range results {
 		report.Counterfactual = report.Counterfactual || result.Counterfactual
+		report.RecordedAdvice = report.RecordedAdvice || result.RecordedAdvice
 		if agreed(result) {
 			report.Agreements.Total++
 			switch result.Outcome {

@@ -539,3 +539,36 @@ func TestAComparisonThatAbstainedIsNotCountedAsHavingNoDecision(t *testing.T) {
 		t.Errorf("Markdown does not separate the two groups:\n%s", Markdown(report))
 	}
 }
+
+func TestRecordedAdviceIsReportedApartFromReplays(t *testing.T) {
+	dir := t.TempDir()
+	recorded := map[string]any{"status": "abstained", "outcome": "clean", "recorded_advice": true, "advice_lead": "2m0s"}
+	writeResult(t, dir, "a.result.json", recorded)
+	results, err := ReadResults(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	built := Build(results, nil, 1)
+	if !built.RecordedAdvice || !strings.HasPrefix(string(Markdown(built)), "# Recorded advice report\n\n1 case. Each piece of advice was recorded before the person decided.") {
+		t.Fatalf("recorded advice is not named: %s", Markdown(built))
+	}
+
+	writeResult(t, dir, "b.result.json", map[string]any{"status": "abstained", "outcome": "clean"})
+	if _, err := ReadResults(dir); err == nil || !strings.Contains(err.Error(), "separate directories") {
+		t.Fatalf("mixed directory: %v", err)
+	}
+
+	for name, value := range map[string]any{
+		"lead on a replay":       map[string]any{"status": "abstained", "advice_lead": "2m0s"},
+		"lead that is not ahead": map[string]any{"status": "abstained", "recorded_advice": true, "advice_lead": "0s"},
+		"simulated and recorded": map[string]any{"status": "abstained", "recorded_advice": true, "counterfactual": true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := t.TempDir()
+			writeResult(t, bad, "bad.result.json", value)
+			if _, err := ReadResults(bad); err == nil {
+				t.Fatal("want an error")
+			}
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
@@ -26,6 +27,16 @@ type Config struct {
 	Resume                          bool
 	Contract                        string
 	Invoke                          Invoke
+	Recorded                        func(format.Case) []Recorded
+}
+
+type Recorded struct {
+	Advice         format.Advice
+	RunID          string
+	AssessedAt     time.Time
+	PlaybookIDs    []string
+	PlaybookDigest string
+	Mismatch       error
 }
 
 type Summary struct {
@@ -37,6 +48,7 @@ type item struct {
 	snapshot format.Case
 	decision decisions.Decision
 	result   Result
+	recorded *Recorded
 }
 
 func Run(ctx context.Context, cfg Config) (Summary, error) {
@@ -56,7 +68,7 @@ func Run(ctx context.Context, cfg Config) (Summary, error) {
 				if ctx.Err() != nil {
 					return
 				}
-				it.result.score(ctx, it.snapshot, it.decision, cfg.Invoke)
+				it.result.score(ctx, it.snapshot, it.decision, it.invoke(cfg))
 				if ctx.Err() != nil {
 					return
 				}
@@ -91,6 +103,9 @@ dispatch:
 }
 
 func prepare(cfg Config) ([]item, error) {
+	if cfg.Recorded != nil && cfg.Counterfactual {
+		return nil, errors.New("recorded advice cannot be scored as a counterfactual simulation")
+	}
 	recordInfo, _ := os.Stat(cfg.RecordFile)
 	if sameFile(recordInfo, cfg.DecisionsFile) {
 		return nil, errors.New("run records and decisions require separate files")
@@ -149,6 +164,10 @@ func prepare(cfg Config) ([]item, error) {
 		inputs := []any{cfg.Contract, rubric, it.snapshot, it.decision, it.result.Failure}
 		if cfg.Counterfactual {
 			inputs = append(inputs, "counterfactual")
+		}
+		if cfg.Recorded != nil {
+			it.result.RecordedAdvice = true
+			inputs = append(inputs, "recorded", it.attach(cfg.Recorded(it.snapshot)))
 		}
 		fingerprint, err := json.Marshal(inputs)
 		if err != nil {
