@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/assess"
+	"github.com/playlist-tech/dramaturg/internal/attachment"
 	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/playbook"
 	"github.com/playlist-tech/dramaturg/internal/record"
@@ -34,6 +35,8 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 	var bookPath, casePath, runner, outPath, workDir, recordPath, runnerLabel string
 	var timeout time.Duration
 	var passEnv nameList
+	var recipient string
+	bindFlag(fs, &recipient)
 	fs.StringVar(&bookPath, "playbook", "", "shared playbook file")
 	fs.StringVar(&casePath, "case", "", "path to case JSON file")
 	fs.StringVar(&runner, "runner", "", "command that reads the prompt and returns advice")
@@ -49,6 +52,12 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	if recipient != "" && outPath != "" {
+		if err := checkDestination(outPath, recordPath, workDir); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	book, err := loadPlaybook(bookPath, recordPath, outPath, workDir)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -70,35 +79,49 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 		PassEnv: passEnv,
 		WorkDir: workDir,
 		Stderr:  stderr,
-	}, book, casePath, outPath, &run, stdout, stderr)
+	}, book, casePath, outPath, recipient, &run, stdout, stderr)
 	run.DurationMS = time.Since(started).Milliseconds()
+	if recipient != "" && sameRecordFile(outPath, recordPath) {
+		fmt.Fprintln(stderr, "dramaturg: run record skipped because it would overwrite the attachment")
+		return code
+	}
 	appendRecord(recordPath, run, stderr)
 	return code
 }
 
-func assessCase(ctx context.Context, req assess.Request, book playbook.Book, casePath, outPath string, run *record.Run, stdout, stderr io.Writer) int {
-	parsedCase, err := format.ReadCaseFile(casePath)
+func assessCase(ctx context.Context, req assess.Request, book playbook.Book, casePath, outPath, recipient string, run *record.Run, stdout, stderr io.Writer) int {
+	original, err := format.ReadCaseFile(casePath)
+	if err == nil && recipient != "" {
+		err = attachment.CheckStart(original, recipient, run.StartedAt)
+	}
 	if err == nil {
-		parsedCase, err = book.Apply(parsedCase, playbook.Live)
+		req.Case, err = book.Apply(original, playbook.Live)
 	}
 	if err != nil {
 		run.Outcome = record.OutcomeInvalidCase
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	req.Case = parsedCase
 	result, err := invokeAssessment(ctx, req, run)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	run.Outcome = record.OutcomeOutputFailed
-	if outPath != "" {
-		if err := os.WriteFile(outPath, result.JSON, 0o600); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
+	if recipient != "" {
+		result.JSON, err = attachment.Encode(original, req.Case, result.Advice, recipient, run.RunID, time.Now())
+	}
+	if err == nil {
+		switch {
+		case outPath == "":
+			_, err = stdout.Write(result.JSON)
+		case recipient != "":
+			err = writeAttachment(outPath, result.JSON)
+		default:
+			err = os.WriteFile(outPath, result.JSON, 0o600)
 		}
-	} else if _, err := stdout.Write(result.JSON); err != nil {
+	}
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}

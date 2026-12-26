@@ -70,6 +70,11 @@ that reads the prompt on standard input and prints one advice JSON object.
 Dramaturg opens no network connection itself. It writes only to `--out`, `--work-dir` and
 the run record file.
 
+For an open question, use `assess --bind-to KEY` to save advice with its recipient and
+input fingerprints. Run `validate --attachment FILE --case FILE --bind-to KEY` against
+the latest snapshot before showing it. See [advice attachments](docs/attachments.md)
+for a local example, the host's checks and how to handle retries.
+
 ## Apply shared rules
 
 Pass `--playbook FILE` to `assess` or `backtest` to attach approved rules for the case's scope,
