@@ -8,9 +8,16 @@ import this package and opens no network connections.
 
 ## What it exports
 
-- One `plan_approval` case (`approve` or `send_back`) for each decided plan or plan-amendment
-  proposal. Automatic approvals from a workstream's plan gate are recorded with
-  `source: "automatic"` and no human wait time.
+- One `plan_approval` case for each decided plan or plan-amendment proposal: `approve` and
+  `send_back` when the tracker allows declining the proposal, or `approve` alone for
+  backlog-authored plan proposals that the tracker refuses to send back (`plan_proposed`
+  with `source: "backlog"` and no `run_id`, legacy `plan_started` + `plan_proposed`
+  auto-proposals of the item's non-imported slices, or any plan proposal — including a hand
+  replacement — on an unstarted item whose backlog slices are non-empty and not all imported
+  via `source_ref`; plan amendments, started items and imported child-item plans keep both
+  options). When posting advice to a Metronome recommendation endpoint, map Dramaturg's
+  `send_back` option ID to the host's `send-back` choice. Automatic approvals from a
+  workstream's plan gate are recorded with `source: "automatic"` and no human wait time.
 - One `ask_<kind>` case for each ask answered by a person (or automatically accepted for
   deploy retry with `source: "automatic"` and no human wait time), including human refine
   confirmations accepted or sent back through the tracker CLI. Timed-out, open and
