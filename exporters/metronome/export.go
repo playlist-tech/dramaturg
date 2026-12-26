@@ -49,32 +49,53 @@ type Options struct {
 	Workstream string
 	Redact     bool
 	Key        []byte
+	CodeHost   CodeHostOptions
 }
 
 type HTTPRequest struct {
 	BaseURL           string
 	Token             string
 	PageSize          int
+	FetchTimeout      time.Duration
 	AllowInsecureHTTP bool
 	Client            *http.Client
 	Options           Options
 }
 
 type Summary struct {
-	EventsRead       int `json:"events_read"`
-	CasesWritten     int `json:"cases_written"`
-	DecisionsWritten int `json:"decisions_written"`
+	EventsRead            int `json:"events_read"`
+	CasesWritten          int `json:"cases_written"`
+	DecisionsWritten      int `json:"decisions_written"`
+	CodeHostCasesEnriched int `json:"code_host_cases_enriched,omitempty"`
+	CodeHostNotFound      int `json:"code_host_not_found,omitempty"`
+	CodeHostUnavailable   int `json:"code_host_unavailable,omitempty"`
+	CodeHostOutOfScope    int `json:"code_host_out_of_scope,omitempty"`
+	CodeHostCapped        int `json:"code_host_capped,omitempty"`
 }
 
 func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath string) (Summary, error) {
 	if err := checkOutputPaths(casesDir, decisionsPath); err != nil {
 		return Summary{}, err
 	}
-	events, err := FetchEvents(ctx, req)
+	var fetcher *codeHostFetcher
+	if req.Options.CodeHost.Enabled {
+		var err error
+		fetcher, err = newCodeHostFetcher(req.Options.CodeHost)
+		if err != nil {
+			return Summary{}, err
+		}
+	}
+	fetchCtx := ctx
+	var cancel context.CancelFunc
+	if req.FetchTimeout > 0 {
+		fetchCtx, cancel = context.WithTimeout(ctx, req.FetchTimeout)
+		defer cancel()
+	}
+	events, err := FetchEvents(fetchCtx, req)
 	if err != nil {
 		return Summary{}, err
 	}
-	return ExportEvents(events, req.Options, casesDir, decisionsPath)
+	return exportEventsWithFetcher(ctx, events, req.Options, fetcher, casesDir, decisionsPath)
 }
 
 func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
@@ -315,9 +336,25 @@ func decodeEventsPayload(data []byte) ([]Event, error) {
 }
 
 func ExportEvents(events []Event, opts Options, casesDir, decisionsPath string) (Summary, error) {
+	return ExportEventsContext(context.Background(), events, opts, casesDir, decisionsPath)
+}
+
+func ExportEventsContext(ctx context.Context, events []Event, opts Options, casesDir, decisionsPath string) (Summary, error) {
 	if err := checkOutputPaths(casesDir, decisionsPath); err != nil {
 		return Summary{}, err
 	}
+	var fetcher *codeHostFetcher
+	if opts.CodeHost.Enabled {
+		var err error
+		fetcher, err = newCodeHostFetcher(opts.CodeHost)
+		if err != nil {
+			return Summary{}, err
+		}
+	}
+	return exportEventsWithFetcher(ctx, events, opts, fetcher, casesDir, decisionsPath)
+}
+
+func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, fetcher *codeHostFetcher, casesDir, decisionsPath string) (Summary, error) {
 	ordered, err := normalizeEvents(events)
 	if err != nil {
 		return Summary{}, err
@@ -328,16 +365,42 @@ func ExportEvents(events []Event, opts Options, casesDir, decisionsPath string) 
 		return Summary{}, err
 	}
 
-	records, err := replayHistory(ordered, opts.Redact, dig)
+	var allowedRepos []repoID
+	if fetcher != nil {
+		allowedRepos = fetcher.allowedRepos
+	}
+	records, err := replayHistory(ordered, opts.Redact, allowedRepos, dig)
 	if err != nil {
 		return Summary{}, err
 	}
 
+	codeHostCtx := ctx
+	if fetcher != nil && fetcher.totalTimeout > 0 {
+		var cancel context.CancelFunc
+		codeHostCtx, cancel = context.WithTimeout(ctx, fetcher.totalTimeout)
+		defer cancel()
+	}
+
 	filterWorkstream := trimBlank(opts.Workstream)
 	var selected []exportedRecord
+	var chEnriched, chNotFound, chUnavailable, chOutOfScope, chCapped int
 	for _, rec := range records {
 		if filterWorkstream != "" && rec.rawWorkstream != filterWorkstream {
 			continue
+		}
+		if fetcher != nil {
+			ev, stats, ok, err := fetcher.buildRoleForCase(codeHostCtx, rec.caseDoc.AskedAt, rec.targets, opts.Redact, dig)
+			if err != nil {
+				return Summary{}, err
+			}
+			chNotFound += stats.notFound
+			chUnavailable += stats.unavailable
+			chOutOfScope += stats.outOfScope
+			chCapped += stats.capped
+			if ok {
+				chEnriched++
+				rec.caseDoc.Evidence = append(slices.Clone(rec.caseDoc.Evidence), ev)
+			}
 		}
 		selected = append(selected, rec)
 	}
@@ -416,9 +479,14 @@ func ExportEvents(events []Event, opts Options, casesDir, decisionsPath string) 
 	}
 
 	return Summary{
-		EventsRead:       len(ordered),
-		CasesWritten:     len(encodedCases),
-		DecisionsWritten: len(decisionList),
+		EventsRead:            len(ordered),
+		CasesWritten:          len(encodedCases),
+		DecisionsWritten:      len(decisionList),
+		CodeHostCasesEnriched: chEnriched,
+		CodeHostNotFound:      chNotFound,
+		CodeHostUnavailable:   chUnavailable,
+		CodeHostOutOfScope:    chOutOfScope,
+		CodeHostCapped:        chCapped,
 	}, nil
 }
 
@@ -487,6 +555,7 @@ type exportedRecord struct {
 	decidedSeq    int64
 	caseDoc       format.Case
 	decision      decisions.Decision
+	targets       codeHostTargets
 }
 
 type priorSendBack struct {
@@ -515,6 +584,7 @@ type pendingProposal struct {
 	slices        []sliceSpecPayload
 	decisions     []planDecisionPayload
 	evidence      []format.Evidence
+	targets       codeHostTargets
 }
 
 type openAsk struct {
@@ -530,6 +600,7 @@ type openAsk struct {
 	rawQuestion         string
 	isRefineFlag        bool
 	caseDoc             format.Case
+	targets             codeHostTargets
 }
 
 type itemState struct {
@@ -636,7 +707,8 @@ type plannedReleaseState struct {
 	members []string
 }
 
-func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord, error) {
+func replayHistory(events []Event, redact bool, allowedRepos []repoID, dig digester) ([]exportedRecord, error) {
+	collectCodeHost := len(allowedRepos) > 0
 	workstreams := map[string]*workstreamState{}
 	items := map[string]*itemState{}
 	slicesByID := map[string]*sliceState{}
@@ -777,6 +849,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			decidedSeq:    decidedSeq,
 			caseDoc:       open.caseDoc,
 			decision:      dec,
+			targets:       open.targets,
 		})
 		resolvedAskIdx[open.flagID] = idx
 		if trimBlank(open.itemID) != "" {
@@ -839,6 +912,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			decidedSeq:    decidedSeq,
 			caseDoc:       c,
 			decision:      dec,
+			targets:       prop.targets,
 		})
 		it.decisionIndices = append(it.decisionIndices, idx)
 		return idx, nil
@@ -1447,6 +1521,22 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				askedOwner = trimBlank(it.owner)
 			}
 			evidence := buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, redact, dig)
+			var targets codeHostTargets
+			if collectCodeHost {
+				unredacted := evidence
+				if redact {
+					unredacted = buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, false, dig)
+				}
+				var targetItem *itemState
+				if kind == "amend" {
+					targetItem = it
+				} else if it != nil {
+					cp := *it
+					cp.sliceIDs = nil
+					targetItem = &cp
+				}
+				targets = snapshotCodeHostTargets(allowedRepos, targetItem, nil, slicesByID, p.Slices, defaultQuestion, unredacted)
+			}
 			prop := &pendingProposal{
 				kind:          kind,
 				seq:           ev.Seq,
@@ -1458,6 +1548,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				slices:        slices.Clone(p.Slices),
 				decisions:     slices.Clone(p.Decisions),
 				evidence:      evidence,
+				targets:       targets,
 			}
 			if ev.Type == "amend_proposed" {
 				it.pendingAmend = prop
@@ -2418,6 +2509,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 						it.pendingAmend.flagID = p.FlagID
 						if q := trimBlank(p.Question); q != "" {
 							it.pendingAmend.question = q
+							if collectCodeHost {
+								it.pendingAmend.targets.scanAdditionalText(q)
+							}
 						}
 						if it.pendingAmend.askedOwner == "" {
 							it.pendingAmend.askedOwner = trimBlank(p.Owner)
@@ -2429,6 +2523,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 						it.pendingPlan.flagID = p.FlagID
 						if q := trimBlank(p.Question); q != "" {
 							it.pendingPlan.question = q
+							if collectCodeHost {
+								it.pendingPlan.targets.scanAdditionalText(q)
+							}
 						}
 						if it.pendingPlan.askedOwner == "" {
 							it.pendingPlan.askedOwner = trimBlank(p.Owner)
@@ -2493,6 +2590,15 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 
 			isRefine := it != nil && it.refinement != nil && it.refinement.flagID != "" && it.refinement.flagID == p.FlagID
 			stage := determineAskStage(it, sl, slicesByID, runs, askKind, isRefine)
+			askEvidence := buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, slicesByID, runs, p.Subject, ev.Seq, stage, redact, dig)
+			var askTargets codeHostTargets
+			if collectCodeHost {
+				unredacted := askEvidence
+				if redact {
+					unredacted = buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, slicesByID, runs, p.Subject, ev.Seq, stage, false, dig)
+				}
+				askTargets = snapshotCodeHostTargets(allowedRepos, it, sl, slicesByID, nil, rawQuestion, unredacted)
+			}
 			c := format.Case{
 				SchemaVersion: format.SchemaVersionV1,
 				ID:            caseID,
@@ -2501,7 +2607,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				Question:      question,
 				Scope:         scope,
 				AskedAt:       ev.At.UTC().Format(time.RFC3339Nano),
-				Evidence:      buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, slicesByID, runs, p.Subject, ev.Seq, stage, redact, dig),
+				Evidence:      askEvidence,
 			}
 			open := &openAsk{
 				seq:           ev.Seq,
@@ -2514,6 +2620,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				rawQuestion:   rawQuestion,
 				isRefineFlag:  isRefine,
 				caseDoc:       c,
+				targets:       askTargets,
 			}
 			openFlags[p.FlagID] = open
 			if isRefine {

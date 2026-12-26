@@ -56,6 +56,36 @@ built-in default when unoverridden, and oversized summaries end with an explicit
 | `deploy` | Latest deploy verdict, build, summary, adapter ask, failure repeat count, evidence links and suggested follow-ups |
 | `release` | Latest release report outcome, summary, failure reason, evidence link and planned-release status |
 | `history` | Prior plan/amend/refine send-backs and prior answered asks recorded strictly before the ask |
+| `code-host` | Opt-in (`--github` / `--github-api`): referenced issue/PR comments and reviews created and unedited as of `asked_at`, pre-question PR merge commits, and commit-containment (`compare`) results |
+
+## Opt-in as-of code-host evidence
+
+Pass `--github-repo OWNER/REPO` (repeatable; implies `--github`; optionally combine with
+`--github-api URL`, `--github-timeout DURATION` default `15s` per request, and
+`--github-total-timeout DURATION` default `2m` overall enrichment budget) and set
+`GITHUB_TOKEN` (or `--github-token-env NAME`) to enrich exported cases with read-only `GET`
+responses from the code host as of each question's `asked_at` timestamp:
+
+- Lookups are strictly restricted to the operator-supplied `--github-repo OWNER/REPO`
+  allow-list (`CodeHostOptions.AllowedRepos`). Event payload fields (`item.ref`, `item.prs`,
+  `slice.repo`, `title`, `question`, etc.) can never widen repository scope; references outside
+  `AllowedRepos` are never queried and are counted in `code_host_out_of_scope`.
+- Issue comments and pull request diff comments created after `asked_at` or lacking a verified
+  `updated_at <= asked_at` are omitted. Inline diff comments attached to a parent review whose
+  `submitted_at` is missing, `PENDING` or after `asked_at` are omitted. Pull request review
+  summary prose is included only when a verified `updated_at <= asked_at` is present; when the
+  code host omits review `updated_at`, review summary text is suppressed and marked omitted.
+- Pull request merge commits are included only when `merged_at < asked_at`.
+- Immutable hex commit comparisons (`compare/<base>...<head>`) report whether `<head>`
+  contains `<base>` at the top of the `code-host` role ahead of comment prose, and report
+  `containment unknown` if the compare payload is incomplete or inconsistent.
+- Non-401 per-target errors (refused redirects, per-request timeouts, rate limits, 404s, 5xx),
+  paginated thread caps (marked only when `Link` `rel="next"` remains after 10 pages), and
+  per-case 16-reference/comparison caps record explicit `Code host gap:` lines on the affected
+  case and report counts in `Summary` (`code_host_not_found`, `code_host_unavailable`,
+  `code_host_out_of_scope`, `code_host_capped`) without aborting the export.
+- `--redact` replaces `Label`, `Ref` and `Summary` on `code-host` with HMAC-SHA256
+  placeholders, and fatal error diagnostics omit repository and URL identifiers.
 
 ## Export from a Metronome event API
 
