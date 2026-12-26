@@ -11,12 +11,13 @@ From the repository root, use a fixture as the runner. The example disables tele
 ```sh
 go build -o ./dramaturg ./cmd/dramaturg
 dir=$(mktemp -d)
+cp examples/fixed-option-plan.case.json "$dir/plan-01.case.json"
 DO_NOT_TRACK=1 ./dramaturg assess \
-  --case examples/fixed-option-plan.case.json \
+  --case "$dir/plan-01.case.json" \
   --runner 'cat >/dev/null && cat examples/fixed-option-plan.advice.json' \
-  --bind-to slot-a --out "$dir/plan.attachment.json"
+  --bind-to slot-a --out "$dir/plan-01.attachment.json"
 
-./dramaturg validate --attachment "$dir/plan.attachment.json" \
+./dramaturg validate --attachment "$dir/plan-01.attachment.json" \
   --case examples/fixed-option-plan.case.json --bind-to slot-a
 ```
 
@@ -71,15 +72,29 @@ open. Discard stale advice and assess again if the question is still open.
 
 ## Keep evidence for scoring
 
-Archive the original pending case per `run_id` before applying external rules. Preserve
-the rule version used. Record when advice was actually shown, the human decision time
-and when work resumed separately. Advice completed before a decision may never have been
-seen. Count all eligible questions, including failures, late advice and missing answers.
+Save each pending snapshot as `NAME.case.json` before applying external rules. Pass that
+file to `assess` and save its output beside it as `NAME.attachment.json`. Choose a new
+name for every attempt and keep the rule version used. For example, if a review arrives
+while the same question is open, keep both pairs in one private directory.
 
-A historical export may reconstruct only the evidence present when the question opened.
-If a review arrived later, score the selected pre-decision run against its saved pending
-case. In a copy of the complete cohort, substitute that snapshot for the matching scope,
-case ID and revision and verify the case digest. Keep unmatched questions in the cohort.
-Checking only the identifiers could attribute a decision to advice based on other evidence.
-[`backtest --attachments`](recorded-advice.md) makes that substitution itself when each
-pending case is saved beside its attachment under the same name.
+```text
+attempts/
+  plan-01.case.json
+  plan-01.attachment.json
+  plan-02.case.json
+  plan-02.attachment.json
+```
+
+Pass `attempts/` to [`backtest --attachments`](recorded-advice.md). Keep the complete
+export in a separate `--cases` directory. The scorer selects the latest assessment
+strictly before the decision and checks it against its paired snapshot. The snapshot
+and exported case must agree on scope, case ID, revision, decision kind and option IDs
+in order. This lets the second attempt include a review absent from the original export.
+
+If the paired snapshot is missing, the scorer checks the attachment against the exported
+case itself. A mismatch counts as `invalid_advice`. Conflicting recipient digests across
+pre-decision attempts for the same question and revision count as `recipient_changed`.
+Failures stay in the denominator.
+
+Completion tells you when advice was available. Record when the host actually showed it,
+when the person decided and when work resumed separately.
