@@ -2,6 +2,7 @@ package playbook
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -142,5 +143,26 @@ func TestPlaybookExampleLoads(t *testing.T) {
 	}
 	if _, err := format.ParseCase(data); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSignOffExamplesValidateAndReceiveTheRule(t *testing.T) {
+	b, err := Load("../../examples/sign-off/playbook.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := filepath.Glob("../../examples/sign-off/cases/*.case.json")
+	if err != nil || len(paths) != 5 {
+		t.Fatalf("%d cases, %v", len(paths), err)
+	}
+	for _, path := range paths {
+		c, err := format.ReadCaseFile(path)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		got, err := b.Apply(c, Historical)
+		if err != nil || len(got.Playbook) != 1 || got.Playbook[0].ID != "release-sign-off" {
+			t.Errorf("%s: %+v, %v", path, got.Playbook, err)
+		}
 	}
 }

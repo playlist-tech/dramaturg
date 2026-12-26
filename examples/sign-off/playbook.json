@@ -1,0 +1,15 @@
+{
+  "schema_version": "v1",
+  "entries": [
+    {
+      "id": "release-sign-off",
+      "scope": "acme",
+      "status": "approved",
+      "approved_at": "2026-03-20T12:00:00Z",
+      "decision_kinds": [
+        "release_sign_off"
+      ],
+      "rule": "Recommend signing off when the release report says the item is released on a named build and nothing else in the case contradicts it. Without a contradiction the report is sufficient, so do not ask for separate confirmation. Abstain when the report is missing, reports a failure or a rollback, names no build, or other evidence says a change for the item is not in that build."
+    }
+  ]
+}
