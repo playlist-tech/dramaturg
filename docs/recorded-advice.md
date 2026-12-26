@@ -14,6 +14,7 @@ dramaturg backtest --cases DIR --decisions FILE --attachments DIR --runner CMD -
 | `--cases DIR` | Every question in the cohort, including those nobody assessed. |
 | `--decisions FILE` | What each person chose, exported after they decided. |
 | `--attachments DIR` | The `NAME.attachment.json` files written when each question was assessed, and the snapshot each was assessed on as `NAME.case.json`. |
+| `--match-asked-person` | With `--attachments`, require the recipient key to match the resolved decision's `asked_person_id`. |
 | `--runner CMD` | Used only to compare a free-text recommendation with the person's answer. |
 
 `--attachments` cannot be combined with `--playbook` or `--counterfactual`. The rules that
@@ -30,6 +31,25 @@ same terms as `assess` accepts them.
 3. **Export.** Later, export the cohort's cases and the recorded decisions.
 4. **Score.** Run `backtest --attachments` over the whole cohort.
 5. **Report.** Run `report` on the results.
+
+## Check the recipient after reassignment
+
+If you use the pending `asked_person_id` as the `assess --bind-to` key, pass
+`--match-asked-person` when scoring. For example, one person can receive advice and
+then hand the question to someone who decides before the next assessment. Even a single
+saved attempt needs a recipient check in that situation.
+
+```sh
+dramaturg backtest --cases cohort --decisions decisions.json \
+  --attachments attempts --match-asked-person --runner CMD --out checked-results
+```
+
+Use the same stable opaque IDs across exports. The scorer compares the scoped digest
+of the resolved ID with the attachment. The ID must follow the same
+[key format](attachments.md#save-one-assessment) as `--bind-to`. Use a new results
+directory when changing modes. Hosts with separate keys for delivery and decisions
+can omit this flag and verify their mapping independently. A match cannot establish
+that the person saw the advice.
 
 ## Which advice is scored
 
@@ -50,6 +70,7 @@ there is no advice to score:
 | `advice_after_decision` | Every attachment was assessed at or after the decision. |
 | `invalid_advice` | The attachment does not match its snapshot, or the snapshot is not this question. |
 | `recipient_changed` | Attachments assessed before the decision were bound to different recipients. |
+| `recipient_unverified` | With `--match-asked-person`, the resolved recipient ID is absent, invalid or does not match the binding. |
 
 ## What the results say
 

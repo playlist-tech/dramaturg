@@ -184,4 +184,59 @@ func TestAnAssessmentBoundToARecipientIsScoredOnceThePersonDecides(t *testing.T)
 	if !strings.Contains(readBacktestFile(t, filepath.Join(dir, "runs.jsonl")), plan["run_id"].(string)) {
 		t.Error("the result does not name the assessment run")
 	}
+	checked := filepath.Join(dir, "checked")
+	if code := run([]string{"backtest", "--cases", cohort, "--decisions", decisions, "--attachments", pilot, "--match-asked-person", "--runner", "false",
+		"--out", filepath.Join(checked, "results")}, &stdout, &stderr); code != 1 {
+		t.Fatalf("missing asked_person_id: exit %d %s", code, stderr.String())
+	}
+	if result := backtestResult(t, checked, "plan"); result["failure"] != "recipient_unverified" {
+		t.Fatalf("missing recipient: %v", result)
+	}
+}
+
+func TestMatchAskedPersonChecksTheDecisionEvenWithOnlyOneRecipientInTheArchive(t *testing.T) {
+	dir := t.TempDir()
+	attempts := t.TempDir()
+	saveAssessment(t, attempts, "export", "export", "owner-a", "run-export", "2026-02-01T09:09:00Z", format.Advice{Verdict: "recommend", RecommendedOption: "approve"})
+	saveAssessment(t, attempts, "late", "export", "owner-b", "run-late", "2026-02-01T09:10:00Z", format.Advice{Verdict: "recommend", RecommendedOption: "hold"})
+	saveAssessment(t, attempts, "rollout", "rollout", "owner-b", "run-rollout", "2026-02-01T09:20:00Z", format.Advice{Verdict: "recommend", RecommendedOption: "hold"})
+	saveAssessment(t, attempts, "retention", "retention", "owner-a", "run-retention", "2026-02-02T10:16:00Z", format.Advice{Verdict: "recommend", RecommendedAnswer: "Keep them for two weeks."})
+	if code, msg := replayFixtures(t, dir, "false", "--attachments", attempts, "--match-asked-person"); code != 1 {
+		t.Fatalf("exit %d: %s", code, msg)
+	}
+	if result := backtestResult(t, dir, "export"); result["agreed"] != true || result["run_id"] != "run-export" {
+		t.Fatalf("matching recipient: %v", result)
+	}
+	for _, id := range []string{"rollout", "retention"} {
+		result := backtestResult(t, dir, id)
+		if result["failure"] != "recipient_unverified" || result["status"] != "failed" || result["agreed"] != nil || result["advice"] != nil || result["run_id"] != nil || result["judge_run_id"] != nil {
+			t.Errorf("wrong recipient: %v", result)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "runs.jsonl")); !os.IsNotExist(err) {
+		t.Fatal("runner invoked")
+	}
+	var out, stderr bytes.Buffer
+	if code := run([]string{"report", "--results", filepath.Join(dir, "results"), "--min-cases", "1"}, &out, &stderr); code != 0 || !strings.Contains(out.String(), "| `recipient_unverified` | 2 |") {
+		t.Fatalf("missing recipient failures: %s %s", out.String(), stderr.String())
+	}
+}
+
+func TestMatchAskedPersonRequiresRecordedAdvice(t *testing.T) {
+	if code, msg := replayFixtures(t, t.TempDir(), "false", "--match-asked-person"); code != 2 || !strings.Contains(msg, "--attachments") {
+		t.Fatalf("exit %d: %s", code, msg)
+	}
+}
+
+func TestChangingRecipientCheckCannotResumeUncheckedAdvice(t *testing.T) {
+	dir, attempts := recordedFixtures(t)
+	if code, _ := replayFixtures(t, dir, "false", "--attachments", attempts); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if backtestResult(t, dir, "export")["status"] != "exact" {
+		t.Fatal("expected completed result with independent keys")
+	}
+	if code, msg := replayFixtures(t, dir, "false", "--attachments", attempts, "--match-asked-person", "--resume"); code != 1 || !strings.Contains(msg, "inputs changed") {
+		t.Fatalf("exit %d: %s", code, msg)
+	}
 }
