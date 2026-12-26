@@ -80,16 +80,22 @@ type PendingHTTPRequest struct {
 	Options           PendingOptions
 }
 
+type PendingHold struct {
+	Since     string `json:"since"`
+	RevisitAt string `json:"revisit_at"`
+}
+
 type PendingEntry struct {
-	Scope         string `json:"scope"`
-	CaseID        string `json:"case_id"`
-	CaseRevision  string `json:"case_revision"`
-	DecisionKind  string `json:"decision_kind"`
-	AskedAt       string `json:"asked_at"`
-	AskedPersonID string `json:"asked_person_id,omitempty"`
-	CaseFile      string `json:"case_file"`
-	ItemID        string `json:"item_id,omitempty"`
-	FlagID        string `json:"flag_id,omitempty"`
+	Scope         string       `json:"scope"`
+	CaseID        string       `json:"case_id"`
+	CaseRevision  string       `json:"case_revision"`
+	DecisionKind  string       `json:"decision_kind"`
+	AskedAt       string       `json:"asked_at"`
+	AskedPersonID string       `json:"asked_person_id,omitempty"`
+	CaseFile      string       `json:"case_file"`
+	Hold          *PendingHold `json:"hold,omitempty"`
+	ItemID        string       `json:"item_id,omitempty"`
+	FlagID        string       `json:"flag_id,omitempty"`
 }
 
 type PendingManifest struct {
@@ -631,6 +637,17 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 		entry    PendingEntry
 	}
 
+	var asOfTime time.Time
+	var hasAsOfTime bool
+	if asOf != "" {
+		parsedAsOf, err := format.ParseRFC3339DateTime(asOf)
+		if err != nil {
+			return Summary{}, err
+		}
+		asOfTime = parsedAsOf.UTC()
+		hasAsOfTime = true
+	}
+
 	var encoded []encodedPendingCase
 	seenFiles := make(map[string]bool, len(pendingRecords))
 	var chEnriched, chNotFound, chUnavailable, chOutOfScope, chCapped int
@@ -687,6 +704,9 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 			AskedAt:       rec.caseDoc.AskedAt,
 			AskedPersonID: dig.opaquePersonID(rec.askedOwner),
 			CaseFile:      filename,
+		}
+		if hasAsOfTime {
+			entry.Hold = activePendingHoldAt(rec.waits, asOfTime)
 		}
 		if !opts.Redact {
 			entry.ItemID = trimBlank(rec.itemID)
@@ -1015,6 +1035,126 @@ type exportedRecord struct {
 	targets       codeHostTargets
 }
 
+type trackedWaitInterval struct {
+	since   time.Time
+	until   time.Time
+	cleared bool
+}
+
+func appendTrackedWait(waits []trackedWaitInterval, since, revisitAt time.Time) []trackedWaitInterval {
+	since = since.UTC()
+	revisitAt = revisitAt.UTC()
+	if len(waits) > 0 && !waits[len(waits)-1].cleared {
+		last := &waits[len(waits)-1]
+		if since.Before(last.until) {
+			last.until = since
+		}
+		last.cleared = true
+		if !last.until.After(last.since) {
+			waits = waits[:len(waits)-1]
+		}
+	}
+	if !revisitAt.After(since) {
+		return waits
+	}
+	return append(waits, trackedWaitInterval{
+		since: since,
+		until: revisitAt,
+	})
+}
+
+func clearTrackedWait(waits []trackedWaitInterval, clearAt time.Time) []trackedWaitInterval {
+	if len(waits) == 0 || waits[len(waits)-1].cleared {
+		return waits
+	}
+	clearUTC := clearAt.UTC()
+	last := &waits[len(waits)-1]
+	if clearUTC.Before(last.until) {
+		last.until = clearUTC
+	}
+	last.cleared = true
+	if !last.until.After(last.since) {
+		return waits[:len(waits)-1]
+	}
+	return waits
+}
+
+func coalesceWaitIntervals(groups ...[]trackedWaitInterval) []trackedWaitInterval {
+	var all []trackedWaitInterval
+	for _, g := range groups {
+		for _, w := range g {
+			if w.until.After(w.since) {
+				all = append(all, trackedWaitInterval{
+					since:   w.since.UTC(),
+					until:   w.until.UTC(),
+					cleared: true,
+				})
+			}
+		}
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	slices.SortFunc(all, func(a, b trackedWaitInterval) int {
+		if c := a.since.Compare(b.since); c != 0 {
+			return c
+		}
+		return a.until.Compare(b.until)
+	})
+	merged := all[:1]
+	for _, cur := range all[1:] {
+		last := &merged[len(merged)-1]
+		if !cur.since.After(last.until) {
+			if cur.until.After(last.until) {
+				last.until = cur.until
+			}
+			continue
+		}
+		merged = append(merged, cur)
+	}
+	return merged
+}
+
+func resolvedHoldIntervals(askedAt, decidedAt time.Time, groups ...[]trackedWaitInterval) []decisions.Hold {
+	askedUTC := askedAt.UTC()
+	decidedUTC := decidedAt.UTC()
+	if !decidedUTC.After(askedUTC) {
+		return nil
+	}
+	merged := coalesceWaitIntervals(groups...)
+	var out []decisions.Hold
+	for _, w := range merged {
+		since := w.since
+		if since.Before(askedUTC) {
+			since = askedUTC
+		}
+		until := w.until
+		if until.After(decidedUTC) {
+			until = decidedUTC
+		}
+		if until.After(since) {
+			out = append(out, decisions.Hold{
+				Since: since,
+				Until: until,
+			})
+		}
+	}
+	return out
+}
+
+func activePendingHoldAt(merged []trackedWaitInterval, asOf time.Time) *PendingHold {
+	asOfUTC := asOf.UTC()
+	for _, w := range merged {
+		if !asOfUTC.Before(w.since) && asOfUTC.Before(w.until) {
+			return &PendingHold{
+				Since:     w.since.UTC().Format(time.RFC3339Nano),
+				RevisitAt: w.until.UTC().Format(time.RFC3339Nano),
+			}
+		}
+	}
+	return nil
+}
+
 type pendingExportedRecord struct {
 	seq           int64
 	rawWorkstream string
@@ -1023,6 +1163,7 @@ type pendingExportedRecord struct {
 	askedOwner    string
 	caseDoc       format.Case
 	targets       codeHostTargets
+	waits         []trackedWaitInterval
 }
 
 type priorSendBack struct {
@@ -1113,6 +1254,7 @@ type itemState struct {
 	priorAsks           []priorAnsweredAsk
 	pendingPlan         *pendingProposal
 	pendingAmend        *pendingProposal
+	waits               []trackedWaitInterval
 	terminalAtSeq       int64
 	lastApprovedPlanIdx int
 	decisionIndices     []int
@@ -1131,6 +1273,7 @@ type sliceState struct {
 	parkedHeld    bool
 	droppedReason string
 	droppedAtSeq  int64
+	waits         []trackedWaitInterval
 	review        *sliceReviewState
 }
 
@@ -1315,6 +1458,27 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 		if redact {
 			answerValue = dig.placeholder("answer", answerValue)
 		}
+		var askItem *itemState
+		var askSlice *sliceState
+		switch open.subject.Kind {
+		case "item":
+			askItem = items[open.subject.ID]
+		case "slice":
+			askSlice = slicesByID[open.subject.ID]
+			if askSlice != nil && askSlice.itemID != "" {
+				askItem = items[askSlice.itemID]
+			}
+		}
+		if askItem == nil && trimBlank(open.itemID) != "" {
+			askItem = items[open.itemID]
+		}
+		var waitGroups [][]trackedWaitInterval
+		if askItem != nil && len(askItem.waits) > 0 {
+			waitGroups = append(waitGroups, askItem.waits)
+		}
+		if askSlice != nil && len(askSlice.waits) > 0 {
+			waitGroups = append(waitGroups, askSlice.waits)
+		}
 		dec := decisions.Decision{
 			Scope:         open.caseDoc.Scope,
 			CaseID:        open.caseDoc.ID,
@@ -1324,6 +1488,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			Answer:        answerValue,
 			AskedPersonID: dig.opaquePersonID(askedOwner),
 			HumanWait:     decidedAt.Sub(open.askedAt).String(),
+			Holds:         resolvedHoldIntervals(open.askedAt, decidedAt, waitGroups...),
 			Outcome:       "unknown",
 		}
 		idx := len(records)
@@ -1379,6 +1544,10 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			Evidence: prop.evidence,
 		}
 		wait := decidedAt.Sub(prop.askedAt).String()
+		var itemWaits [][]trackedWaitInterval
+		if it != nil && len(it.waits) > 0 {
+			itemWaits = append(itemWaits, it.waits)
+		}
 		dec := decisions.Decision{
 			Scope:         scope,
 			CaseID:        caseID,
@@ -1388,6 +1557,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			OptionID:      optionID,
 			AskedPersonID: dig.opaquePersonID(prop.askedOwner),
 			HumanWait:     wait,
+			Holds:         resolvedHoldIntervals(prop.askedAt, decidedAt, itemWaits...),
 			Outcome:       "unknown",
 		}
 		idx := len(records)
@@ -2154,6 +2324,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 				records[it.lastApprovedPlanIdx].decision.Source = "automatic"
 				records[it.lastApprovedPlanIdx].decision.AskedPersonID = ""
 				records[it.lastApprovedPlanIdx].decision.HumanWait = ""
+				records[it.lastApprovedPlanIdx].decision.Holds = nil
 			}
 
 		case "plan_declined":
@@ -3195,6 +3366,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 				records[idx].decision.Source = "automatic"
 				records[idx].decision.AskedPersonID = ""
 				records[idx].decision.HumanWait = ""
+				records[idx].decision.Holds = nil
 			}
 			if it := items[p.ItemID]; it != nil && p.FlagID != "" {
 				it.priorAsks = slices.DeleteFunc(it.priorAsks, func(a priorAnsweredAsk) bool {
@@ -3338,6 +3510,59 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 				}
 				markItemOutcome(p.ItemID, ev.Seq, "", "clean", true)
 			}
+
+		case "flow_wait_annotated":
+			var p struct {
+				Subject subjectPayload `json:"subject"`
+				Wait    *struct {
+					At        time.Time `json:"at"`
+					RevisitAt time.Time `json:"revisit_at"`
+				} `json:"wait"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if p.Wait == nil || p.Wait.RevisitAt.IsZero() {
+				return nil, fmt.Errorf("event seq %d (%s): missing wait or revisit_at", ev.Seq, ev.Type)
+			}
+			since := p.Wait.At
+			if since.IsZero() {
+				since = ev.At
+			}
+			targetID := trimBlank(p.Subject.ID)
+			if targetID == "" {
+				continue
+			}
+			switch p.Subject.Kind {
+			case "item":
+				it := ensureItem(targetID)
+				it.waits = appendTrackedWait(it.waits, since, p.Wait.RevisitAt)
+			case "slice":
+				sl := ensureSlice(targetID, "")
+				sl.waits = appendTrackedWait(sl.waits, since, p.Wait.RevisitAt)
+			}
+
+		case "flow_wait_cleared":
+			var p struct {
+				Subject subjectPayload `json:"subject"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			targetID := trimBlank(p.Subject.ID)
+			if targetID == "" {
+				continue
+			}
+			switch p.Subject.Kind {
+			case "item":
+				if it := items[targetID]; it != nil {
+					it.waits = clearTrackedWait(it.waits, ev.At)
+				}
+			case "slice":
+				if sl := slicesByID[targetID]; sl != nil {
+					sl.waits = clearTrackedWait(sl.waits, ev.At)
+				}
+			}
 		}
 	}
 
@@ -3405,6 +3630,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					Evidence: evidence,
 				},
 				targets: targets,
+				waits:   coalesceWaitIntervals(it.waits),
 			})
 		}
 	}
@@ -3456,6 +3682,13 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 		if askedOwner == "" && it != nil {
 			askedOwner = trimBlank(it.owner)
 		}
+		var pendingWaitGroups [][]trackedWaitInterval
+		if it != nil && len(it.waits) > 0 {
+			pendingWaitGroups = append(pendingWaitGroups, it.waits)
+		}
+		if sl != nil && len(sl.waits) > 0 {
+			pendingWaitGroups = append(pendingWaitGroups, sl.waits)
+		}
 		pending = append(pending, pendingExportedRecord{
 			seq:           open.seq,
 			rawWorkstream: open.rawWorkstream,
@@ -3464,6 +3697,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			askedOwner:    askedOwner,
 			caseDoc:       caseDoc,
 			targets:       askTargets,
+			waits:         coalesceWaitIntervals(pendingWaitGroups...),
 		})
 	}
 

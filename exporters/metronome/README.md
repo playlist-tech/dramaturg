@@ -18,7 +18,9 @@ import this package and opens no network connections.
 - As-of isolation: each `*.case.json` snapshot contains only state that existed at the
   sequence number when the question was asked — never later edits, reviews, policy changes,
   deploy reports or answers. The chosen answer, who was asked (recorded as an opaque
-  per-export HMAC-SHA256 `person-...` digest), observed `human_wait` and later follow-up
+  per-export HMAC-SHA256 `person-...` digest), observed gross `human_wait`, documented
+  `holds` (`[{"since", "until"}]` from `flow_wait_annotated` / `flow_wait_cleared` clipped
+  to `[asked_at, decided_at]`, with no free-text reason or author) and later follow-up
   `outcome` (`clean`, `reopened`, `reverted` or `unknown`) are written only to the separate
   `--decisions-out` file.
 
@@ -176,7 +178,9 @@ go run ./cmd/dramaturg-metronome-export \
   `as_of` and `seq`-ordered `pending` entries (`scope`, `case_id`, `case_revision`,
   `decision_kind`, `asked_at`, `asked_person_id` as an opaque `person-...` HMAC digest suitable
   for `dramaturg assess --bind-to` and repeatable across polls when `--key-env` is set,
-  `case_file`, plus `item_id` and `flag_id` when `--redact` is off).
+  `case_file`, optional `hold: {"since", "revisit_at"}` when a `flow_wait_annotated` hold is
+  in force on the question's slice or parent item at `as_of` without altering `*.case.json`,
+  plus `item_id` and `flag_id` when `--redact` is off).
 - When binding to the pending `asked_person_id`, use the same `--key-env` secret for the
   pending and resolved exports. Pass the opaque ID to `--bind-to`. Keep the secret with
   the exporter. Score with [`backtest --attachments DIR --match-asked-person`](../../docs/recorded-advice.md#check-the-recipient-after-reassignment)

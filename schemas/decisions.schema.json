@@ -28,6 +28,19 @@
             "pattern": "\\S",
             "description": "Observed, nonnegative Go duration. Omit if unknown or automatic."
           },
+          "holds": {
+            "type": "array",
+            "description": "Sorted, non-overlapping documented hold intervals within [asked_at, decided_at].",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["since", "until"],
+              "properties": {
+                "since": { "type": "string", "format": "date-time" },
+                "until": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
           "outcome": {
             "type": "string",
             "enum": ["clean", "reopened", "reverted", "rolled_back", "unknown"]
@@ -41,7 +54,8 @@
         "then": {
           "allOf": [
             { "not": { "required": ["asked_person_id"] } },
-            { "not": { "required": ["human_wait"] } }
+            { "not": { "required": ["human_wait"] } },
+            { "not": { "required": ["holds"] } }
           ]
         }
       }
