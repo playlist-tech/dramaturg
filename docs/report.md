@@ -28,6 +28,17 @@ with recorded choices. Its Markdown heading identifies the simulation and its JS
 `counterfactual: true`. Report historical and simulated results in separate directories.
 The reader rejects a directory mixing both modes.
 
+## Recorded advice
+
+Results from [scoring recorded advice](recorded-advice.md) are headed as recorded advice, and
+the JSON report has `recorded_advice: true`. Agreement then means the person chose what the
+advice already said. Keep these results in their own directory. The reader rejects a directory
+that mixes them with replays or simulations.
+
+Runner time is not measured for recorded advice, because scoring does not assess a case
+again. Every case is counted as not run. Pass the pilot's run records with `--records` to see
+what the assessments cost.
+
 ## Agreement by decision kind
 
 Each case lands in exactly one group, and the groups add up to the cases of the kind.

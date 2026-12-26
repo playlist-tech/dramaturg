@@ -23,11 +23,12 @@ func runBacktest(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("backtest", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var cfg backtest.Config
-	var bookPath, runner, recordPath, label string
+	var bookPath, runner, recordPath, label, attachments string
 	var timeout time.Duration
 	var passEnv nameList
 	fs.StringVar(&bookPath, "playbook", "", "shared playbook file")
 	fs.BoolVar(&cfg.Counterfactual, "counterfactual", false, "simulate a policy approved after the ask")
+	fs.StringVar(&attachments, "attachments", "", "directory of *.attachment.json advice recorded before each decision")
 	fs.StringVar(&cfg.CasesDir, "cases", "", "directory of *.case.json snapshots")
 	fs.StringVar(&cfg.DecisionsFile, "decisions", "", "held-out decisions")
 	fs.StringVar(&cfg.OutDir, "out", "", "private result directory")
@@ -38,7 +39,7 @@ func runBacktest(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&label, "runner-label", "", "name for the runner in run records")
 	fs.DurationVar(&timeout, "timeout", defaultAssessTimeout, "time limit per runner call")
 	fs.Var(&passEnv, "runner-env", "name of an environment variable to pass to the runner")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || cfg.CasesDir == "" || cfg.DecisionsFile == "" || cfg.OutDir == "" || strings.TrimSpace(runner) == "" || timeout <= 0 || cfg.Jobs < 1 || (cfg.Counterfactual && bookPath == "") {
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || cfg.CasesDir == "" || cfg.DecisionsFile == "" || cfg.OutDir == "" || strings.TrimSpace(runner) == "" || timeout <= 0 || cfg.Jobs < 1 || (cfg.Counterfactual && bookPath == "") || (attachments != "" && bookPath != "") {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
@@ -48,6 +49,12 @@ func runBacktest(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	cfg.Playbook = book
+	if attachments != "" {
+		if cfg.Recorded, err = loadAttachments(attachments); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	cfg.RecordFile, _, _ = record.Location(recordPath, os.LookupEnv)
 	contract, _ := json.Marshal([]any{assess.ContractDigest(), runner, label, passEnv, timeout})
 	cfg.Contract = record.Digest(contract)
