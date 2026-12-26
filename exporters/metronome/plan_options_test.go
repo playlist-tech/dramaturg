@@ -347,21 +347,91 @@ func TestAmendStartedImportedClaimantAndUpdatedItemsKeepSendBackOption(t *testin
 		}
 	}
 
-	badDecline := []metronome.Event{
-		{Seq: 1, ID: "B1", Type: "workstream_created", At: ts("2026-04-12T10:00:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
-		{Seq: 2, ID: "B2", Type: "item_added", At: ts("2026-04-12T10:01:00Z"), Data: mustRawJSON(t, map[string]any{
-			"workstream": "acme", "item_id": "I_BAD", "title": "Backlog plan illegally declined", "owner": "pat@example.com",
+	midProposalUpdate := []metronome.Event{
+		{Seq: 1, ID: "U1", Type: "workstream_created", At: ts("2026-04-12T10:00:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
+		{Seq: 2, ID: "U2", Type: "item_added", At: ts("2026-04-12T10:01:00Z"), Data: mustRawJSON(t, map[string]any{
+			"workstream": "acme", "item_id": "I_MID", "title": "Started item updated while proposal pending", "started": "Active", "owner": "pat@example.com",
 			"slices": []map[string]any{{"title": "S1", "repo": "acme/app"}},
 		})},
-		{Seq: 3, ID: "B3", Type: "plan_proposed", At: ts("2026-04-12T10:02:00Z"), Data: mustRawJSON(t, map[string]any{
-			"item_id": "I_BAD", "source": "backlog", "slices": []map[string]any{{"title": "S1", "repo": "acme/app"}},
+		{Seq: 3, ID: "U3", Type: "plan_proposed", At: ts("2026-04-12T10:02:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_MID", "source": "hand", "slices": []map[string]any{{"title": "S1", "repo": "acme/app"}},
 		})},
-		{Seq: 4, ID: "B4", Type: "plan_declined", At: ts("2026-04-12T10:03:00Z"), Data: mustRawJSON(t, map[string]any{
-			"item_id": "I_BAD", "revision": 3, "reason": "Impossible decline",
+		{Seq: 4, ID: "U4", Type: "item_updated", At: ts("2026-04-12T10:03:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_MID", "title": "Started item updated while proposal pending",
+		})},
+		{Seq: 5, ID: "U5", Type: "plan_approved", At: ts("2026-04-12T10:04:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_MID", "revision": 3, "confirmed_tier": 1, "slice_ids": []string{"I_MID.1"},
 		})},
 	}
-	badDir := t.TempDir()
-	if _, err := metronome.ExportEvents(badDecline, metronome.Options{Workstream: "acme"}, filepath.Join(badDir, "cases"), filepath.Join(badDir, "decisions.json")); err == nil {
-		t.Fatal("expected ExportEvents to reject plan_declined on a backlog-authored plan without send_back option")
+	midPendDir := t.TempDir()
+	if _, err := metronome.ExportPendingEvents(midProposalUpdate[:4], metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: key},
+	}, filepath.Join(midPendDir, "cases"), ""); err != nil {
+		t.Fatal(err)
+	}
+	midResDir := t.TempDir()
+	if _, err := metronome.ExportEvents(midProposalUpdate, metronome.Options{
+		Workstream: "acme", Key: key,
+	}, filepath.Join(midResDir, "cases"), filepath.Join(midResDir, "decisions.json")); err != nil {
+		t.Fatal(err)
+	}
+	midPendCase, err := format.ReadCaseFile(filepath.Join(midPendDir, "cases", "plan-I_MID-seq-3.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	midResCase, err := format.ReadCaseFile(filepath.Join(midResDir, "cases", "plan-I_MID-seq-3.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := optionIDs(midPendCase); !reflect.DeepEqual(got, []string{"approve", "send_back"}) {
+		t.Fatalf("pending mid-proposal update options = %v, want [approve send_back]", got)
+	}
+	if got := optionIDs(midResCase); !reflect.DeepEqual(got, []string{"approve", "send_back"}) {
+		t.Fatalf("resolved mid-proposal update options = %v, want [approve send_back]", got)
+	}
+
+	historicalDecline := []metronome.Event{
+		{Seq: 1, ID: "B1", Type: "workstream_created", At: ts("2026-04-12T10:10:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
+		{Seq: 2, ID: "B2", Type: "item_added", At: ts("2026-04-12T10:11:00Z"), Data: mustRawJSON(t, map[string]any{
+			"workstream": "acme", "item_id": "I_HIST_DECL", "title": "Historical host allowed decline on backlog plan", "owner": "pat@example.com",
+			"slices": []map[string]any{{"title": "S1", "repo": "acme/app"}},
+		})},
+		{Seq: 3, ID: "B3", Type: "plan_proposed", At: ts("2026-04-12T10:12:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_HIST_DECL", "source": "backlog", "slices": []map[string]any{{"title": "S1", "repo": "acme/app"}},
+		})},
+		{Seq: 4, ID: "B4", Type: "plan_declined", At: ts("2026-04-12T10:13:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_HIST_DECL", "revision": 3, "reason": "Older host decline",
+		})},
+		{Seq: 5, ID: "B5", Type: "item_added", At: ts("2026-04-12T10:14:00Z"), Data: mustRawJSON(t, map[string]any{
+			"workstream": "acme", "item_id": "I_LATER_OPEN", "title": "Current open backlog plan", "owner": "pat@example.com",
+			"slices": []map[string]any{{"title": "S2", "repo": "acme/app"}},
+		})},
+		{Seq: 6, ID: "B6", Type: "plan_proposed", At: ts("2026-04-12T10:15:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_LATER_OPEN", "source": "backlog", "slices": []map[string]any{{"title": "S2", "repo": "acme/app"}},
+		})},
+	}
+	histResDir := t.TempDir()
+	if _, err := metronome.ExportEvents(historicalDecline, metronome.Options{Workstream: "acme", Key: key}, filepath.Join(histResDir, "cases"), filepath.Join(histResDir, "decisions.json")); err != nil {
+		t.Fatalf("expected historical plan_declined not to abort ExportEvents: %v", err)
+	}
+	histDeclCase, err := format.ReadCaseFile(filepath.Join(histResDir, "cases", "plan-I_HIST_DECL-seq-3.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := optionIDs(histDeclCase); !reflect.DeepEqual(got, []string{"approve", "send_back"}) {
+		t.Fatalf("historical declined case options = %v, want [approve send_back]", got)
+	}
+	histPendDir := t.TempDir()
+	if _, err := metronome.ExportPendingEvents(historicalDecline, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: key},
+	}, filepath.Join(histPendDir, "cases"), ""); err != nil {
+		t.Fatalf("expected historical plan_declined not to abort ExportPendingEvents: %v", err)
+	}
+	laterPendCase, err := format.ReadCaseFile(filepath.Join(histPendDir, "cases", "plan-I_LATER_OPEN-seq-6.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := optionIDs(laterPendCase); !reflect.DeepEqual(got, []string{"approve"}) {
+		t.Fatalf("later pending backlog case options = %v, want [approve]", got)
 	}
 }

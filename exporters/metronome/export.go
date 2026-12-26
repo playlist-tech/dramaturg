@@ -1190,6 +1190,7 @@ type pendingProposal struct {
 	question       string
 	askedOwner     string
 	proposalSource string
+	canSendBack    bool
 	flagID         string
 	slices         []sliceSpecPayload
 	decisions      []planDecisionPayload
@@ -1308,15 +1309,8 @@ func (it *itemState) backlogAuthored() bool {
 	return it != nil && len(it.plannedSlices) > 0 && it.started == "" && !importedSliceSpecs(it.plannedSlices)
 }
 
-func (prop *pendingProposal) allowsSendBack(it *itemState) bool {
-	if prop == nil || prop.kind != "plan" {
-		return true
-	}
-	return !it.backlogAuthored() && prop.proposalSource != "backlog"
-}
-
-func proposalApprovalOptions(it *itemState, prop *pendingProposal) []format.Option {
-	if !prop.allowsSendBack(it) {
+func proposalApprovalOptions(canSendBack bool) []format.Option {
+	if !canSendBack {
 		return []format.Option{
 			{ID: "approve", Label: "Approve plan"},
 		}
@@ -1628,9 +1622,6 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		if decidedAt.Before(prop.askedAt) {
 			return -1, fmt.Errorf("event seq %d: decision timestamp %s predates proposal timestamp %s", decidedSeq, decidedAt.UTC().Format(time.RFC3339Nano), prop.askedAt.UTC().Format(time.RFC3339Nano))
 		}
-		if optionID == "send_back" && !prop.allowsSendBack(it) {
-			return -1, fmt.Errorf("event seq %d: backlog-authored plan proposal for %q does not accept send_back", decidedSeq, prop.itemID)
-		}
 		scope := formatScope(prop.rawWorkstream, redact, dig)
 		caseID := formatCaseID(prop.kind, prop.itemID, redact, dig)
 		revision := fmt.Sprintf("seq-%d", prop.seq)
@@ -1646,7 +1637,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			Question:      question,
 			Scope:         scope,
 			AskedAt:       prop.askedAt.UTC().Format(time.RFC3339Nano),
-			Options:       proposalApprovalOptions(it, prop),
+			Options:       proposalApprovalOptions(prop.canSendBack || optionID == "send_back"),
 			Evidence:      prop.evidence,
 		}
 		wait := decidedAt.Sub(prop.askedAt).String()
@@ -1922,9 +1913,11 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			if !planningRefresh {
 				it.after = cleanList(p.After)
 				it.prs = cleanList(p.PRs)
-				it.started = p.Started
-				if p.ImportedSlices != nil {
-					it.plannedSlices = slices.Clone(*p.ImportedSlices)
+				if ev.Type == "item_restored" || prevStatus == "ready" {
+					it.started = p.Started
+					if p.ImportedSlices != nil {
+						it.plannedSlices = slices.Clone(*p.ImportedSlices)
+					}
 				}
 			}
 			if ev.Type == "item_restored" {
@@ -2371,6 +2364,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				}
 				targets = snapshotCodeHostTargets(chScope, targetItem, nil, slicesByID, p.Slices, defaultQuestion, unredacted)
 			}
+			canSendBack := kind != "plan" || (!it.backlogAuthored() && proposalSource != "backlog")
 			prop := &pendingProposal{
 				kind:           kind,
 				seq:            ev.Seq,
@@ -2380,6 +2374,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				question:       defaultQuestion,
 				askedOwner:     askedOwner,
 				proposalSource: proposalSource,
+				canSendBack:    canSendBack,
 				slices:         slices.Clone(p.Slices),
 				decisions:      slices.Clone(p.Decisions),
 				evidence:       evidence,
@@ -3870,7 +3865,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 					Question:      question,
 					Scope:         scope,
 					AskedAt:       prop.askedAt.UTC().Format(time.RFC3339Nano),
-					Options:       proposalApprovalOptions(it, prop),
+					Options:       proposalApprovalOptions(prop.canSendBack),
 					Evidence:      evidence,
 				},
 				targets: targets,

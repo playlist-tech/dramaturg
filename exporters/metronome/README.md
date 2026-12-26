@@ -15,9 +15,14 @@ import this package and opens no network connections.
   auto-proposals of the item's non-imported slices, or any plan proposal — including a hand
   replacement — on an unstarted item whose backlog slices are non-empty and not all imported
   via `source_ref`; plan amendments, started items and imported child-item plans keep both
-  options). When posting advice to a Metronome recommendation endpoint, map Dramaturg's
-  `send_back` option ID to the host's `send-back` choice. Automatic approvals from a
-  workstream's plan gate are recorded with `source: "automatic"` and no human wait time.
+  options). Because affected cases keep their `seq-<proposal_seq>` `case_revision` while
+  changing `options` and `case_digest`, attachments recorded against an older two-option
+  export read as stale (`invalid_advice` when scored): reassess open affected cases after
+  upgrading, and keep an in-flight pilot pinned to one exporter build across its polls and
+  resolved cohort export. When posting advice to a Metronome recommendation endpoint, map
+  Dramaturg's `send_back` option ID to the host's `send-back` choice. Automatic approvals
+  from a workstream's plan gate are recorded with `source: "automatic"` and no human wait
+  time.
 - One `ask_<kind>` case for each ask answered by a person (or automatically accepted for
   deploy retry with `source: "automatic"` and no human wait time), including human refine
   confirmations accepted or sent back through the tracker CLI. Timed-out, open and
