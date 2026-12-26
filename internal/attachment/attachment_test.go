@@ -128,3 +128,13 @@ func TestRejectsInvalidAttachments(t *testing.T) {
 		t.Error("accepted oversized attachment")
 	}
 }
+
+func TestBindingCannotPairTwoDifferentQuestions(t *testing.T) {
+	c, advice := example(t, "fixed-option-plan")
+	other := c
+	other.Question = "A different question"
+	other.Playbook = append(other.Playbook, format.PlaybookEntry{ID: "extra", Scope: c.Scope, Rule: "Additional guidance"})
+	if _, err := Encode(c, other, advice, "one", "run-1", completed); err == nil {
+		t.Fatal("bound to a question the runner never saw")
+	}
+}
