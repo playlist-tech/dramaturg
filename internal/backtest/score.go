@@ -40,6 +40,9 @@ func initialResult(c format.Case, d decisions.Decision, err error) Result {
 		return r
 	}
 	r.Source, r.HumanWait, r.Outcome, r.ChosenOption = d.Source, d.HumanWait, d.Outcome, d.OptionID
+	for _, h := range d.Holds {
+		r.Holds = append(r.Holds, Hold{Since: h.SinceRFC3339(), Until: h.UntilRFC3339()})
+	}
 	return r
 }
 
@@ -88,6 +91,7 @@ func (it item) matches(r Result) bool {
 		r.CaseID != want.CaseID || r.CaseRevision != want.CaseRevision || r.Scope != want.Scope ||
 		r.DecisionKind != want.DecisionKind || r.BlockerKey != want.BlockerKey ||
 		r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||
+		!slices.Equal(r.Holds, want.Holds) ||
 		r.ChosenOption != want.ChosenOption || r.Counterfactual != want.Counterfactual ||
 		r.RecordedAdvice != want.RecordedAdvice || r.AdviceLead != want.AdviceLead ||
 		r.PlaybookDigest != want.PlaybookDigest || !slices.Equal(r.PlaybookIDs, want.PlaybookIDs) ||

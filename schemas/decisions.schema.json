@@ -30,7 +30,7 @@
           },
           "holds": {
             "type": "array",
-            "description": "Sorted, non-overlapping documented hold intervals within [asked_at, decided_at].",
+            "description": "Sorted, non-overlapping documented hold intervals within [asked_at, decided_at]. Together they cannot be longer than human_wait when it is given.",
             "items": {
               "type": "object",
               "additionalProperties": false,

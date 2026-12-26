@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
+	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
@@ -113,11 +114,14 @@ type RunnerTime struct {
 }
 
 type HumanWait struct {
-	Measured      int      `json:"measured"`
-	MedianSeconds *float64 `json:"median_seconds,omitempty"`
-	P90Seconds    *float64 `json:"p90_seconds,omitempty"`
-	NotApplicable int      `json:"not_applicable"`
-	Unknown       int      `json:"unknown"`
+	Measured                  int      `json:"measured"`
+	MedianSeconds             *float64 `json:"median_seconds,omitempty"`
+	P90Seconds                *float64 `json:"p90_seconds,omitempty"`
+	WithHold                  int      `json:"with_hold"`
+	OutsideHoldsMedianSeconds *float64 `json:"outside_holds_median_seconds,omitempty"`
+	OutsideHoldsP90Seconds    *float64 `json:"outside_holds_p90_seconds,omitempty"`
+	NotApplicable             int      `json:"not_applicable"`
+	Unknown                   int      `json:"unknown"`
 }
 
 type Usage struct {
@@ -213,6 +217,9 @@ func check(result backtest.Result) error {
 			return fmt.Errorf("human_wait %q is not a non-negative duration", result.HumanWait)
 		}
 	}
+	if _, err := held(result); err != nil {
+		return err
+	}
 	if result.DurationMS < 0 {
 		return errors.New("duration_ms is negative")
 	}
@@ -226,6 +233,35 @@ func check(result backtest.Result) error {
 		}
 	}
 	return nil
+}
+
+func held(result backtest.Result) (time.Duration, error) {
+	if len(result.Holds) == 0 {
+		return 0, nil
+	}
+	if result.Source != sourceHuman {
+		return 0, errors.New("holds need a decision by a person")
+	}
+	var total time.Duration
+	for i, hold := range result.Holds {
+		length, err := format.RFC3339Elapsed(hold.Since, hold.Until)
+		if err != nil || length <= 0 {
+			return 0, fmt.Errorf("holds[%d] is not an interval of RFC 3339 times with since before until", i)
+		}
+		if i > 0 {
+			if order, err := format.CompareRFC3339(result.Holds[i-1].Until, hold.Since); err != nil || order > 0 {
+				return 0, fmt.Errorf("holds[%d] starts before the previous hold ends", i)
+			}
+		}
+		total += length
+	}
+	if result.HumanWait == "" {
+		return 0, nil
+	}
+	if wait, err := time.ParseDuration(result.HumanWait); err != nil || total > wait {
+		return 0, errors.New("holds total more than human_wait")
+	}
+	return total, nil
 }
 
 func Build(results []backtest.Result, records []record.Run, minCases int) Report {
@@ -255,7 +291,7 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 	keyCases := map[string]int{}
 	failures := map[string]int{}
 	var durations []int64
-	var waits []float64
+	var waits, outside []float64
 	for _, result := range results {
 		report.Counterfactual = report.Counterfactual || result.Counterfactual
 		report.RecordedAdvice = report.RecordedAdvice || result.RecordedAdvice
@@ -295,6 +331,11 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 		case result.Source == sourceHuman && result.HumanWait != "":
 			if wait, err := time.ParseDuration(result.HumanWait); err == nil && wait >= 0 {
 				waits = append(waits, wait.Seconds())
+				pause, _ := held(result)
+				outside = append(outside, (wait - pause).Seconds())
+				if pause > 0 {
+					report.HumanWait.WithHold++
+				}
 			} else {
 				report.HumanWait.Unknown++
 			}
@@ -332,6 +373,12 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 		median := middle(waits)
 		p90 := waits[nearestRank(len(waits), 0.9)]
 		report.HumanWait.MedianSeconds, report.HumanWait.P90Seconds = &median, &p90
+	}
+	if report.HumanWait.WithHold > 0 {
+		slices.Sort(outside)
+		median := middle(outside)
+		p90 := outside[nearestRank(len(outside), 0.9)]
+		report.HumanWait.OutsideHoldsMedianSeconds, report.HumanWait.OutsideHoldsP90Seconds = &median, &p90
 	}
 	if records != nil {
 		report.Usage = usage(results, records)

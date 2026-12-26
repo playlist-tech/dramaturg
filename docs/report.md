@@ -135,7 +135,12 @@ These cover every case, whatever its wait.
 - **How long decisions waited on a person.** Median and 90th percentile of the measured waits.
   A decision that was made automatically has no wait: it is counted as not applicable and is
   never treated as zero. A decision by a person whose wait was not recorded is counted as not
-  known.
+  known. When the decisions file carries documented hold intervals, where the host recorded
+  that a question was deliberately held, the report adds the median and 90th percentile of
+  the wait outside those holds and the number of decisions that had one. Only documented holds
+  are subtracted: a question held without a record counts in full, and nothing is inferred
+  from an abstention or a dependency. Held time is not time saved. `--min-human-wait` uses
+  the full wait.
 - **Usage from run records.** With `--records`, input tokens, output tokens and cost summed
   over the runs the results name, with the number of runs that reported each figure. A run
   that reported nothing adds nothing; it is not counted as free. A figure no run reported is

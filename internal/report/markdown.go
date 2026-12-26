@@ -84,6 +84,11 @@ func Markdown(report Report) []byte {
 		fmt.Fprintf(&b, "Median %s, 90th percentile %s, over %s.\n",
 			seconds(*w.MedianSeconds), seconds(*w.P90Seconds), plural(w.Measured, "measured decision"))
 	}
+	if w.OutsideHoldsMedianSeconds != nil {
+		fmt.Fprintf(&b, "\nOutside documented holds: median %s, 90th percentile %s. %d of %s had a documented hold.\n",
+			seconds(*w.OutsideHoldsMedianSeconds), seconds(*w.OutsideHoldsP90Seconds), w.WithHold, plural(w.Measured, "measured decision"))
+		b.WriteString("Only holds the host recorded are subtracted. A question held without a record counts in full.\n")
+	}
 	fmt.Fprintf(&b, "\nNot applicable (decided automatically): %d. Wait not known: %d.\n", w.NotApplicable, w.Unknown)
 
 	if u := report.Usage; u != nil {
