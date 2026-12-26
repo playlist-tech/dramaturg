@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/playlist-tech/dramaturg/internal/assess"
 	"github.com/playlist-tech/dramaturg/internal/format"
+	"github.com/playlist-tech/dramaturg/internal/playbook"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
@@ -31,9 +31,10 @@ func (l *nameList) Set(value string) error {
 func runAssess(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("assess", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var casePath, runner, outPath, workDir, recordPath, runnerLabel string
+	var bookPath, casePath, runner, outPath, workDir, recordPath, runnerLabel string
 	var timeout time.Duration
 	var passEnv nameList
+	fs.StringVar(&bookPath, "playbook", "", "shared playbook file")
 	fs.StringVar(&casePath, "case", "", "path to case JSON file")
 	fs.StringVar(&runner, "runner", "", "command that reads the prompt and returns advice")
 	fs.StringVar(&outPath, "out", "", "path to write the advice to")
@@ -48,6 +49,11 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	book, err := loadPlaybook(bookPath, recordPath, outPath, workDir)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	started := time.Now()
 	run := record.Run{
 		RunID:          record.NewRunID(),
@@ -64,14 +70,17 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 		PassEnv: passEnv,
 		WorkDir: workDir,
 		Stderr:  stderr,
-	}, casePath, outPath, &run, stdout, stderr)
+	}, book, casePath, outPath, &run, stdout, stderr)
 	run.DurationMS = time.Since(started).Milliseconds()
 	appendRecord(recordPath, run, stderr)
 	return code
 }
 
-func assessCase(ctx context.Context, req assess.Request, casePath, outPath string, run *record.Run, stdout, stderr io.Writer) int {
+func assessCase(ctx context.Context, req assess.Request, book playbook.Book, casePath, outPath string, run *record.Run, stdout, stderr io.Writer) int {
 	parsedCase, err := format.ReadCaseFile(casePath)
+	if err == nil {
+		parsedCase, err = book.Apply(parsedCase, playbook.Live)
+	}
 	if err != nil {
 		run.Outcome = record.OutcomeInvalidCase
 		fmt.Fprintln(stderr, err)
@@ -104,11 +113,7 @@ func invokeAssessment(ctx context.Context, req assess.Request, run *record.Run) 
 	run.Scope = parsedCase.Scope
 	run.DecisionKind = parsedCase.DecisionKind
 	run.CaseSchemaVersion = parsedCase.SchemaVersion
-	if len(parsedCase.Playbook) > 0 {
-		if playbook, err := json.Marshal(parsedCase.Playbook); err == nil {
-			run.PlaybookDigest = record.Digest(playbook)
-		}
-	}
+	run.PlaybookIDs, run.PlaybookDigest = playbook.Identity(parsedCase.Playbook)
 
 	result, err := assess.Run(ctx, req)
 	run.RunnerInvoked = result.RunnerInvoked

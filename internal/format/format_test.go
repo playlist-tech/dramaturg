@@ -107,7 +107,7 @@ func TestCaseValidationRejectsInvalidFieldsAndNamesEachField(t *testing.T) {
 		},
 		{
 			name:      "duplicate playbook ids",
-			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","decision_kind":"plan_approval","question":"Approve?","evidence":[],"playbook":[{"id":"p1","rule":"One"},{"id":"p1","rule":"Two"}]}`,
+			payload:   `{"schema_version":"v1","id":"c1","revision":"r1","scope":"acme","decision_kind":"plan_approval","question":"Approve?","evidence":[],"playbook":[{"id":"p1","rule":"One","scope":"acme"},{"id":"p1","rule":"Two","scope":"acme"}]}`,
 			wantField: "playbook[1].id",
 		},
 		{

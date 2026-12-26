@@ -21,6 +21,13 @@ The report holds counts, rates and timings. It never holds a question, an answer
 the text of a missing fact beyond its one-word label. A decision kind, option id or confidence
 level that is not a plain name (letters, digits and `._:/+-`) is shown as a digest of itself.
 
+## Policy simulations
+
+A [counterfactual backtest](playbooks.md) measures how advice under a different policy compares
+with recorded choices. Its Markdown heading identifies the simulation and its JSON report has
+`counterfactual: true`. Report historical and simulated results in separate directories.
+The reader rejects a directory mixing both modes.
+
 ## Agreement by decision kind
 
 Each case lands in exactly one group, and the groups add up to the cases of the kind.

@@ -13,10 +13,13 @@ import (
 
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
+	"github.com/playlist-tech/dramaturg/internal/playbook"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
 type Config struct {
+	Playbook                        playbook.Book
+	Counterfactual                  bool
 	Jobs                            int
 	CasesDir, DecisionsFile, OutDir string
 	RecordFile                      string
@@ -107,6 +110,10 @@ func prepare(cfg Config) ([]item, error) {
 	}
 	seen := make(map[[3]string]bool)
 	expected := make(map[string]bool)
+	mode := playbook.Historical
+	if cfg.Counterfactual {
+		mode = playbook.Counterfactual
+	}
 	var items []item
 	for _, entry := range entries {
 		stem, ok := strings.CutSuffix(entry.Name(), ".case.json")
@@ -121,6 +128,9 @@ func prepare(cfg Config) ([]item, error) {
 			return nil, errors.New("run records must be separate from cases and results")
 		}
 		c, readErr := format.ReadCaseFile(input)
+		if readErr == nil {
+			c, readErr = cfg.Playbook.Apply(c, mode)
+		}
 		if readErr != nil {
 			it.result = Result{SchemaVersion: format.SchemaVersionV1, Status: StatusFailed, Failure: record.OutcomeInvalidCase, Outcome: "unknown"}
 		} else {
@@ -134,7 +144,13 @@ func prepare(cfg Config) ([]item, error) {
 			it.decision = d
 			it.result = initialResult(c, d, lookupErr)
 		}
-		fingerprint, err := json.Marshal([]any{cfg.Contract, rubric, it.snapshot, it.decision, it.result.Failure})
+		it.result.Counterfactual = cfg.Counterfactual
+		it.result.PlaybookIDs, it.result.PlaybookDigest = playbook.Identity(it.snapshot.Playbook)
+		inputs := []any{cfg.Contract, rubric, it.snapshot, it.decision, it.result.Failure}
+		if cfg.Counterfactual {
+			inputs = append(inputs, "counterfactual")
+		}
+		fingerprint, err := json.Marshal(inputs)
 		if err != nil {
 			return nil, err
 		}

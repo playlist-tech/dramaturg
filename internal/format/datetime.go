@@ -2,6 +2,7 @@ package format
 
 import (
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -178,4 +179,28 @@ func daysInMonth(year, month int) int {
 	default:
 		return 0
 	}
+}
+
+func CompareRFC3339(a, b string) (int, error) {
+	first, err := parseRFC3339Instant(a)
+	if err != nil {
+		return 0, err
+	}
+	second, err := parseRFC3339Instant(b)
+	if err != nil {
+		return 0, err
+	}
+	if order := first.baseMinute.Compare(second.baseMinute); order != 0 {
+		return order, nil
+	}
+	return strings.Compare(secondWithinMinute(a), secondWithinMinute(b)), nil
+}
+
+func secondWithinMinute(s string) string {
+	part := s[17:]
+	part = part[:strings.IndexAny(part, "Zz+-")]
+	if whole, fraction, ok := strings.Cut(part, "."); ok {
+		return whole + strings.TrimRight(fraction, "0")
+	}
+	return part
 }

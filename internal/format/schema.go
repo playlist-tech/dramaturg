@@ -168,6 +168,11 @@ func ParseCase(data []byte) (Case, error) {
 	issues = append(issues, checkUniqueIDs("options", len(c.Options), func(i int) string { return c.Options[i].ID })...)
 	issues = append(issues, checkUniqueIDs("evidence", len(c.Evidence), func(i int) string { return c.Evidence[i].ID })...)
 	issues = append(issues, checkUniqueIDs("playbook", len(c.Playbook), func(i int) string { return c.Playbook[i].ID })...)
+	for i, entry := range c.Playbook {
+		if entry.Scope == "" || entry.Scope != c.Scope || strings.ContainsAny(entry.Scope, "*?") {
+			issues = append(issues, FieldError{Field: fmt.Sprintf("playbook[%d].scope", i), Message: "must be explicit and match the case scope"})
+		}
+	}
 	if len(issues) > 0 {
 		return Case{}, &ValidationError{Issues: issues}
 	}

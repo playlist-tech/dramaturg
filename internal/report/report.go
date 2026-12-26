@@ -46,21 +46,22 @@ type Options struct {
 }
 
 type Report struct {
-	SchemaVersion string        `json:"schema_version"`
-	Cases         int           `json:"cases"`
-	MinCases      int           `json:"min_cases"`
-	MinHumanWait  string        `json:"min_human_wait,omitempty"`
-	Cohorts       Cohorts       `json:"cohorts"`
-	Kinds         []Kind        `json:"kinds"`
-	Choices       []Choices     `json:"choices"`
-	Confidence    []Confidence  `json:"confidence"`
-	MissingFacts  MissingFacts  `json:"missing_facts"`
-	Agreements    Agreements    `json:"agreements"`
-	BlockerKeys   BlockerKeys   `json:"blocker_keys"`
-	Failures      []FailureKind `json:"failures"`
-	RunnerTime    RunnerTime    `json:"runner_time"`
-	HumanWait     HumanWait     `json:"human_wait"`
-	Usage         *Usage        `json:"usage,omitempty"`
+	Counterfactual bool          `json:"counterfactual,omitempty"`
+	SchemaVersion  string        `json:"schema_version"`
+	Cases          int           `json:"cases"`
+	MinCases       int           `json:"min_cases"`
+	MinHumanWait   string        `json:"min_human_wait,omitempty"`
+	Cohorts        Cohorts       `json:"cohorts"`
+	Kinds          []Kind        `json:"kinds"`
+	Choices        []Choices     `json:"choices"`
+	Confidence     []Confidence  `json:"confidence"`
+	MissingFacts   MissingFacts  `json:"missing_facts"`
+	Agreements     Agreements    `json:"agreements"`
+	BlockerKeys    BlockerKeys   `json:"blocker_keys"`
+	Failures       []FailureKind `json:"failures"`
+	RunnerTime     RunnerTime    `json:"runner_time"`
+	HumanWait      HumanWait     `json:"human_wait"`
+	Usage          *Usage        `json:"usage,omitempty"`
 }
 
 type Kind struct {
@@ -147,6 +148,9 @@ func ReadResults(dir string) ([]backtest.Result, error) {
 		result, err := readResult(path)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		}
+		if len(results) > 0 && result.Counterfactual != results[0].Counterfactual {
+			return nil, errors.New("report counterfactual simulations and historical results in separate directories")
 		}
 		results = append(results, result)
 	}
@@ -239,6 +243,7 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 	var durations []int64
 	var waits []float64
 	for _, result := range results {
+		report.Counterfactual = report.Counterfactual || result.Counterfactual
 		if agreed(result) {
 			report.Agreements.Total++
 			switch result.Outcome {

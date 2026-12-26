@@ -70,6 +70,13 @@ that reads the prompt on standard input and prints one advice JSON object.
 Dramaturg opens no network connection itself. It writes only to `--out`, `--work-dir` and
 the run record file.
 
+## Apply shared rules
+
+Pass `--playbook FILE` to `assess` or `backtest` to attach approved rules for the case's scope,
+decision kind and question time. Use a separate results directory for each experiment.
+[Shared playbooks](docs/playbooks.md) covers the file format, how to replay historical rules
+and how to simulate a later policy with `backtest --counterfactual`.
+
 ## Inspect the history before a backtest
 
 Run a [preflight check](docs/preflight.md) to count cases by scope and decision kind,
