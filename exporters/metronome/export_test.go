@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -2652,20 +2653,45 @@ func TestExportAppliesAmendDecisionChangesGuardsStaleRefineAsksAndClearsFinished
 		},
 	}
 
-	sbDir := t.TempDir()
-	sbCases := filepath.Join(sbDir, "cases")
-	sbDec := filepath.Join(sbDir, "decisions.json")
-	if _, err := metronome.ExportEvents(sendBackRefresh, metronome.Options{Workstream: "acme"}, sbCases, sbDec); err != nil {
-		t.Fatalf("sendBackRefresh ExportEvents failed: %v", err)
+	checkRefresh := func(t *testing.T, events []metronome.Event) {
+		t.Helper()
+		dir := t.TempDir()
+		cases := filepath.Join(dir, "cases")
+		if _, err := metronome.ExportEvents(events, metronome.Options{Workstream: "acme"}, cases, filepath.Join(dir, "decisions.json")); err != nil {
+			t.Fatal(err)
+		}
+		next, err := format.ReadCaseFile(filepath.Join(cases, "ask-F51-seq-12.case.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := evidenceByID(next)[metronome.EvidenceItem].Summary
+		for _, want := range []string{"Send-back refresh item updated", "Labels: refreshed", "KEEP_DEP_AFTER_SEND_BACK", "acme/app#77"} {
+			if !strings.Contains(item, want) {
+				t.Errorf("missing %q in refreshed evidence:\n%s", want, item)
+			}
+		}
+		if strings.Contains(item, "IGNORED_DEP") || strings.Contains(item, "acme/app#99") {
+			t.Errorf("refresh changed dependencies or PRs:\n%s", item)
+		}
 	}
-	f51, err := format.ReadCaseFile(filepath.Join(sbCases, "ask-F51-seq-12.case.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f51Item := evidenceByID(f51)[metronome.EvidenceItem].Summary
-	if !strings.Contains(f51Item, "KEEP_DEP_AFTER_SEND_BACK") || !strings.Contains(f51Item, "acme/app#77") {
-		t.Errorf("in-flight item_updated after refine_sent_back lost after or prs:\n%s", f51Item)
-	}
+	t.Run("refresh after send-back preserves omitted links", func(t *testing.T) {
+		checkRefresh(t, sendBackRefresh)
+	})
+	t.Run("refresh after send-back ignores explicit link changes", func(t *testing.T) {
+		events := slices.Clone(sendBackRefresh)
+		i := slices.IndexFunc(events, func(e metronome.Event) bool { return e.Type == "item_updated" })
+		if i < 0 {
+			t.Fatal("missing refresh event")
+		}
+		var update map[string]any
+		if err := json.Unmarshal(events[i].Data, &update); err != nil {
+			t.Fatal(err)
+		}
+		update["after"] = []string{"IGNORED_DEP"}
+		update["prs"] = []string{"acme/app#99"}
+		events[i].Data = mustRawJSON(t, update)
+		checkRefresh(t, events)
+	})
 
 	manualDone := []metronome.Event{
 		{
