@@ -19,6 +19,62 @@ type File struct {
 	Decisions     []Decision `json:"decisions"`
 }
 
+type Hold struct {
+	Since    time.Time `json:"since"`
+	Until    time.Time `json:"until"`
+	rawSince string
+	rawUntil string
+}
+
+func (h Hold) SinceRFC3339() string {
+	if h.rawSince != "" {
+		return h.rawSince
+	}
+	return h.Since.UTC().Format(time.RFC3339Nano)
+}
+
+func (h Hold) UntilRFC3339() string {
+	if h.rawUntil != "" {
+		return h.rawUntil
+	}
+	return h.Until.UTC().Format(time.RFC3339Nano)
+}
+
+func (h Hold) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Since string `json:"since"`
+		Until string `json:"until"`
+	}{
+		Since: h.SinceRFC3339(),
+		Until: h.UntilRFC3339(),
+	})
+}
+
+func (h *Hold) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Since string `json:"since"`
+		Until string `json:"until"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	since, err := format.ParseRFC3339DateTime(raw.Since)
+	if err != nil {
+		return fmt.Errorf("since: %w", err)
+	}
+	until, err := format.ParseRFC3339DateTime(raw.Until)
+	if err != nil {
+		return fmt.Errorf("until: %w", err)
+	}
+	*h = Hold{
+		Since:    since,
+		Until:    until,
+		rawSince: raw.Since,
+		rawUntil: raw.Until,
+	}
+	return nil
+}
+
 type Decision struct {
 	Scope         string    `json:"scope,omitempty"`
 	CaseID        string    `json:"case_id"`
@@ -29,6 +85,7 @@ type Decision struct {
 	Answer        string    `json:"answer,omitempty"`
 	AskedPersonID string    `json:"asked_person_id,omitempty"`
 	HumanWait     string    `json:"human_wait,omitempty"`
+	Holds         []Hold    `json:"holds,omitempty"`
 	Outcome       string    `json:"outcome,omitempty"`
 	rawDecidedAt  string
 }
@@ -44,6 +101,7 @@ func (d *Decision) UnmarshalJSON(data []byte) error {
 		Answer        string `json:"answer,omitempty"`
 		AskedPersonID string `json:"asked_person_id,omitempty"`
 		HumanWait     string `json:"human_wait,omitempty"`
+		Holds         []Hold `json:"holds,omitempty"`
 		Outcome       string `json:"outcome,omitempty"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -63,6 +121,7 @@ func (d *Decision) UnmarshalJSON(data []byte) error {
 		Answer:        raw.Answer,
 		AskedPersonID: raw.AskedPersonID,
 		HumanWait:     raw.HumanWait,
+		Holds:         raw.Holds,
 		Outcome:       raw.Outcome,
 		rawDecidedAt:  raw.DecidedAt,
 	}
@@ -102,6 +161,22 @@ func Parse(data []byte) (Set, error) {
 				return Set{}, fmt.Errorf("decisions[%d].human_wait: expected a nonnegative duration", i)
 			}
 		}
+		for j, h := range d.Holds {
+			order, err := format.CompareRFC3339(h.SinceRFC3339(), h.UntilRFC3339())
+			if err != nil || order >= 0 {
+				return Set{}, fmt.Errorf("decisions[%d].holds[%d]: expected since before until", i, j)
+			}
+			if j > 0 {
+				prevOrder, err := format.CompareRFC3339(d.Holds[j-1].UntilRFC3339(), h.SinceRFC3339())
+				if err != nil || prevOrder > 0 {
+					return Set{}, fmt.Errorf("decisions[%d].holds[%d]: holds must be sorted and non-overlapping", i, j)
+				}
+			}
+			afterDecided, err := format.CompareRFC3339(h.UntilRFC3339(), d.rawDecidedAt)
+			if err != nil || afterDecided > 0 {
+				return Set{}, fmt.Errorf("decisions[%d].holds[%d]: until exceeds decided_at", i, j)
+			}
+		}
 		if d.Outcome == "" {
 			d.Outcome = "unknown"
 		}
@@ -128,6 +203,16 @@ func (s Set) Lookup(c format.Case) (Decision, error) {
 			wait, err := time.ParseDuration(d.HumanWait)
 			if err != nil || wait > elapsed {
 				return Decision{}, errors.New("human_wait exceeds time from asked_at to decided_at")
+			}
+		}
+		for _, h := range d.Holds {
+			beforeAsked, err := format.CompareRFC3339(c.AskedAt, h.SinceRFC3339())
+			if err != nil || beforeAsked > 0 {
+				return Decision{}, errors.New("holds must fall at or after asked_at")
+			}
+			afterDecided, err := format.CompareRFC3339(h.UntilRFC3339(), d.rawDecidedAt)
+			if err != nil || afterDecided > 0 {
+				return Decision{}, errors.New("holds must fall at or before decided_at")
 			}
 		}
 	}
