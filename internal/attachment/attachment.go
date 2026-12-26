@@ -36,7 +36,17 @@ func ValidRecipient(key string) bool {
 	return recipientKey.MatchString(key)
 }
 
-func CheckTarget(c format.Case, recipient string) error {
+func CheckStart(c format.Case, recipient, startedAt string) error {
+	if err := checkTarget(c, recipient); err != nil {
+		return err
+	}
+	if order, err := format.CompareRFC3339(c.AskedAt, startedAt); err != nil || order > 0 {
+		return errors.New("asked_at is after assessment start, check the clocks and retry")
+	}
+	return nil
+}
+
+func checkTarget(c format.Case, recipient string) error {
 	if !ValidRecipient(recipient) || strings.TrimSpace(c.Scope) == "" || strings.ContainsAny(c.Scope, "*?") || c.AskedAt == "" {
 		return errors.New("binding requires a recipient key, explicit scope and asked_at")
 	}
@@ -44,7 +54,7 @@ func CheckTarget(c format.Case, recipient string) error {
 }
 
 func Encode(original, effective format.Case, advice format.Advice, recipient, runID string, at time.Time) ([]byte, error) {
-	if err := CheckTarget(original, recipient); err != nil {
+	if err := checkTarget(original, recipient); err != nil {
 		return nil, err
 	}
 	ids, rules := playbook.Identity(effective.Playbook)
@@ -125,7 +135,7 @@ func (a Attachment) CheckCase(c format.Case) error {
 }
 
 func (a Attachment) CheckCurrent(c format.Case, book playbook.Book, recipient string) error {
-	if err := CheckTarget(c, recipient); err != nil {
+	if err := checkTarget(c, recipient); err != nil {
 		return err
 	}
 	if a.RecipientDigest != digest([2]string{c.Scope, recipient}) {

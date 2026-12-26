@@ -26,7 +26,10 @@ open. Discard stale advice and assess again if the question is still open.
 
 ## Save one assessment
 
-- Supply an explicit case `scope` and `asked_at`. The host supplies a stable, random key
+- Supply an explicit case `scope` and `asked_at`. If `asked_at` is after the assessment
+  start, the command rejects the case before calling the runner. Check the clocks and
+  retry once the question is current.
+- The host supplies a stable, random key
   for the intended person or group, using 1–128 ASCII letters, digits, underscores or
   hyphens. Use a different key on reassignment. Command arguments can be visible to
   other processes, so never pass a secret, email address or personal identifier.
