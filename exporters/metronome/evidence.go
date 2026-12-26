@@ -35,7 +35,9 @@ type workstreamState struct {
 	ownPlanGate             bool
 	planGateApproval        string
 	planGateHumanFromTier   int
+	ownRefineConfirm        bool
 	refineConfirmAbove      int
+	ownRankConfirm          bool
 	rankConfirmAbove        int
 	ownMergeAutoTiers       bool
 	mergeAutoTiers          []int
@@ -357,6 +359,7 @@ func buildTierPolicyRole(ws *workstreamState, rawWorkstream string, it *itemStat
 	governsRelease := stage == stageWorkstream || stage == stageRelease
 	governsDeploy := stage == stageWorkstream || stage == stageDeploy || stage == stageRelease
 
+	var planParts []string
 	if ws.ownPlanGate || governsPlan {
 		planGate := "unknown (inherited from instance defaults)"
 		if ws.ownPlanGate {
@@ -367,11 +370,17 @@ func buildTierPolicyRole(ws *workstreamState, rawWorkstream string, it *itemStat
 				planGate = "always"
 			}
 		}
-		if governsPlan {
-			lines = append(lines, fmt.Sprintf("Plan gate: %s; refine confirm above tier: %d; rank confirm above tier: %d", planGate, ws.refineConfirmAbove, ws.rankConfirmAbove))
-		} else {
-			lines = append(lines, "Plan gate: "+planGate)
-		}
+		planParts = append(planParts, "plan gate: "+planGate)
+	}
+	if ws.ownRefineConfirm || governsPlan {
+		planParts = append(planParts, fmt.Sprintf("refine confirm above tier: %d", ws.refineConfirmAbove))
+	}
+	if ws.ownRankConfirm || governsPlan {
+		planParts = append(planParts, fmt.Sprintf("rank confirm above tier: %d", ws.rankConfirmAbove))
+	}
+	if len(planParts) > 0 {
+		planParts[0] = strings.ToUpper(planParts[0][:1]) + planParts[0][1:]
+		lines = append(lines, strings.Join(planParts, "; "))
 	}
 
 	var downstream []string
