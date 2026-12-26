@@ -477,3 +477,77 @@ func TestCLIGitHubRepoAliasValidatesBeforeNetworkAndResolvesRenamedRepos(t *test
 		t.Fatalf("expected aliased code-host comment, got %+v", c.Evidence)
 	}
 }
+
+func TestCLIPendingFlagExportsOpenAsksAndRejectsInvalidFlagCombinations(t *testing.T) {
+	eventsPath := filepath.Join(t.TempDir(), "events.json")
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "ref": "https://example.com/issues/1",
+			"title": "Add timeout check", "intent": "Bound runner runtime.", "owner": "pat@example.com",
+		}},
+		{"seq": 2, "id": "E2", "type": "flag_raised", "at": "2026-02-15T08:05:00Z", "data": map[string]any{
+			"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "verify", "question": "Sign off release?", "owner": "pat@example.com",
+		}},
+	}
+	rawEvents, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, rawEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unexpectedTransport := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected HTTP call on invalid pending CLI flags: %s %s", r.Method, r.URL.String())
+			return nil, nil
+		}),
+	}
+	lookup := func(key string) (string, bool) {
+		if key == "PILOT_HMAC_KEY" {
+			return "stable-key", true
+		}
+		return "tok", true
+	}
+
+	for _, badArgs := range [][]string{
+		{"--url", "https://metronome.example.com", "--pending", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json")},
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json"), "--pending-out", filepath.Join(t.TempDir(), "p.json")},
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json"), "--as-of", "2026-02-15T08:10:00Z"},
+		{"--url", "https://metronome.example.com", "--pending", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--as-of", "not-a-date"},
+		{"--url", "https://metronome.example.com", "--pending", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--pending-out", ""},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := runWithClient(badArgs, lookup, unexpectedTransport, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v: want exit 2 before FetchEvents, got %d (%s)", badArgs, code, stderr.String())
+		}
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "pending-cases")
+	manifestPath := filepath.Join(outDir, "pending.json")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--events", eventsPath,
+		"--pending",
+		"--cases-dir", casesDir,
+		"--pending-out", manifestPath,
+		"--as-of", "2026-02-15T08:10:00Z",
+		"--key-env", "PILOT_HMAC_KEY",
+	}, lookup, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("pending CLI export failed: exit %d, stderr %q", code, stderr.String())
+	}
+
+	if _, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F1-seq-2.case.json")); err != nil {
+		t.Fatalf("expected pending case file ask-F1-seq-2.case.json: %v", err)
+	}
+	rawManifest, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawManifest), `"schema_version": "dramaturg.metronome.pending.v1"`) || !strings.Contains(string(rawManifest), `"case_id": "ask-F1"`) {
+		t.Fatalf("unexpected pending manifest:\n%s", rawManifest)
+	}
+}
