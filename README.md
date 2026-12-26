@@ -155,6 +155,14 @@ common choice, shows which choices the advice matched and which recommendations 
 rejected, and splits agreement by the confidence the advice stated.
 [docs/report.md](docs/report.md) explains each number.
 
+## Score advice given before a decision
+
+In a pilot, advice is recorded while a question is open and the person then decides.
+`backtest --attachments DIR` scores that recorded advice against the decisions exported
+afterwards, without assessing anything again. Questions with no advice, or advice that came
+after the decision, stay in the count as failures.
+[docs/recorded-advice.md](docs/recorded-advice.md) describes the pilot loop.
+
 ## Check a change
 
 With Go and a POSIX shell, run the same checks as CI

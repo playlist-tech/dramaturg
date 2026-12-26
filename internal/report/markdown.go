@@ -16,6 +16,8 @@ func Markdown(report Report) []byte {
 	var b strings.Builder
 	if report.Counterfactual {
 		fmt.Fprintf(&b, "# Counterfactual policy simulation\n\n%s. These comparisons simulate a new policy on past decisions. They cannot measure historical agreement.\n\n", plural(report.Cases, "case"))
+	} else if report.RecordedAdvice {
+		fmt.Fprintf(&b, "# Recorded advice report\n\n%s. Each piece of advice was recorded before the person decided. A match means the person chose what the advice said, not that they read it.\n\n", plural(report.Cases, "case"))
 	} else {
 		fmt.Fprintf(&b, "# Backtest report\n\n%s.\n\n", plural(report.Cases, "case"))
 	}
@@ -62,13 +64,17 @@ func Markdown(report Report) []byte {
 	}
 
 	b.WriteString("\n## Runner time per case\n\n")
-	if report.RunnerTime.MedianMS == nil {
-		b.WriteString("No case was timed.\n")
+	if report.RecordedAdvice {
+		b.WriteString("Not measured. Scoring recorded advice does not assess a case again.\n")
 	} else {
-		fmt.Fprintf(&b, "Median %s, 90th percentile %s, over %s.\n",
-			milliseconds(*report.RunnerTime.MedianMS), milliseconds(*report.RunnerTime.P90MS), plural(report.RunnerTime.Cases, "case"))
+		if report.RunnerTime.MedianMS == nil {
+			b.WriteString("No case was timed.\n")
+		} else {
+			fmt.Fprintf(&b, "Median %s, 90th percentile %s, over %s.\n",
+				milliseconds(*report.RunnerTime.MedianMS), milliseconds(*report.RunnerTime.P90MS), plural(report.RunnerTime.Cases, "case"))
+		}
+		fmt.Fprintf(&b, "\nCases where no runner was started, which have no time: %d.\n", report.RunnerTime.NotRun)
 	}
-	fmt.Fprintf(&b, "\nCases where no runner was started, which have no time: %d.\n", report.RunnerTime.NotRun)
 
 	w := report.HumanWait
 	b.WriteString("\n## How long decisions waited on a person\n\n")

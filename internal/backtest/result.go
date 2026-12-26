@@ -9,12 +9,17 @@ const (
 	StatusFailed    = "failed"
 	StatusNotScored = "not_scored"
 
+	FailureAdviceAfterDecision = "advice_after_decision"
+	FailureRecipientChanged    = "recipient_changed"
+
 	MaxResultBytes = 8 * format.MaxDocumentBytes
 )
 
 type Result struct {
 	SchemaVersion  string         `json:"schema_version"`
 	Counterfactual bool           `json:"counterfactual,omitempty"`
+	RecordedAdvice bool           `json:"recorded_advice,omitempty"`
+	AdviceLead     string         `json:"advice_lead,omitempty"`
 	PlaybookIDs    []string       `json:"playbook_ids,omitempty"`
 	PlaybookDigest string         `json:"playbook_digest,omitempty"`
 	InputDigest    string         `json:"input_digest"`

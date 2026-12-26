@@ -17,7 +17,7 @@ const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FIL
 	"      [--record FILE] [--runner-label NAME] [--playbook FILE] [--bind-to KEY]\n" +
 	"  dramaturg preflight --cases DIR --decisions FILE [--min-human-wait DURATION] [--require-evidence KIND=ID]... [--format markdown|json]\n" +
 	"  dramaturg backtest --cases DIR --decisions FILE --runner CMD --out DIR [--resume] [--jobs N] [--playbook FILE [--counterfactual]]\n" +
-	"      [--timeout DURATION] [--runner-env NAME]... [--record FILE] [--runner-label NAME]\n" +
+	"      [--attachments DIR] [--timeout DURATION] [--runner-env NAME]... [--record FILE] [--runner-label NAME]\n" +
 	"  dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION]\n" +
 	"      [--format markdown|json] [--out FILE]\n"
 
