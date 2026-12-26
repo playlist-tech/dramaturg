@@ -36,7 +36,7 @@ type Recorded struct {
 	AssessedAt     time.Time
 	PlaybookIDs    []string
 	PlaybookDigest string
-	Mismatch       error
+	Failure        string
 }
 
 type Summary struct {

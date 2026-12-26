@@ -1,0 +1,149 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/playlist-tech/dramaturg/internal/attachment"
+	"github.com/playlist-tech/dramaturg/internal/format"
+)
+
+func writeAttachment(t *testing.T, dir, name, caseName, recipient, runID, stamp string, advice format.Advice) {
+	t.Helper()
+	writeAttachmentFor(t, dir, name, fixturePath(t, filepath.Join("cases", caseName+".case.json")), recipient, runID, stamp, advice)
+}
+
+func writeAttachmentFor(t *testing.T, dir, name, casePath, recipient, runID, stamp string, advice format.Advice) {
+	t.Helper()
+	c, err := format.ReadCaseFile(casePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339, stamp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advice.SchemaVersion, advice.ID, advice.CaseID, advice.CaseRevision = "v1", "adv-"+runID, c.ID, c.Revision
+	advice.Reason, advice.Confidence = "The criteria are met.", "high"
+	data, err := attachment.Encode(c, c, advice, recipient, runID, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+attachmentSuffix), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recordedFixtures(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	attachments := filepath.Join(dir, "attachments")
+	if err := os.Mkdir(attachments, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	option := func(id string) format.Advice { return format.Advice{Verdict: "recommend", RecommendedOption: id} }
+	writeAttachment(t, attachments, "export-first", "export", "owner-a-key", "run-first", "2026-02-01T09:06:00Z", option("hold"))
+	shown := option("approve")
+	shown.EvidenceIDs = []string{"criteria"}
+	writeAttachment(t, attachments, "export-shown", "export", "owner-a-key", "run-shown", "2026-02-01T09:08:00Z", shown)
+	writeAttachment(t, attachments, "export-late", "export", "owner-a-key", "run-late", "2026-02-01T09:10:00Z", option("hold"))
+	writeAttachment(t, attachments, "rollout-a", "rollout", "owner-a-key", "run-a", "2026-02-01T09:20:00Z", option("hold"))
+	writeAttachment(t, attachments, "rollout-b", "rollout", "owner-b-key", "run-b", "2026-02-01T09:30:00Z", option("hold"))
+	writeAttachment(t, attachments, "retention", "retention", "owner-b-key", "run-text", "2026-02-02T10:16:00Z",
+		format.Advice{Verdict: "recommend", RecommendedAnswer: "Retain them for two weeks."})
+	return dir, attachments
+}
+
+func TestBacktestScoresRecordedAttachmentsWithoutAssessingAgain(t *testing.T) {
+	dir, attachments := recordedFixtures(t)
+	runner := fakeRunner(t, "set -eu\n"+`grep -q '"decision_kind": "answer_comparison"' "$DRAMATURG_CASE_FILE"
+sh '`+fixturePath(t, "runner.sh")+`'`)
+	code, msg := replayFixtures(t, dir, runner, "--attachments", attachments)
+	if code != 1 {
+		t.Fatalf("exit %d: %s", code, msg)
+	}
+	export := backtestResult(t, dir, "export")
+	if export["status"] != "exact" || export["agreed"] != true || export["run_id"] != "run-shown" || export["advice_lead"] != "2m0s" || export["recorded_advice"] != true {
+		t.Errorf("export: %v", export)
+	}
+	rollout := backtestResult(t, dir, "rollout")
+	if rollout["status"] != "failed" || rollout["failure"] != "recipient_changed" || rollout["advice"] != nil || rollout["recorded_advice"] != true {
+		t.Errorf("rollout: %v", rollout)
+	}
+	retention := backtestResult(t, dir, "retention")
+	if retention["status"] != "judged" || retention["agreed"] != true || retention["run_id"] != "run-text" || retention["judge_run_id"] == nil {
+		t.Errorf("retention: %v", retention)
+	}
+	if records := readBacktestFile(t, filepath.Join(dir, "runs.jsonl")); strings.Count(records, "\n") != 1 || !strings.Contains(records, "answer_comparison") {
+		t.Errorf("want one comparison record and no assessment: %s", records)
+	}
+
+	var out, errs bytes.Buffer
+	if code := run([]string{"report", "--results", filepath.Join(dir, "results"), "--min-cases", "1"}, &out, &errs); code != 0 || !strings.HasPrefix(out.String(), "# Recorded advice report") {
+		t.Fatalf("report: %d %s %s", code, out.String(), errs.String())
+	}
+}
+
+func TestRecordedAdviceIsCheckedAgainstTheSnapshotItWasAssessedOn(t *testing.T) {
+	dir, attachments := recordedFixtures(t)
+	cases := filepath.Join(dir, "cases")
+	if err := os.Mkdir(cases, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	assessed := readBacktestFile(t, fixturePath(t, filepath.Join("cases", "export.case.json")))
+	asAsked := strings.Replace(assessed, `"id": "criteria"`, `"id": "criteria-when-asked"`, 1)
+	if asAsked == assessed {
+		t.Fatal("fixture no longer has the expected evidence")
+	}
+	if err := os.WriteFile(filepath.Join(cases, "export.case.json"), []byte(asAsked), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	score := func(out string) map[string]any {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		run([]string{"backtest", "--cases", cases, "--decisions", fixturePath(t, "decisions.json"), "--runner", "false",
+			"--out", filepath.Join(dir, out, "results"), "--record", filepath.Join(dir, "runs.jsonl"), "--attachments", attachments}, &stdout, &stderr)
+		return backtestResult(t, filepath.Join(dir, out), "export")
+	}
+
+	if export := score("unarchived"); export["status"] != "failed" || export["failure"] != "invalid_advice" || export["advice"] != nil {
+		t.Fatalf("advice assessed on another snapshot was scored: %v", export)
+	}
+
+	if err := os.WriteFile(filepath.Join(attachments, "export-shown.case.json"), []byte(assessed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if export := score("archived"); export["status"] != "exact" || export["agreed"] != true || export["run_id"] != "run-shown" {
+		t.Fatalf("advice was not scored against its archived snapshot: %v", export)
+	}
+
+	otherOptions := filepath.Join(attachments, "export-other.case.json")
+	if err := os.WriteFile(otherOptions, []byte(strings.Replace(assessed, `"id": "hold"`, `"id": "wait"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeAttachmentFor(t, attachments, "export-other", otherOptions, "owner-a-key", "run-other", "2026-02-01T09:09:00Z",
+		format.Advice{Verdict: "recommend", RecommendedOption: "approve"})
+	if export := score("other-options"); export["status"] != "failed" || export["failure"] != "invalid_advice" {
+		t.Fatalf("advice on a snapshot with other options was scored: %v", export)
+	}
+}
+
+func TestAttachmentsCannotBeCombinedWithAPlaybookOrReadFromAnEmptyDirectory(t *testing.T) {
+	dir, attachments := recordedFixtures(t)
+	if code, _ := replayFixtures(t, dir, "false", "--attachments", attachments, "--playbook", examplePath(t, "playbook.json")); code != 2 {
+		t.Errorf("playbook with attachments: exit %d", code)
+	}
+	if code, msg := replayFixtures(t, dir, "false", "--attachments", t.TempDir()); code != 1 || !strings.Contains(msg, "attachment.json") {
+		t.Errorf("empty directory: exit %d: %s", code, msg)
+	}
+	if err := os.WriteFile(filepath.Join(attachments, "broken"+attachmentSuffix), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, msg := replayFixtures(t, dir, "false", "--attachments", attachments); code != 1 || !strings.Contains(msg, "broken"+attachmentSuffix) {
+		t.Errorf("broken attachment: exit %d: %s", code, msg)
+	}
+}

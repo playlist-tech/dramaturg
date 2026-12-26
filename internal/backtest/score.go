@@ -97,7 +97,10 @@ func (it item) matches(r Result) bool {
 	if r.Source != "human" {
 		return r.Status == StatusNotScored && r.Agreed == nil && r.Advice == nil && r.RunID == "" && r.JudgeRunID == ""
 	}
-	if r.Advice == nil || r.RunID == "" || format.ValidateAdviceForCase(it.snapshot, *r.Advice) != nil {
+	if r.Advice == nil || r.RunID == "" {
+		return false
+	}
+	if r.RecordedAdvice && !decides(it.snapshot, *r.Advice) || !r.RecordedAdvice && format.ValidateAdviceForCase(it.snapshot, *r.Advice) != nil {
 		return false
 	}
 	if r.Advice.Verdict == format.VerdictAbstain {

@@ -10,6 +10,7 @@ const (
 	StatusNotScored = "not_scored"
 
 	FailureAdviceAfterDecision = "advice_after_decision"
+	FailureRecipientChanged    = "recipient_changed"
 
 	MaxResultBytes = 8 * format.MaxDocumentBytes
 )

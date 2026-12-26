@@ -32,7 +32,9 @@ func (it *item) attach(candidates []Recorded) recordedInput {
 		it.result.Status, it.result.Failure = StatusFailed, record.OutcomeNoAdvice
 	case shown == nil:
 		it.result.Status, it.result.Failure = StatusFailed, FailureAdviceAfterDecision
-	case shown.Mismatch != nil || format.ValidateAdviceForCase(it.snapshot, shown.Advice) != nil:
+	case shown.Failure != "":
+		it.result.Status, it.result.Failure = StatusFailed, shown.Failure
+	case !decides(it.snapshot, shown.Advice):
 		it.result.Status, it.result.Failure = StatusFailed, record.OutcomeInvalidAdvice
 	}
 	if it.result.Status == StatusFailed {
@@ -42,6 +44,11 @@ func (it *item) attach(candidates []Recorded) recordedInput {
 	it.result.PlaybookIDs, it.result.PlaybookDigest = shown.PlaybookIDs, shown.PlaybookDigest
 	it.result.AdviceLead = it.decision.DecidedAt.Sub(shown.AssessedAt).String()
 	return recordedInput{Advice: shown.Advice, RunID: shown.RunID, AssessedAt: shown.AssessedAt.UTC().Format("2006-01-02T15:04:05.999999999Z")}
+}
+
+func decides(c format.Case, advice format.Advice) bool {
+	c.Evidence, advice.EvidenceIDs = nil, nil
+	return format.ValidateAdviceForCase(c, advice) == nil
 }
 
 func (it item) invoke(cfg Config) Invoke {

@@ -2,7 +2,6 @@ package backtest
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -106,7 +105,7 @@ func TestMissingAndMismatchedRecordedAdviceStaysInTheDenominator(t *testing.T) {
 		switch c.ID {
 		case "export":
 			wrong := recordedAt(t, "2026-02-01T09:08:00Z", "other", optionAdvice("export", "r2", "approve"))
-			wrong.Mismatch = errors.New("another snapshot")
+			wrong.Failure = FailureRecipientChanged
 			return []Recorded{wrong}
 		case "rollout":
 			return []Recorded{recordedAt(t, "2026-02-01T09:30:00Z", "stale", optionAdvice("rollout", "r0", "hold"))}
@@ -114,7 +113,7 @@ func TestMissingAndMismatchedRecordedAdviceStaysInTheDenominator(t *testing.T) {
 		return nil
 	}
 	results := runRecorded(t, cfg)
-	for id, failure := range map[string]string{"export": record.OutcomeInvalidAdvice, "rollout": record.OutcomeInvalidAdvice, "retention": record.OutcomeNoAdvice} {
+	for id, failure := range map[string]string{"export": FailureRecipientChanged, "rollout": record.OutcomeInvalidAdvice, "retention": record.OutcomeNoAdvice} {
 		r := results[id]
 		if r.Status != StatusFailed || r.Failure != failure || r.Advice != nil || r.RunID != "" || r.Source != "human" {
 			t.Errorf("%s: %+v", id, r)
