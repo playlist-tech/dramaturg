@@ -618,3 +618,70 @@ func TestCLIAskedSinceValidatesBeforeNetworkAndBoundsResolvedAndPendingExports(t
 		t.Fatalf("expected only ask-F_NEW-seq-4.case.json, got %v (err=%v)", entries, err)
 	}
 }
+
+func TestCLIDecidedSinceValidatesBeforeNetworkAndCoversAlreadyOpenPilotQuestions(t *testing.T) {
+	eventsPath := filepath.Join(t.TempDir(), "events.json")
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "item_added", "at": "2026-02-15T08:00:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "title": "Pilot item", "owner": "pat@example.com",
+		}},
+		{"seq": 2, "id": "E2", "type": "flag_raised", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"flag_id": "F_PRE", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "answer", "question": "Decided before pilot?", "owner": "pat@example.com",
+		}},
+		{"seq": 3, "id": "E3", "type": "flag_resolved", "at": "2026-02-15T08:05:00Z", "data": map[string]any{
+			"flag_id": "F_PRE", "answer": "Old decision", "resolution": "answered",
+		}},
+		{"seq": 4, "id": "E4", "type": "flag_raised", "at": "2026-02-15T08:30:00Z", "data": map[string]any{
+			"flag_id": "F_ALREADY_OPEN", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "verify", "question": "Opened before pilot, decided during pilot?", "owner": "pat@example.com",
+		}},
+		{"seq": 5, "id": "E5", "type": "flag_resolved", "at": "2026-02-15T09:05:00Z", "data": map[string]any{
+			"flag_id": "F_ALREADY_OPEN", "answer": "Signed off", "resolution": "answered",
+		}},
+	}
+	rawEvents, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, rawEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unexpectedTransport := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected HTTP call on invalid --decided-since: %s %s", r.Method, r.URL.String())
+			return nil, nil
+		}),
+	}
+	lookup := func(string) (string, bool) { return "tok", true }
+
+	for _, badArgs := range [][]string{
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json"), "--decided-since", ""},
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json"), "--decided-since", "not-rfc3339"},
+		{"--url", "https://metronome.example.com", "--pending", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decided-since", "2026-02-15T09:00:00Z"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := runWithClient(badArgs, lookup, unexpectedTransport, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v: want exit 2 before FetchEvents, got %d (%s)", badArgs, code, stderr.String())
+		}
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decPath := filepath.Join(outDir, "decisions.json")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--events", eventsPath,
+		"--decided-since", "2026-02-15T09:00:00Z",
+		"--cases-dir", casesDir,
+		"--decisions-out", decPath,
+	}, lookup, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("decided-since CLI export failed: exit %d, stderr %q", code, stderr.String())
+	}
+	entries, err := os.ReadDir(casesDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "ask-F_ALREADY_OPEN-seq-4.case.json" {
+		t.Fatalf("expected only ask-F_ALREADY_OPEN-seq-4.case.json, got %v (err=%v)", entries, err)
+	}
+}
