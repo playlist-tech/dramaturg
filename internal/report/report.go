@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
+	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
@@ -242,18 +243,17 @@ func held(result backtest.Result) (time.Duration, error) {
 		return 0, errors.New("holds need a decision by a person")
 	}
 	var total time.Duration
-	var last time.Time
 	for i, hold := range result.Holds {
-		since, sinceErr := time.Parse(time.RFC3339Nano, hold.Since)
-		until, untilErr := time.Parse(time.RFC3339Nano, hold.Until)
-		if sinceErr != nil || untilErr != nil || !since.Before(until) {
+		length, err := format.RFC3339Elapsed(hold.Since, hold.Until)
+		if err != nil || length <= 0 {
 			return 0, fmt.Errorf("holds[%d] is not an interval of RFC 3339 times with since before until", i)
 		}
-		if i > 0 && since.Before(last) {
-			return 0, fmt.Errorf("holds[%d] starts before the previous hold ends", i)
+		if i > 0 {
+			if order, err := format.CompareRFC3339(result.Holds[i-1].Until, hold.Since); err != nil || order > 0 {
+				return 0, fmt.Errorf("holds[%d] starts before the previous hold ends", i)
+			}
 		}
-		total += until.Sub(since)
-		last = until
+		total += length
 	}
 	if result.HumanWait == "" {
 		return 0, nil

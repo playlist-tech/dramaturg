@@ -79,6 +79,22 @@ func TestTheMinimumWaitUsesTheFullWaitNotTheWaitOutsideHolds(t *testing.T) {
 	}
 }
 
+func TestHoldTimesAreReadTheWayTheDecisionsFileReadsThem(t *testing.T) {
+	dir := t.TempDir()
+	writeResult(t, dir, "lowercase.result.json", map[string]any{
+		"status": "abstained", "source": "human", "human_wait": "4h",
+		"holds": []map[string]string{{"since": "2026-04-10t10:00:00z", "until": "2026-04-10T11:30:00+01:00"}},
+	})
+
+	results, err := ReadResults(dir)
+	if err != nil {
+		t.Fatalf("a hold the decisions file accepts was refused: %v", err)
+	}
+	if got := Build(results, nil, 1).HumanWait; got.WithHold != 1 || *got.OutsideHoldsMedianSeconds != 12600 {
+		t.Errorf("wait outside a 30 minute hold: %+v", got)
+	}
+}
+
 func TestReadResultsRejectsHoldsItCannotSubtract(t *testing.T) {
 	hold := func(since, until string) map[string]string { return map[string]string{"since": since, "until": until} }
 	base := func(holds ...map[string]string) map[string]any {

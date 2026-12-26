@@ -161,11 +161,17 @@ func Parse(data []byte) (Set, error) {
 				return Set{}, fmt.Errorf("decisions[%d].human_wait: expected a nonnegative duration", i)
 			}
 		}
+		var held time.Duration
 		for j, h := range d.Holds {
 			order, err := format.CompareRFC3339(h.SinceRFC3339(), h.UntilRFC3339())
 			if err != nil || order >= 0 {
 				return Set{}, fmt.Errorf("decisions[%d].holds[%d]: expected since before until", i, j)
 			}
+			length, err := format.RFC3339Elapsed(h.SinceRFC3339(), h.UntilRFC3339())
+			if err != nil {
+				return Set{}, fmt.Errorf("decisions[%d].holds[%d]: %w", i, j, err)
+			}
+			held += length
 			if j > 0 {
 				prevOrder, err := format.CompareRFC3339(d.Holds[j-1].UntilRFC3339(), h.SinceRFC3339())
 				if err != nil || prevOrder > 0 {
@@ -176,6 +182,9 @@ func Parse(data []byte) (Set, error) {
 			if err != nil || afterDecided > 0 {
 				return Set{}, fmt.Errorf("decisions[%d].holds[%d]: until exceeds decided_at", i, j)
 			}
+		}
+		if wait, err := time.ParseDuration(d.HumanWait); err == nil && held > wait {
+			return Set{}, fmt.Errorf("decisions[%d].holds: total exceeds human_wait", i)
 		}
 		if d.Outcome == "" {
 			d.Outcome = "unknown"
