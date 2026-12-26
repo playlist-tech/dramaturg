@@ -98,3 +98,6 @@ Failures stay in the denominator.
 
 Completion tells you when advice was available. Record when the host actually showed it,
 when the person decided and when work resumed separately.
+
+For an example that keeps the first assessment separate when a wait ends, see
+[Recheck a pending question after a hold](../examples/recheck/README.md).
