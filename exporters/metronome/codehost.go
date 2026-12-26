@@ -50,6 +50,7 @@ type CodeHostOptions struct {
 	BaseURL           string
 	Token             string
 	AllowedRepos      []string
+	RepoAliases       []string
 	RequestTimeout    time.Duration
 	TotalTimeout      time.Duration
 	AllowInsecureHTTP bool
@@ -61,6 +62,71 @@ func ValidateAllowedRepoSlug(raw string) error {
 		return fmt.Errorf("invalid allowed repository %q; expected owner/repo", raw)
 	}
 	return nil
+}
+
+func ValidateRepoAliases(aliases, allowedRepos []string) error {
+	allowedByKey, _, err := parseAllowedRepos(allowedRepos)
+	if err != nil {
+		return err
+	}
+	_, err = parseRepoAliases(aliases, allowedByKey)
+	return err
+}
+
+func parseAllowedRepos(allowedRepos []string) (map[string]repoID, []repoID, error) {
+	allowedByKey := make(map[string]repoID, len(allowedRepos))
+	var allowedList []repoID
+	for _, raw := range allowedRepos {
+		r, ok := parseRepoSlug(raw)
+		if !ok {
+			return nil, nil, errors.New("invalid allowed repository; expected owner/repo")
+		}
+		if _, dup := allowedByKey[r.key()]; !dup {
+			allowedByKey[r.key()] = r
+			allowedList = append(allowedList, r)
+		}
+	}
+	return allowedByKey, allowedList, nil
+}
+
+func parseRepoAliases(aliases []string, allowedByKey map[string]repoID) (map[string]repoID, error) {
+	if len(aliases) == 0 {
+		return nil, nil
+	}
+	aliasByKey := make(map[string]repoID, len(aliases))
+	targetKeys := make(map[string]bool, len(aliases))
+	for _, raw := range aliases {
+		trimmed := trimBlank(raw)
+		oldPart, newPart, ok := strings.Cut(trimmed, "=")
+		if !ok || strings.Contains(newPart, "=") {
+			return nil, errors.New("invalid repository alias; expected OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO")
+		}
+		oldRepo, okOld := parseRepoSlug(oldPart)
+		newRepo, okNew := parseRepoSlug(newPart)
+		if !okOld || !okNew {
+			return nil, errors.New("invalid repository alias; expected OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO")
+		}
+		oldKey := oldRepo.key()
+		newKey := newRepo.key()
+		if oldKey == newKey {
+			return nil, errors.New("repository alias must not map a repository to itself")
+		}
+		canonicalTarget, allowed := allowedByKey[newKey]
+		if !allowed {
+			return nil, errors.New("repository alias destination must be listed in allowed repositories (--github-repo)")
+		}
+		if _, dup := aliasByKey[oldKey]; dup {
+			return nil, errors.New("duplicate or conflicting repository alias mapping")
+		}
+		aliasByKey[oldKey] = canonicalTarget
+		targetKeys[newKey] = true
+	}
+	for oldKey := range aliasByKey {
+		if targetKeys[oldKey] {
+			return nil, errors.New("chained or cyclic repository aliases are not permitted")
+		}
+	}
+	return aliasByKey, nil
 }
 
 func ValidateCodeHostBaseURL(raw string) error {
@@ -112,8 +178,42 @@ type releaseCommitTarget struct {
 	sha string
 }
 
+type codeHostScope struct {
+	allowedRepos []repoID
+	allowedByKey map[string]repoID
+	aliases      map[string]repoID
+}
+
+func (s codeHostScope) enabled() bool {
+	return len(s.allowedRepos) > 0
+}
+
+func (s codeHostScope) resolveRepo(r repoID) repoID {
+	if mapped, ok := s.aliases[r.key()]; ok {
+		return mapped
+	}
+	if canonical, ok := s.allowedByKey[r.key()]; ok {
+		return canonical
+	}
+	return r
+}
+
+func (s codeHostScope) allowsRepo(r repoID) bool {
+	r = s.resolveRepo(r)
+	if len(s.allowedByKey) > 0 {
+		_, ok := s.allowedByKey[r.key()]
+		return ok
+	}
+	for _, existing := range s.allowedRepos {
+		if existing.key() == r.key() {
+			return true
+		}
+	}
+	return false
+}
+
 type codeHostTargets struct {
-	allowedRepos    []repoID
+	scope           codeHostScope
 	candidateRepos  []repoID
 	refs            []repoNumber
 	compares        []compareTarget
@@ -155,16 +255,16 @@ func isHexCommit(s string) bool {
 	return hexCommitPattern.MatchString(trimBlank(s))
 }
 
+func (t *codeHostTargets) resolveRepo(r repoID) repoID {
+	return t.scope.resolveRepo(r)
+}
+
 func (t *codeHostTargets) allowsRepo(r repoID) bool {
-	for _, existing := range t.allowedRepos {
-		if existing.key() == r.key() {
-			return true
-		}
-	}
-	return false
+	return t.scope.allowsRepo(r)
 }
 
 func (t *codeHostTargets) addCandidateRepo(r repoID) {
+	r = t.resolveRepo(r)
 	if !t.allowsRepo(r) {
 		return
 	}
@@ -180,8 +280,24 @@ func (t *codeHostTargets) soleRepo() (repoID, bool) {
 	if len(t.candidateRepos) == 1 {
 		return t.candidateRepos[0], true
 	}
-	if len(t.candidateRepos) == 0 && len(t.allowedRepos) == 1 {
-		return t.allowedRepos[0], true
+	if len(t.candidateRepos) == 0 {
+		var distinct []repoID
+		for _, r := range t.scope.allowedRepos {
+			resolved := t.resolveRepo(r)
+			seen := false
+			for _, existing := range distinct {
+				if existing.key() == resolved.key() {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				distinct = append(distinct, resolved)
+			}
+		}
+		if len(distinct) == 1 {
+			return distinct[0], true
+		}
 	}
 	return repoID{}, false
 }
@@ -197,6 +313,7 @@ func (t *codeHostTargets) addScopedRef(ref repoNumber) {
 	if ref.number <= 0 {
 		return
 	}
+	ref.repoID = t.resolveRepo(ref.repoID)
 	key := ref.key()
 	if !t.allowsRepo(ref.repoID) {
 		t.recordOutOfScope("ref:" + key)
@@ -224,6 +341,7 @@ func (t *codeHostTargets) addScopedCompare(c compareTarget) {
 	if !isHexCommit(c.base) || !isHexCommit(c.head) {
 		return
 	}
+	c.repoID = t.resolveRepo(c.repoID)
 	key := c.key()
 	if !t.allowsRepo(c.repoID) {
 		t.recordOutOfScope("cmp:" + key)
@@ -247,6 +365,7 @@ func (t *codeHostTargets) addScopedCompare(c compareTarget) {
 
 func (t *codeHostTargets) addReleaseCommit(r repoID, sha string) {
 	sha = trimBlank(sha)
+	r = t.resolveRepo(r)
 	if !isHexCommit(sha) || !t.allowsRepo(r) {
 		return
 	}
@@ -317,6 +436,7 @@ func (t *codeHostTargets) scanReleaseText(text string) {
 	}
 	for _, m := range githubCompareURLPattern.FindAllStringSubmatch(text, -1) {
 		if r, ok := normalizeRepoID(m[1], m[2]); ok {
+			r = t.resolveRepo(r)
 			if t.allowsRepo(r) {
 				t.addReleaseCommit(r, m[4])
 			}
@@ -339,9 +459,20 @@ func (t *codeHostTargets) scanAdditionalText(text string) {
 	}
 }
 
-func snapshotCodeHostTargets(allowedRepos []repoID, it *itemState, sl *sliceState, slicesByID map[string]*sliceState, propSlices []sliceSpecPayload, rawQuestion string, unredactedEvidence []format.Evidence) codeHostTargets {
+func (t *codeHostTargets) recordRepoField(rawSlug string) {
+	if r, ok := parseRepoSlug(rawSlug); ok {
+		r = t.resolveRepo(r)
+		if t.allowsRepo(r) {
+			t.addCandidateRepo(r)
+		} else {
+			t.recordOutOfScope("repo:" + r.key())
+		}
+	}
+}
+
+func snapshotCodeHostTargets(scope codeHostScope, it *itemState, sl *sliceState, slicesByID map[string]*sliceState, propSlices []sliceSpecPayload, rawQuestion string, unredactedEvidence []format.Evidence) codeHostTargets {
 	targets := codeHostTargets{
-		allowedRepos: allowedRepos,
+		scope: scope,
 	}
 	if it != nil {
 		targets.scanRefsAndCompares(it.ref)
@@ -353,13 +484,7 @@ func snapshotCodeHostTargets(allowedRepos []repoID, it *itemState, sl *sliceStat
 			if child == nil {
 				continue
 			}
-			if r, ok := parseRepoSlug(child.repo); ok {
-				if targets.allowsRepo(r) {
-					targets.addCandidateRepo(r)
-				} else {
-					targets.recordOutOfScope("repo:" + r.key())
-				}
-			}
+			targets.recordRepoField(child.repo)
 			if child.review != nil {
 				if r, ok := parseRepoSlug(child.review.repo); ok && child.review.number > 0 {
 					targets.addScopedRef(repoNumber{repoID: r, number: child.review.number})
@@ -368,13 +493,7 @@ func snapshotCodeHostTargets(allowedRepos []repoID, it *itemState, sl *sliceStat
 		}
 	}
 	if sl != nil {
-		if r, ok := parseRepoSlug(sl.repo); ok {
-			if targets.allowsRepo(r) {
-				targets.addCandidateRepo(r)
-			} else {
-				targets.recordOutOfScope("repo:" + r.key())
-			}
-		}
+		targets.recordRepoField(sl.repo)
 		if sl.review != nil {
 			if r, ok := parseRepoSlug(sl.review.repo); ok && sl.review.number > 0 {
 				targets.addScopedRef(repoNumber{repoID: r, number: sl.review.number})
@@ -382,13 +501,7 @@ func snapshotCodeHostTargets(allowedRepos []repoID, it *itemState, sl *sliceStat
 		}
 	}
 	for _, sp := range propSlices {
-		if r, ok := parseRepoSlug(sp.Repo); ok {
-			if targets.allowsRepo(r) {
-				targets.addCandidateRepo(r)
-			} else {
-				targets.recordOutOfScope("repo:" + r.key())
-			}
-		}
+		targets.recordRepoField(sp.Repo)
 	}
 
 	var freeTexts []string
@@ -498,8 +611,7 @@ type caseCodeHostStats struct {
 type codeHostFetcher struct {
 	baseURL        *url.URL
 	token          string
-	allowedRepos   []repoID
-	allowedByKey   map[string]repoID
+	scope          codeHostScope
 	requestTimeout time.Duration
 	totalTimeout   time.Duration
 	client         *http.Client
@@ -534,26 +646,22 @@ func newCodeHostFetcher(opts CodeHostOptions) (*codeHostFetcher, error) {
 	case "https":
 	case "http":
 		if !opts.AllowInsecureHTTP && !isLoopbackHost(host) {
-			return nil, fmt.Errorf("refusing cleartext http code host URL for non-loopback host %q", host)
+			return nil, errors.New("refusing cleartext http code host URL for non-loopback host")
 		}
 	default:
-		return nil, fmt.Errorf("unsupported code host URL scheme %q; use https (or http for loopback)", parsed.Scheme)
+		return nil, errors.New("unsupported code host URL scheme; use https (or http for loopback)")
 	}
 
 	if len(opts.AllowedRepos) == 0 {
 		return nil, errors.New("at least one allowed repository (owner/repo) is required when code host enrichment is enabled")
 	}
-	allowedByKey := make(map[string]repoID, len(opts.AllowedRepos))
-	var allowedList []repoID
-	for _, raw := range opts.AllowedRepos {
-		r, ok := parseRepoSlug(raw)
-		if !ok {
-			return nil, fmt.Errorf("invalid allowed repository %q; expected owner/repo", raw)
-		}
-		if _, dup := allowedByKey[r.key()]; !dup {
-			allowedByKey[r.key()] = r
-			allowedList = append(allowedList, r)
-		}
+	allowedByKey, allowedList, err := parseAllowedRepos(opts.AllowedRepos)
+	if err != nil {
+		return nil, err
+	}
+	aliases, err := parseRepoAliases(opts.RepoAliases, allowedByKey)
+	if err != nil {
+		return nil, err
 	}
 
 	reqTimeout := opts.RequestTimeout
@@ -575,10 +683,13 @@ func newCodeHostFetcher(opts CodeHostOptions) (*codeHostFetcher, error) {
 		return http.ErrUseLastResponse
 	}
 	return &codeHostFetcher{
-		baseURL:        parsed,
-		token:          token,
-		allowedRepos:   allowedList,
-		allowedByKey:   allowedByKey,
+		baseURL: parsed,
+		token:   token,
+		scope: codeHostScope{
+			allowedRepos: allowedList,
+			allowedByKey: allowedByKey,
+			aliases:      aliases,
+		},
 		requestTimeout: reqTimeout,
 		totalTimeout:   totTimeout,
 		client:         &client,
@@ -588,8 +699,7 @@ func newCodeHostFetcher(opts CodeHostOptions) (*codeHostFetcher, error) {
 }
 
 func (f *codeHostFetcher) isRepoPermitted(r repoID) bool {
-	_, ok := f.allowedByKey[r.key()]
-	return ok
+	return f.scope.allowsRepo(r)
 }
 
 type fetchJSONResult struct {
