@@ -1250,6 +1250,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				}
 				switch it.refinement.outcome {
 				case "go":
+					it.status = "ready"
 					if !it.criteriaRevised && len(it.refinement.criteria) > 0 {
 						it.criteria = slices.Clone(it.refinement.criteria)
 					}
@@ -1382,6 +1383,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 						it.sliceIDs = append(it.sliceIDs, p.SliceID)
 					}
 					it.hasApprovedPlan = true
+					it.status = "executing"
+					it.activePlanRunID = ""
+					it.activeRefineRunID = ""
 					if it.approvedPlanSeq == 0 {
 						it.approvedPlanSeq = ev.Seq
 					}
@@ -2110,9 +2114,6 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			var p struct {
 				SliceID     string `json:"slice_id"`
 				MergeCommit string `json:"merge_commit"`
-				AutoMerge   *struct {
-					ApprovedKind string `json:"approved_kind"`
-				} `json:"auto_merge"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
@@ -2120,14 +2121,6 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				rv := ensureSliceReview(sl, ev.Seq)
 				rv.status = "merged"
 				rv.mergeCommit = p.MergeCommit
-				if p.AutoMerge != nil {
-					if rv.approvedSHA == "" {
-						rv.approvedSHA = rv.headSHA
-					}
-					if k := trimBlank(p.AutoMerge.ApprovedKind); k != "" {
-						rv.approvedKind = k
-					}
-				}
 			}
 
 		case "slice_release_pending", "slice_release_done":
@@ -2645,6 +2638,17 @@ func buildProposalEvidence(ws *workstreamState, it *itemState, slicesByID map[st
 	return evidence
 }
 
+func activeRunStage(runID string, runs map[string]*runState) string {
+	if runID == "" {
+		return ""
+	}
+	r := runs[runID]
+	if r == nil || r.closedReason != "" {
+		return ""
+	}
+	return trimBlank(r.stage)
+}
+
 func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sliceState, runs map[string]*runState, askKind string, isRefine bool) questionStage {
 	if it == nil && sl == nil {
 		return stageWorkstream
@@ -2653,17 +2657,13 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 		return stageRefine
 	}
 	if sl != nil {
-		if sl.lastRunID != "" {
-			if r := runs[sl.lastRunID]; r != nil {
-				switch trimBlank(r.stage) {
-				case "release":
-					return stageRelease
-				case "deploy":
-					return stageDeploy
-				case "review":
-					return stageMerge
-				}
-			}
+		switch activeRunStage(sl.lastRunID, runs) {
+		case "release":
+			return stageRelease
+		case "deploy":
+			return stageDeploy
+		case "review":
+			return stageMerge
 		}
 		if sl.status == "release_pending" {
 			return stageRelease
@@ -2674,30 +2674,25 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 		return stageExecute
 	}
 
-	itemRunStage := ""
-	if it.lastRunID != "" {
-		if r := runs[it.lastRunID]; r != nil {
-			itemRunStage = trimBlank(r.stage)
-		}
-	}
-	if it.status == "refining" || it.activeRefineRunID != "" || (!it.hasApprovedPlan && itemRunStage == "refine") {
+	itemOpenStage := activeRunStage(it.lastRunID, runs)
+	if (!it.hasApprovedPlan && it.status == "refining") || it.activeRefineRunID != "" || itemOpenStage == "refine" {
 		return stageRefine
 	}
-	if it.pendingPlan != nil || it.pendingAmend != nil || it.status == "planning" || it.activePlanRunID != "" || itemRunStage == "plan" {
+	if it.pendingPlan != nil || it.pendingAmend != nil || (!it.hasApprovedPlan && it.status == "planning") || it.activePlanRunID != "" || itemOpenStage == "plan" {
 		return stagePlan
 	}
 
-	relActive := it.release != nil && it.release.awaiting && !it.release.done
-	dpActive := it.deploy != nil && it.deploy.started && !it.deploy.recordedDone
+	relNow := (it.release != nil && it.release.awaiting && !it.release.done) || itemOpenStage == "release"
+	dpNow := (it.deploy != nil && it.deploy.started && !it.deploy.recordedDone) || itemOpenStage == "deploy"
 	switch {
-	case relActive && dpActive:
-		if it.release.lastSeq >= it.deploy.lastSeq {
-			return stageRelease
+	case relNow && dpNow:
+		if it.release != nil && it.deploy != nil && it.release.lastSeq < it.deploy.lastSeq {
+			return stageDeploy
 		}
-		return stageDeploy
-	case relActive || itemRunStage == "release" || askKind == "verify":
 		return stageRelease
-	case dpActive || itemRunStage == "deploy":
+	case relNow:
+		return stageRelease
+	case dpNow:
 		return stageDeploy
 	}
 
@@ -2723,11 +2718,14 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 			hasOpenSlice = true
 		}
 	}
-	if hasUnmergedPR || itemRunStage == "review" {
+	if hasUnmergedPR || itemOpenStage == "review" {
 		return stageMerge
 	}
-	if hasOpenSlice || itemRunStage == "execute" {
+	if hasOpenSlice || itemOpenStage == "execute" {
 		return stageExecute
+	}
+	if askKind == "verify" && (it.hasApprovedPlan || it.release != nil) {
+		return stageRelease
 	}
 	if it.release != nil && (it.release.hasReport || trimBlank(it.release.plannedStatus) != "" || it.release.done) {
 		return stageRelease
