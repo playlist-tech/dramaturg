@@ -81,3 +81,9 @@ advice, diagnostics and results. A runner can quote its inputs. [Run records](ru
 store rule IDs and a digest of the selected entries. Reports do not include the entries.
 Use opaque IDs without secrets or personal data. Use a separate path for the playbook,
 the run log and any output files.
+
+## Check a rule against the cases it should not cover
+
+A rule that lets a report stand as sufficient needs cases where the report is wrong. The
+[sign-off examples](../examples/sign-off/README.md) pair one such rule with a reported,
+failed, rolled back, unnamed and contradicted release.
