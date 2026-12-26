@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/attachment.schema.json",
+  "title": "Dramaturg advice attachment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "scope", "decision_kind", "recipient_digest", "assessed_at",
+    "run_id", "case_digest", "input_digest", "advice"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "v1"},
+    "scope": {"type": "string", "pattern": "\\S", "not": {"pattern": "[*?]"}},
+    "decision_kind": {"type": "string", "pattern": "\\S"},
+    "recipient_digest": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+    "assessed_at": {"type": "string", "format": "date-time", "pattern": "Z$"},
+    "run_id": {"type": "string", "pattern": "^run-[a-zA-Z0-9_-]{1,124}$"},
+    "case_digest": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+    "input_digest": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+    "playbook_ids": {
+      "type": "array", "minItems": 1,
+      "items": {"type": "string", "pattern": "\\S"}
+    },
+    "playbook_digest": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+    "advice": {
+      "type": "object", "required": ["id"],
+      "allOf": [{"$ref": "advice.schema.json"}]
+    }
+  },
+  "if": {"required": ["playbook_ids"]},
+  "then": {"required": ["playbook_digest"]},
+  "else": {"not": {"required": ["playbook_digest"]}}
+}
