@@ -134,3 +134,46 @@ go run ./cmd/dramaturg-metronome-export \
 
 Keep unredacted exports and `--decisions-out` outside source control and outside any
 assessment runner's working directory.
+
+## Snapshot currently open pending asks for live advice
+
+Pass `--pending` (with `--cases-dir DIR`, optional `--pending-out FILE` and optional
+`--as-of RFC3339`, omitting `--decisions-out`) to export only currently open, undecided human
+asks (`plan_approval` for open plan or amendment proposals, and `ask_<kind>` for open flags,
+excluding auto-approved notices, resolved or timed-out flags, and dropped, shelved or finished
+items):
+
+```sh
+export METRONOME_TOKEN="..."
+export EXPORT_HMAC_KEY="..."
+go run ./cmd/dramaturg-metronome-export \
+  --url https://metronome.example.com \
+  --pending \
+  --workstream acme \
+  --key-env EXPORT_HMAC_KEY \
+  --cases-dir /tmp/acme-live/pending-cases \
+  --pending-out /tmp/acme-live/pending.json
+```
+
+- Each pending `*.case.json` uses the exact same `(scope, case_id, case_revision,
+  decision_kind, options)`, original `asked_at` timestamp and deterministic filename that a
+  later resolved export (`--decisions-out`) produces after the person decides, so recorded
+  advice attachments join cleanly with resolved decisions during live pilot scoring.
+- Unlike historical replay (which freezes state at `asked_at`), `--pending` builds each open
+  case's evidence from the latest replayed tracker state and evaluates opt-in `--github`
+  code-host lookups as of the snapshot's `as_of` cutoff (`--as-of`, defaulting to the current
+  UTC timestamp for `--url --pending` and the latest event timestamp for `--events --pending`,
+  rejecting `--as-of` values earlier than the latest replayed event). New review comments,
+  check completions, criteria edits or owner reassignments on a still-open ask change the
+  pending snapshot or `asked_person_id` so `dramaturg validate --attachment` detects stale
+  advice before display. When running an assessment attempt `NAME`, save the assessed pending
+  snapshot as `NAME.case.json` beside `NAME.attachment.json` in the attachments directory so
+  `dramaturg backtest --attachments` validates the exact snapshot that was assessed while
+  joining to the resolved cohort by `(scope, case_id, case_revision, decision_kind, options)`.
+  `as_of` itself is written only to `--pending-out`, so repeated polls without a material
+  tracker or code-host change produce identical `*.case.json` digests.
+- `--pending-out FILE` writes a `dramaturg.metronome.pending.v1` JSON manifest containing
+  `as_of` and `seq`-ordered `pending` entries (`scope`, `case_id`, `case_revision`,
+  `decision_kind`, `asked_at`, `asked_person_id` as an opaque `person-...` HMAC digest suitable
+  for `dramaturg assess --bind-to` and repeatable across polls when `--key-env` is set,
+  `case_file`, plus `item_id` and `flag_id` when `--redact` is off).

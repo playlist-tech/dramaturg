@@ -19,6 +19,8 @@ import (
 const usageText = `usage:
   dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
   dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --url URL --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
 `
 
 const defaultExportTimeout = 2 * time.Minute
@@ -46,10 +48,10 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs := flag.NewFlagSet("dramaturg-metronome-export", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	var baseURL, eventsFile, casesDir, decisionsOut, workstream, tokenEnv, keyEnv string
+	var baseURL, eventsFile, casesDir, decisionsOut, pendingOut, asOf, workstream, tokenEnv, keyEnv string
 	var githubAPI, githubTokenEnv string
 	var githubRepos, githubRepoAliases stringSliceFlag
-	var githubEnabled, redact, allowInsecureHTTP bool
+	var pending, githubEnabled, redact, allowInsecureHTTP bool
 	var timeout, githubTimeout, githubTotalTimeout time.Duration
 	var pageSize int
 
@@ -57,6 +59,9 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.StringVar(&eventsFile, "events", "", "path to saved Metronome /v1/events JSON file")
 	fs.StringVar(&casesDir, "cases-dir", "", "directory to write exported *.case.json files")
 	fs.StringVar(&decisionsOut, "decisions-out", "", "path to write held-out decisions JSON file")
+	fs.BoolVar(&pending, "pending", false, "export currently open, undecided pending asks instead of resolved decisions")
+	fs.StringVar(&pendingOut, "pending-out", "", "optional path to write pending-ask manifest JSON file when --pending is set")
+	fs.StringVar(&asOf, "as-of", "", "optional RFC 3339 snapshot cutoff timestamp when --pending is set")
 	fs.StringVar(&workstream, "workstream", "", "optional workstream name filter")
 	fs.StringVar(&tokenEnv, "token-env", metronome.DefaultTokenVariable, "environment variable holding the Metronome read token")
 	fs.BoolVar(&githubEnabled, "github", false, "read as-of pull request, issue and commit-ancestry evidence from the code host (requires --github-repo)")
@@ -80,7 +85,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	explicitEmpty := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "url", "events", "cases-dir", "decisions-out", "workstream", "token-env", "key-env", "github-api", "github-token-env":
+		case "url", "events", "cases-dir", "decisions-out", "pending-out", "as-of", "workstream", "token-env", "key-env", "github-api", "github-token-env":
 			if strings.TrimSpace(f.Value.String()) == "" {
 				explicitEmpty = true
 			}
@@ -103,9 +108,30 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 
 	hasURL := strings.TrimSpace(baseURL) != ""
 	hasEvents := strings.TrimSpace(eventsFile) != ""
-	if hasURL == hasEvents || strings.TrimSpace(casesDir) == "" || strings.TrimSpace(decisionsOut) == "" {
+	if hasURL == hasEvents || strings.TrimSpace(casesDir) == "" {
 		fmt.Fprint(stderr, usageText)
 		return 2
+	}
+	if pending {
+		if strings.TrimSpace(decisionsOut) != "" {
+			fmt.Fprintln(stderr, "dramaturg-metronome-export: --decisions-out cannot be combined with --pending")
+			return 2
+		}
+		if strings.TrimSpace(asOf) != "" {
+			if err := metronome.ValidatePendingAsOf(asOf); err != nil {
+				fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
+				return 2
+			}
+		}
+	} else {
+		if strings.TrimSpace(decisionsOut) == "" {
+			fmt.Fprint(stderr, usageText)
+			return 2
+		}
+		if strings.TrimSpace(pendingOut) != "" || strings.TrimSpace(asOf) != "" {
+			fmt.Fprintln(stderr, "dramaturg-metronome-export: --pending-out and --as-of require --pending")
+			return 2
+		}
 	}
 
 	useCodeHost := githubEnabled || strings.TrimSpace(githubAPI) != "" || len(githubRepos) > 0 || len(githubRepoAliases) > 0
@@ -189,7 +215,14 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		var events []metronome.Event
 		events, err = metronome.ReadEventsFile(eventsFile)
 		if err == nil {
-			summary, err = metronome.ExportEventsContext(sigCtx, events, opts, casesDir, decisionsOut)
+			if pending {
+				summary, err = metronome.ExportPendingEventsContext(sigCtx, events, metronome.PendingOptions{
+					Options: opts,
+					AsOf:    strings.TrimSpace(asOf),
+				}, casesDir, strings.TrimSpace(pendingOut))
+			} else {
+				summary, err = metronome.ExportEventsContext(sigCtx, events, opts, casesDir, decisionsOut)
+			}
 		}
 	} else {
 		tokenVar := strings.TrimSpace(tokenEnv)
@@ -199,15 +232,30 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			return 1
 		}
 
-		summary, err = metronome.ExportHTTP(sigCtx, metronome.HTTPRequest{
-			BaseURL:           baseURL,
-			Token:             strings.TrimSpace(token),
-			PageSize:          pageSize,
-			FetchTimeout:      timeout,
-			AllowInsecureHTTP: allowInsecureHTTP,
-			Client:            client,
-			Options:           opts,
-		}, casesDir, decisionsOut)
+		if pending {
+			summary, err = metronome.ExportPendingHTTP(sigCtx, metronome.PendingHTTPRequest{
+				BaseURL:           baseURL,
+				Token:             strings.TrimSpace(token),
+				PageSize:          pageSize,
+				FetchTimeout:      timeout,
+				AllowInsecureHTTP: allowInsecureHTTP,
+				Client:            client,
+				Options: metronome.PendingOptions{
+					Options: opts,
+					AsOf:    strings.TrimSpace(asOf),
+				},
+			}, casesDir, strings.TrimSpace(pendingOut))
+		} else {
+			summary, err = metronome.ExportHTTP(sigCtx, metronome.HTTPRequest{
+				BaseURL:           baseURL,
+				Token:             strings.TrimSpace(token),
+				PageSize:          pageSize,
+				FetchTimeout:      timeout,
+				AllowInsecureHTTP: allowInsecureHTTP,
+				Client:            client,
+				Options:           opts,
+			}, casesDir, decisionsOut)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)

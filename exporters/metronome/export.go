@@ -27,13 +27,14 @@ import (
 )
 
 const (
-	DefaultTokenVariable = "METRONOME_TOKEN"
-	DefaultPageSize      = 500
-	MaxPageBytes         = 16 << 20
-	MaxEventsFileBytes   = 64 << 20
-	MaxTotalEvents       = 200000
-	defaultHTTPTimeout   = 30 * time.Second
-	defaultWorkstream    = "default"
+	DefaultTokenVariable    = "METRONOME_TOKEN"
+	DefaultPageSize         = 500
+	MaxPageBytes            = 16 << 20
+	MaxEventsFileBytes      = 64 << 20
+	MaxTotalEvents          = 200000
+	PendingManifestSchemaV1 = "dramaturg.metronome.pending.v1"
+	defaultHTTPTimeout      = 30 * time.Second
+	defaultWorkstream       = "default"
 )
 
 type Event struct {
@@ -60,6 +61,50 @@ type HTTPRequest struct {
 	AllowInsecureHTTP bool
 	Client            *http.Client
 	Options           Options
+}
+
+type PendingOptions struct {
+	Options
+	AsOf string
+}
+
+type PendingHTTPRequest struct {
+	BaseURL           string
+	Token             string
+	PageSize          int
+	FetchTimeout      time.Duration
+	AllowInsecureHTTP bool
+	Client            *http.Client
+	Options           PendingOptions
+}
+
+type PendingEntry struct {
+	Scope         string `json:"scope"`
+	CaseID        string `json:"case_id"`
+	CaseRevision  string `json:"case_revision"`
+	DecisionKind  string `json:"decision_kind"`
+	AskedAt       string `json:"asked_at"`
+	AskedPersonID string `json:"asked_person_id,omitempty"`
+	CaseFile      string `json:"case_file"`
+	ItemID        string `json:"item_id,omitempty"`
+	FlagID        string `json:"flag_id,omitempty"`
+}
+
+type PendingManifest struct {
+	SchemaVersion string         `json:"schema_version"`
+	AsOf          string         `json:"as_of,omitempty"`
+	Pending       []PendingEntry `json:"pending"`
+}
+
+func ValidatePendingAsOf(raw string) error {
+	trimmed := trimBlank(raw)
+	if trimmed == "" {
+		return errors.New("invalid --as-of timestamp; expected RFC 3339 date-time")
+	}
+	if _, err := format.ParseRFC3339DateTime(trimmed); err != nil {
+		return errors.New("invalid --as-of timestamp; expected RFC 3339 date-time")
+	}
+	return nil
 }
 
 type Summary struct {
@@ -96,6 +141,54 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 		return Summary{}, err
 	}
 	return exportEventsWithFetcher(ctx, events, req.Options, fetcher, casesDir, decisionsPath)
+}
+
+func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, manifestPath string) (Summary, error) {
+	if err := checkPendingOutputPaths(casesDir, manifestPath); err != nil {
+		return Summary{}, err
+	}
+	if trimBlank(req.Options.AsOf) != "" {
+		if err := ValidatePendingAsOf(req.Options.AsOf); err != nil {
+			return Summary{}, err
+		}
+	}
+	var fetcher *codeHostFetcher
+	if req.Options.CodeHost.Enabled {
+		var err error
+		fetcher, err = newCodeHostFetcher(req.Options.CodeHost)
+		if err != nil {
+			return Summary{}, err
+		}
+	}
+	fetchCtx := ctx
+	var cancel context.CancelFunc
+	if req.FetchTimeout > 0 {
+		fetchCtx, cancel = context.WithTimeout(ctx, req.FetchTimeout)
+		defer cancel()
+	}
+	events, err := FetchEvents(fetchCtx, HTTPRequest{
+		BaseURL:           req.BaseURL,
+		Token:             req.Token,
+		PageSize:          req.PageSize,
+		FetchTimeout:      req.FetchTimeout,
+		AllowInsecureHTTP: req.AllowInsecureHTTP,
+		Client:            req.Client,
+		Options:           req.Options.Options,
+	})
+	if err != nil {
+		return Summary{}, err
+	}
+	opts := req.Options
+	if trimBlank(opts.AsOf) == "" {
+		now := time.Now().UTC()
+		for _, ev := range events {
+			if ev.At.After(now) {
+				now = ev.At.UTC()
+			}
+		}
+		opts.AsOf = now.Format(time.RFC3339Nano)
+	}
+	return exportPendingEventsWithFetcher(ctx, events, opts, fetcher, casesDir, manifestPath)
 }
 
 func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
@@ -354,6 +447,198 @@ func ExportEventsContext(ctx context.Context, events []Event, opts Options, case
 	return exportEventsWithFetcher(ctx, events, opts, fetcher, casesDir, decisionsPath)
 }
 
+func ExportPendingEvents(events []Event, opts PendingOptions, casesDir, manifestPath string) (Summary, error) {
+	return ExportPendingEventsContext(context.Background(), events, opts, casesDir, manifestPath)
+}
+
+func ExportPendingEventsContext(ctx context.Context, events []Event, opts PendingOptions, casesDir, manifestPath string) (Summary, error) {
+	if err := checkPendingOutputPaths(casesDir, manifestPath); err != nil {
+		return Summary{}, err
+	}
+	if trimBlank(opts.AsOf) != "" {
+		if err := ValidatePendingAsOf(opts.AsOf); err != nil {
+			return Summary{}, err
+		}
+	}
+	var fetcher *codeHostFetcher
+	if opts.CodeHost.Enabled {
+		var err error
+		fetcher, err = newCodeHostFetcher(opts.CodeHost)
+		if err != nil {
+			return Summary{}, err
+		}
+	}
+	return exportPendingEventsWithFetcher(ctx, events, opts, fetcher, casesDir, manifestPath)
+}
+
+func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts PendingOptions, fetcher *codeHostFetcher, casesDir, manifestPath string) (Summary, error) {
+	ordered, err := normalizeEvents(events)
+	if err != nil {
+		return Summary{}, err
+	}
+
+	asOf := trimBlank(opts.AsOf)
+	if asOf != "" {
+		if err := ValidatePendingAsOf(asOf); err != nil {
+			return Summary{}, err
+		}
+		if len(ordered) > 0 {
+			latestAt := ordered[len(ordered)-1].At.UTC().Format(time.RFC3339Nano)
+			cmp, err := format.CompareRFC3339(asOf, latestAt)
+			if err != nil || cmp < 0 {
+				return Summary{}, errors.New("--as-of timestamp predates the latest replayed tracker event")
+			}
+		}
+	} else if len(ordered) > 0 {
+		asOf = ordered[len(ordered)-1].At.UTC().Format(time.RFC3339Nano)
+	}
+
+	dig, err := newDigester(opts.Key)
+	if err != nil {
+		return Summary{}, err
+	}
+
+	var chScope codeHostScope
+	if fetcher != nil {
+		chScope = fetcher.scope
+	}
+	outcome, err := replayHistoryWithPending(ordered, opts.Redact, chScope, dig)
+	if err != nil {
+		return Summary{}, err
+	}
+	pendingRecords := outcome.pending
+
+	codeHostCtx := ctx
+	if fetcher != nil && fetcher.totalTimeout > 0 {
+		var cancel context.CancelFunc
+		codeHostCtx, cancel = context.WithTimeout(ctx, fetcher.totalTimeout)
+		defer cancel()
+	}
+
+	filterWorkstream := trimBlank(opts.Workstream)
+	type encodedPendingCase struct {
+		filename string
+		data     []byte
+		entry    PendingEntry
+	}
+
+	var encoded []encodedPendingCase
+	seenFiles := make(map[string]bool, len(pendingRecords))
+	var chEnriched, chNotFound, chUnavailable, chOutOfScope, chCapped int
+
+	for _, rec := range pendingRecords {
+		if filterWorkstream != "" && rec.rawWorkstream != filterWorkstream {
+			continue
+		}
+		if fetcher != nil {
+			cutoff := asOf
+			if cutoff == "" {
+				cutoff = rec.caseDoc.AskedAt
+			}
+			ev, stats, ok, err := fetcher.buildRoleForCase(codeHostCtx, cutoff, rec.targets, opts.Redact, dig)
+			if err != nil {
+				return Summary{}, err
+			}
+			chNotFound += stats.notFound
+			chUnavailable += stats.unavailable
+			chOutOfScope += stats.outOfScope
+			chCapped += stats.capped
+			if ok {
+				chEnriched++
+				rec.caseDoc.Evidence = append(slices.Clone(rec.caseDoc.Evidence), ev)
+			}
+		}
+
+		rawCase, err := json.MarshalIndent(rec.caseDoc, "", "  ")
+		if err != nil {
+			return Summary{}, err
+		}
+		rawCase = append(rawCase, '\n')
+		if _, err := format.ParseCase(rawCase); err != nil {
+			return Summary{}, fmt.Errorf("validate exported pending case %s@%s: %w", rec.caseDoc.ID, rec.caseDoc.Revision, err)
+		}
+		filename := caseFilename(rec.caseDoc.ID, rec.caseDoc.Revision, dig)
+		if seenFiles[filename] {
+			return Summary{}, fmt.Errorf("duplicate exported pending case filename %s", filename)
+		}
+		seenFiles[filename] = true
+
+		entry := PendingEntry{
+			Scope:         rec.caseDoc.Scope,
+			CaseID:        rec.caseDoc.ID,
+			CaseRevision:  rec.caseDoc.Revision,
+			DecisionKind:  rec.caseDoc.DecisionKind,
+			AskedAt:       rec.caseDoc.AskedAt,
+			AskedPersonID: dig.opaquePersonID(rec.askedOwner),
+			CaseFile:      filename,
+		}
+		if !opts.Redact {
+			entry.ItemID = trimBlank(rec.itemID)
+			entry.FlagID = trimBlank(rec.rawFlagID)
+		}
+		encoded = append(encoded, encodedPendingCase{
+			filename: filename,
+			data:     rawCase,
+			entry:    entry,
+		})
+	}
+
+	var manifestBytes []byte
+	hasManifest := trimBlank(manifestPath) != ""
+	if hasManifest {
+		entries := make([]PendingEntry, 0, len(encoded))
+		for _, ec := range encoded {
+			entries = append(entries, ec.entry)
+		}
+		manifest := PendingManifest{
+			SchemaVersion: PendingManifestSchemaV1,
+			AsOf:          asOf,
+			Pending:       entries,
+		}
+		var err error
+		manifestBytes, err = json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			return Summary{}, err
+		}
+		manifestBytes = append(manifestBytes, '\n')
+	}
+
+	cleanCasesDir := filepath.Clean(casesDir)
+	if err := os.MkdirAll(cleanCasesDir, 0o700); err != nil {
+		return Summary{}, err
+	}
+	if hasManifest {
+		if err := os.MkdirAll(filepath.Dir(filepath.Clean(manifestPath)), 0o700); err != nil {
+			return Summary{}, err
+		}
+	}
+	for _, ec := range encoded {
+		target := filepath.Join(cleanCasesDir, ec.filename)
+		if filepath.Dir(target) != cleanCasesDir {
+			return Summary{}, fmt.Errorf("refusing unsafe case path %q", ec.filename)
+		}
+		if err := os.WriteFile(target, ec.data, 0o600); err != nil {
+			return Summary{}, err
+		}
+	}
+	if hasManifest {
+		if err := os.WriteFile(filepath.Clean(manifestPath), manifestBytes, 0o600); err != nil {
+			return Summary{}, err
+		}
+	}
+
+	return Summary{
+		EventsRead:            len(ordered),
+		CasesWritten:          len(encoded),
+		DecisionsWritten:      0,
+		CodeHostCasesEnriched: chEnriched,
+		CodeHostNotFound:      chNotFound,
+		CodeHostUnavailable:   chUnavailable,
+		CodeHostOutOfScope:    chOutOfScope,
+		CodeHostCapped:        chCapped,
+	}, nil
+}
+
 func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, fetcher *codeHostFetcher, casesDir, decisionsPath string) (Summary, error) {
 	ordered, err := normalizeEvents(events)
 	if err != nil {
@@ -520,6 +805,35 @@ func checkOutputPaths(casesDir, decisionsPath string) error {
 	return nil
 }
 
+func checkPendingOutputPaths(casesDir, manifestPath string) error {
+	if trimBlank(casesDir) == "" {
+		return errors.New("cases output directory is required")
+	}
+	cleanCases := filepath.Clean(casesDir)
+	entries, err := os.ReadDir(cleanCases)
+	if err == nil && len(entries) > 0 {
+		return fmt.Errorf("cases directory %s already exists and is not empty", cleanCases)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if trimBlank(manifestPath) != "" {
+		cleanManifest := filepath.Clean(manifestPath)
+		if cleanCases == cleanManifest {
+			return errors.New("cases directory and pending manifest file must be distinct paths")
+		}
+		if info, err := os.Stat(cleanManifest); err == nil {
+			if info.IsDir() {
+				return fmt.Errorf("pending manifest path %s is an existing directory", cleanManifest)
+			}
+			return fmt.Errorf("pending manifest file %s already exists", cleanManifest)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 func normalizeEvents(events []Event) ([]Event, error) {
 	if len(events) > MaxTotalEvents {
 		return nil, fmt.Errorf("event history exceeds %d event limit", MaxTotalEvents)
@@ -555,6 +869,16 @@ type exportedRecord struct {
 	decidedSeq    int64
 	caseDoc       format.Case
 	decision      decisions.Decision
+	targets       codeHostTargets
+}
+
+type pendingExportedRecord struct {
+	seq           int64
+	rawWorkstream string
+	itemID        string
+	rawFlagID     string
+	askedOwner    string
+	caseDoc       format.Case
 	targets       codeHostTargets
 }
 
@@ -594,8 +918,10 @@ type openAsk struct {
 	askedAt             time.Time
 	rawWorkstream       string
 	itemID              string
+	subject             subjectPayload
 	subjectLabel        string
 	flagID              string
+	askKind             string
 	askedOwner          string
 	rawQuestion         string
 	isRefineFlag        bool
@@ -707,7 +1033,20 @@ type plannedReleaseState struct {
 	members []string
 }
 
+type replayOutcome struct {
+	resolved []exportedRecord
+	pending  []pendingExportedRecord
+}
+
 func replayHistory(events []Event, redact bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
+	outcome, err := replayHistoryWithPending(events, redact, chScope, dig)
+	if err != nil {
+		return nil, err
+	}
+	return outcome.resolved, nil
+}
+
+func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope, dig digester) (*replayOutcome, error) {
 	collectCodeHost := chScope.enabled()
 	workstreams := map[string]*workstreamState{}
 	items := map[string]*itemState{}
@@ -715,6 +1054,7 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 	runs := map[string]*runState{}
 	plannedReleases := map[string]*plannedReleaseState{}
 	openFlags := map[string]*openAsk{}
+	closedFlags := map[string]bool{}
 	pairedApprovalFlags := map[string]bool{}
 	autoNoticeFlags := map[string]bool{}
 	resolvedAskIdx := map[string]int{}
@@ -1217,6 +1557,14 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 					if open := openFlags[fid]; open != nil {
 						open.askedOwner = newOwner
 					}
+					for _, candidateItem := range items {
+						if candidateItem.pendingPlan != nil && candidateItem.pendingPlan.flagID == fid {
+							candidateItem.pendingPlan.askedOwner = newOwner
+						}
+						if candidateItem.pendingAmend != nil && candidateItem.pendingAmend.flagID == fid {
+							candidateItem.pendingAmend.askedOwner = newOwner
+						}
+					}
 				}
 			}
 
@@ -1649,6 +1997,7 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 			}
 			if p.NoticeID != "" {
 				autoNoticeFlags[p.NoticeID] = true
+				closedFlags[p.NoticeID] = true
 				delete(openFlags, p.NoticeID)
 			}
 			if it := items[p.ItemID]; it != nil && it.lastApprovedPlanIdx >= 0 {
@@ -2019,6 +2368,11 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 				closeRun(sl.lastRunID, runs)
 				sl.status = "dropped"
 				sl.droppedReason = trimBlank(p.Reason)
+				for fid, open := range openFlags {
+					if open != nil && open.subject.Kind == "slice" && open.subject.ID == p.SliceID {
+						delete(openFlags, fid)
+					}
+				}
 			}
 
 		case "pr_opened":
@@ -2614,8 +2968,10 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 				askedAt:       ev.At,
 				rawWorkstream: rawWorkstream,
 				itemID:        itemID,
+				subject:       p.Subject,
 				subjectLabel:  subjectLabel,
 				flagID:        p.FlagID,
+				askKind:       askKind,
 				askedOwner:    askedOwner,
 				rawQuestion:   rawQuestion,
 				isRefineFlag:  isRefine,
@@ -2636,6 +2992,9 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if p.FlagID != "" {
+				closedFlags[p.FlagID] = true
 			}
 			if pairedApprovalFlags[p.FlagID] || autoNoticeFlags[p.FlagID] {
 				delete(openFlags, p.FlagID)
@@ -2699,6 +3058,9 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 				FlagID string `json:"flag_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil {
+				if p.FlagID != "" {
+					closedFlags[p.FlagID] = true
+				}
 				if open := openFlags[p.FlagID]; open != nil && open.isRefineFlag && open.itemID != "" {
 					if it := items[open.itemID]; it != nil && it.pendingRefineAsk != nil && it.pendingRefineAsk.flagID == p.FlagID {
 						it.pendingRefineAsk = nil
@@ -2722,6 +3084,11 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 					it.pendingRefineAsk = nil
 					it.pendingPlan = nil
 					it.pendingAmend = nil
+				}
+				for fid, open := range openFlags {
+					if open != nil && (open.itemID == p.ItemID || (open.subject.Kind == "item" && open.subject.ID == p.ItemID)) {
+						delete(openFlags, fid)
+					}
 				}
 			}
 
@@ -2816,11 +3183,20 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 					dp.recordedDone = true
 					dp.started = false
 				} else if ev.Type == "item_done" {
+					it.status = "done"
+					it.pendingPlan = nil
+					it.pendingAmend = nil
+					it.pendingRefineAsk = nil
 					if it.deploy != nil {
 						it.deploy.started = false
 					}
 					if it.release != nil {
 						it.release.awaiting = false
+					}
+					for fid, open := range openFlags {
+						if open != nil && (open.itemID == p.ItemID || (open.subject.Kind == "item" && open.subject.ID == p.ItemID)) {
+							delete(openFlags, fid)
+						}
 					}
 				}
 				markItemOutcome(p.ItemID, ev.Seq, "", "clean", true)
@@ -2828,7 +3204,146 @@ func replayHistory(events []Event, redact bool, chScope codeHostScope, dig diges
 		}
 	}
 
-	return records, nil
+	var pending []pendingExportedRecord
+	for _, it := range items {
+		if it == nil || it.status == "dropped" || it.status == "done" || it.status == "shelved" {
+			continue
+		}
+		for _, prop := range []*pendingProposal{it.pendingPlan, it.pendingAmend} {
+			if prop == nil {
+				continue
+			}
+			if prop.flagID != "" && closedFlags[prop.flagID] {
+				continue
+			}
+			evidence := buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, redact, dig)
+			var targets codeHostTargets
+			if collectCodeHost {
+				unredacted := evidence
+				if redact {
+					unredacted = buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, false, dig)
+				}
+				var targetItem *itemState
+				if prop.kind == "amend" {
+					targetItem = it
+				} else {
+					cp := *it
+					cp.sliceIDs = nil
+					targetItem = &cp
+				}
+				targets = snapshotCodeHostTargets(chScope, targetItem, nil, slicesByID, prop.slices, prop.question, unredacted)
+			}
+			scope := formatScope(prop.rawWorkstream, redact, dig)
+			caseID := formatCaseID(prop.kind, prop.itemID, redact, dig)
+			revision := fmt.Sprintf("seq-%d", prop.seq)
+			question := prop.question
+			if redact {
+				question = dig.placeholder("question", question)
+			}
+			askedOwner := prop.askedOwner
+			if askedOwner == "" {
+				askedOwner = trimBlank(it.owner)
+			}
+			pending = append(pending, pendingExportedRecord{
+				seq:           prop.seq,
+				rawWorkstream: prop.rawWorkstream,
+				itemID:        prop.itemID,
+				rawFlagID:     prop.flagID,
+				askedOwner:    askedOwner,
+				caseDoc: format.Case{
+					SchemaVersion: format.SchemaVersionV1,
+					ID:            caseID,
+					Revision:      revision,
+					DecisionKind:  "plan_approval",
+					Question:      question,
+					Scope:         scope,
+					AskedAt:       prop.askedAt.UTC().Format(time.RFC3339Nano),
+					Options: []format.Option{
+						{ID: "approve", Label: "Approve plan"},
+						{ID: "send_back", Label: "Send plan back"},
+					},
+					Evidence: evidence,
+				},
+				targets: targets,
+			})
+		}
+	}
+
+	for _, open := range openFlags {
+		if open == nil || closedFlags[open.flagID] || open.closedWithoutAnswer {
+			continue
+		}
+		var it *itemState
+		var sl *sliceState
+		switch open.subject.Kind {
+		case "item":
+			it = items[open.subject.ID]
+		case "slice":
+			sl = slicesByID[open.subject.ID]
+			if sl != nil {
+				it = items[sl.itemID]
+			} else if prefix, _, ok := strings.Cut(open.subject.ID, "."); ok {
+				it = items[prefix]
+			}
+		}
+		if it == nil && trimBlank(open.itemID) != "" {
+			it = items[open.itemID]
+		}
+		if it != nil && (it.status == "dropped" || it.status == "done" || it.status == "shelved") {
+			continue
+		}
+		if sl != nil && sl.status == "dropped" {
+			continue
+		}
+		if open.isRefineFlag {
+			if it == nil || it.refinement == nil || it.refinement.status != "pending" || it.refinement.flagID != open.flagID {
+				continue
+			}
+		}
+		stage := determineAskStage(it, sl, slicesByID, runs, open.askKind, open.isRefineFlag)
+		askEvidence := buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, slicesByID, runs, open.subject, open.seq, stage, redact, dig)
+		var askTargets codeHostTargets
+		if collectCodeHost {
+			unredacted := askEvidence
+			if redact {
+				unredacted = buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, slicesByID, runs, open.subject, open.seq, stage, false, dig)
+			}
+			askTargets = snapshotCodeHostTargets(chScope, it, sl, slicesByID, nil, open.rawQuestion, unredacted)
+		}
+		caseDoc := open.caseDoc
+		caseDoc.Evidence = askEvidence
+		askedOwner := open.askedOwner
+		if askedOwner == "" && it != nil {
+			askedOwner = trimBlank(it.owner)
+		}
+		pending = append(pending, pendingExportedRecord{
+			seq:           open.seq,
+			rawWorkstream: open.rawWorkstream,
+			itemID:        open.itemID,
+			rawFlagID:     open.flagID,
+			askedOwner:    askedOwner,
+			caseDoc:       caseDoc,
+			targets:       askTargets,
+		})
+	}
+
+	slices.SortFunc(pending, func(a, b pendingExportedRecord) int {
+		if a.seq != b.seq {
+			if a.seq < b.seq {
+				return -1
+			}
+			return 1
+		}
+		if a.caseDoc.ID != b.caseDoc.ID {
+			return strings.Compare(a.caseDoc.ID, b.caseDoc.ID)
+		}
+		return strings.Compare(a.caseDoc.Revision, b.caseDoc.Revision)
+	})
+
+	return &replayOutcome{
+		resolved: records,
+		pending:  pending,
+	}, nil
 }
 
 func buildProposalEvidence(ws *workstreamState, it *itemState, slicesByID map[string]*sliceState, runs map[string]*runState, kind string, seq int64, specs []sliceSpecPayload, planDecisions []planDecisionPayload, redact bool, dig digester) []format.Evidence {
