@@ -29,6 +29,7 @@ func runBacktest(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&bookPath, "playbook", "", "shared playbook file")
 	fs.BoolVar(&cfg.Counterfactual, "counterfactual", false, "simulate a policy approved after the ask")
 	fs.StringVar(&attachments, "attachments", "", "directory of *.attachment.json advice recorded before each decision")
+	fs.BoolVar(&cfg.MatchAskedPerson, "match-asked-person", false, "require recorded advice bound to the decision's asked_person_id")
 	fs.StringVar(&cfg.CasesDir, "cases", "", "directory of *.case.json snapshots")
 	fs.StringVar(&cfg.DecisionsFile, "decisions", "", "held-out decisions")
 	fs.StringVar(&cfg.OutDir, "out", "", "private result directory")
@@ -41,6 +42,10 @@ func runBacktest(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&passEnv, "runner-env", "name of an environment variable to pass to the runner")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || cfg.CasesDir == "" || cfg.DecisionsFile == "" || cfg.OutDir == "" || strings.TrimSpace(runner) == "" || timeout <= 0 || cfg.Jobs < 1 || (cfg.Counterfactual && bookPath == "") || (attachments != "" && bookPath != "") {
 		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+	if cfg.MatchAskedPerson && attachments == "" {
+		fmt.Fprintln(stderr, "--match-asked-person requires --attachments DIR")
 		return 2
 	}
 	book, err := loadPlaybook(bookPath, recordPath, "", "")
