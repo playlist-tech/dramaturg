@@ -190,6 +190,14 @@ func check(result backtest.Result) error {
 	if !scored && result.Agreed != nil {
 		return fmt.Errorf("status %s cannot carry agreed", result.Status)
 	}
+	if result.Status == backtest.StatusExact && result.ChosenOption != "" {
+		if result.Advice == nil || result.Advice.RecommendedOption == "" {
+			return errors.New("an exact comparison with a recorded choice needs a recommended option")
+		}
+		if *result.Agreed != (result.Advice.RecommendedOption == result.ChosenOption) {
+			return errors.New("agreed contradicts the chosen and recommended options")
+		}
+	}
 	if result.HumanWait != "" {
 		wait, err := time.ParseDuration(result.HumanWait)
 		if err != nil || wait < 0 {

@@ -71,6 +71,10 @@ Both sides of every rate are considered decisions, and abstentions stay in the d
 A rate needs at least `--min-cases` decisions behind it: the considered decisions of the kind,
 the times an option was chosen, or the times it was recommended.
 
+A result that records a choice and an exact comparison must agree with itself: it needs a
+recommended option, and its agreement must match whether the two options are the same. A
+result that does not is refused, with the file named, instead of being counted.
+
 A result by a person that does not say what they chose is counted apart and left out. It is
 either a free-text decision of the same kind that was not compared, or a fixed-option result
 written before `chosen_option` existed; run the backtest again to include those. A kind has
