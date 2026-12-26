@@ -26,11 +26,12 @@ import this package and opens no network connections.
 
 Each exported case populates `evidence` using stable `id` values per role (present with a
 non-empty `summary` whenever that role exists as of the ask; roles with no as-of material
-are omitted, workstream settings that can inherit from static server configuration
+are omitted, unset workstream settings that can inherit from static server configuration
 (`plan_gate`, `merge.auto_tiers`, `release.claim_tiers`, `release.deploy`) are marked
-`unknown (inherited from instance defaults)` until set by an event while built-in-only
-settings such as `stages` report their built-in default when unoverridden, and oversized
-summaries end with an explicit `[shortened: ...]` notice):
+`unknown (inherited from instance defaults)` when they govern the question's stage and left
+out when unset on unrelated stages, built-in-only settings such as `stages` report their
+built-in default when unoverridden, and oversized summaries end with an explicit
+`[shortened: ...]` notice):
 
 | `evidence[].id` | As-of contents |
 | --- | --- |

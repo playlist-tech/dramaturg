@@ -310,7 +310,19 @@ func formatRollout(r *rolloutPayload) string {
 	return strings.Join(parts, "; ")
 }
 
-func buildTierPolicyRole(ws *workstreamState, rawWorkstream string, it *itemState, redact bool, dig digester) (format.Evidence, bool) {
+type questionStage int
+
+const (
+	stageWorkstream questionStage = iota
+	stageRefine
+	stagePlan
+	stageExecute
+	stageMerge
+	stageDeploy
+	stageRelease
+)
+
+func buildTierPolicyRole(ws *workstreamState, rawWorkstream string, it *itemState, stage questionStage, redact bool, dig digester) (format.Evidence, bool) {
 	if ws == nil {
 		ws = newWorkstreamState(rawWorkstream)
 	}
@@ -339,46 +351,72 @@ func buildTierPolicyRole(ws *workstreamState, rawWorkstream string, it *itemStat
 	}
 	lines = append(lines, stageLine)
 
-	planGate := "unknown (inherited from instance defaults)"
-	if ws.ownPlanGate {
-		planGate = ws.planGateApproval
-		if planGate == "human_from_tier" {
-			planGate = fmt.Sprintf("human-from-tier:%d", ws.planGateHumanFromTier)
-		} else if planGate == "" {
-			planGate = "always"
-		}
-	}
-	lines = append(lines, fmt.Sprintf("Plan gate: %s; refine confirm above tier: %d; rank confirm above tier: %d", planGate, ws.refineConfirmAbove, ws.rankConfirmAbove))
+	governsPlan := stage == stageWorkstream || stage == stageRefine || stage == stagePlan
+	governsMerge := stage == stageWorkstream || stage == stageMerge
+	governsRelease := stage == stageWorkstream || stage == stageRelease
+	governsDeploy := stage == stageWorkstream || stage == stageDeploy || stage == stageRelease
 
-	autoTiers := "unknown (inherited from instance defaults)"
-	if ws.ownMergeAutoTiers {
-		if len(ws.mergeAutoTiers) == 0 {
-			autoTiers = "none"
-		} else {
-			strs := make([]string, len(ws.mergeAutoTiers))
-			for i, t := range ws.mergeAutoTiers {
-				strs[i] = strconv.Itoa(t)
+	if ws.ownPlanGate || governsPlan {
+		planGate := "unknown (inherited from instance defaults)"
+		if ws.ownPlanGate {
+			planGate = ws.planGateApproval
+			if planGate == "human_from_tier" {
+				planGate = fmt.Sprintf("human-from-tier:%d", ws.planGateHumanFromTier)
+			} else if planGate == "" {
+				planGate = "always"
 			}
-			autoTiers = strings.Join(strs, ", ")
+		}
+		if governsPlan {
+			lines = append(lines, fmt.Sprintf("Plan gate: %s; refine confirm above tier: %d; rank confirm above tier: %d", planGate, ws.refineConfirmAbove, ws.rankConfirmAbove))
+		} else {
+			lines = append(lines, "Plan gate: "+planGate)
 		}
 	}
-	claimTiers := "unknown (inherited from instance defaults)"
-	if ws.ownReleaseClaimTiers && ws.releaseClaimTiers != "" {
-		claimTiers = ws.releaseClaimTiers
-	}
-	deployMode := "unknown (inherited from instance defaults)"
-	if ws.ownReleaseDeploy {
-		if ws.releaseDeploy {
-			if ws.ownReleaseRetryLimit {
-				deployMode = fmt.Sprintf("on (retry limit %d)", ws.releaseDeployRetryLimit)
+
+	var downstream []string
+	if ws.ownMergeAutoTiers || governsMerge {
+		autoTiers := "unknown (inherited from instance defaults)"
+		if ws.ownMergeAutoTiers {
+			if len(ws.mergeAutoTiers) == 0 {
+				autoTiers = "none"
 			} else {
-				deployMode = "on (retry limit inherited)"
+				strs := make([]string, len(ws.mergeAutoTiers))
+				for i, t := range ws.mergeAutoTiers {
+					strs[i] = strconv.Itoa(t)
+				}
+				autoTiers = strings.Join(strs, ", ")
 			}
-		} else {
-			deployMode = "off"
 		}
+		downstream = append(downstream, "auto-merge tiers: "+autoTiers)
 	}
-	lines = append(lines, fmt.Sprintf("Auto-merge tiers: %s; release claim tiers: %s; deploy stage: %s", autoTiers, claimTiers, deployMode))
+	if (ws.ownReleaseClaimTiers && ws.releaseClaimTiers != "") || governsRelease {
+		claimTiers := "unknown (inherited from instance defaults)"
+		if ws.ownReleaseClaimTiers && ws.releaseClaimTiers != "" {
+			claimTiers = ws.releaseClaimTiers
+		}
+		downstream = append(downstream, "release claim tiers: "+claimTiers)
+	}
+	if ws.ownReleaseDeploy || governsDeploy {
+		deployMode := "unknown (inherited from instance defaults)"
+		if ws.ownReleaseDeploy {
+			if ws.releaseDeploy {
+				if ws.ownReleaseRetryLimit {
+					deployMode = fmt.Sprintf("on (retry limit %d)", ws.releaseDeployRetryLimit)
+				} else if governsDeploy {
+					deployMode = "on (retry limit inherited)"
+				} else {
+					deployMode = "on"
+				}
+			} else {
+				deployMode = "off"
+			}
+		}
+		downstream = append(downstream, "deploy stage: "+deployMode)
+	}
+	if len(downstream) > 0 {
+		downstream[0] = strings.ToUpper(downstream[0][:1]) + downstream[0][1:]
+		lines = append(lines, strings.Join(downstream, "; "))
+	}
 
 	wsName := trimBlank(rawWorkstream)
 	if wsName == "" {
@@ -671,7 +709,7 @@ func buildReviewRole(it *itemState, targetSlice *sliceState, slicesByID map[stri
 		if rv.approvedSHA != "" {
 			kind := trimBlank(rv.approvedKind)
 			if kind == "" {
-				kind = "unverified"
+				kind = "kind not recorded"
 			}
 			approvalParts = append(approvalParts, fmt.Sprintf("approved_head=%s (%s)", trimBlank(rv.approvedSHA), kind))
 		} else if rv.approvalCount > 0 {
