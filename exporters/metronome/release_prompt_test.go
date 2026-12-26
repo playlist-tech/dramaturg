@@ -39,8 +39,11 @@ func TestReleaseEvidenceAtTheRunner(t *testing.T) {
 				Workstream: "acme",
 				Redact:     fixture.redact,
 				CodeHost: metronome.CodeHostOptions{
-					Enabled: true, BaseURL: "https://codehost.example.com",
-					Token: replayCredential, Client: fixture.client(t, &fetched),
+					Enabled:      true,
+					BaseURL:      "https://codehost.example.com",
+					AllowedRepos: []string{"acme/service"},
+					Token:        replayCredential,
+					Client:       fixture.client(t, &fetched),
 				},
 			}
 			dir := t.TempDir()
