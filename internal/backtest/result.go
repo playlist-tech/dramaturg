@@ -31,6 +31,7 @@ type Result struct {
 	BlockerKey     string         `json:"blocker_key,omitempty"`
 	Source         string         `json:"source,omitempty"`
 	HumanWait      string         `json:"human_wait,omitempty"`
+	Holds          []Hold         `json:"holds,omitempty"`
 	ChosenOption   string         `json:"chosen_option,omitempty"`
 	Outcome        string         `json:"outcome"`
 	Status         string         `json:"status"`
@@ -40,4 +41,9 @@ type Result struct {
 	RunID          string         `json:"run_id,omitempty"`
 	JudgeRunID     string         `json:"judge_run_id,omitempty"`
 	Advice         *format.Advice `json:"advice,omitempty"`
+}
+
+type Hold struct {
+	Since string `json:"since"`
+	Until string `json:"until"`
 }
