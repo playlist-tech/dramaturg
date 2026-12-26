@@ -70,6 +70,14 @@ takes the same flag with the same meaning.
 A decision recorded in the same step as its question was never waiting on anyone. A minimum
 such as `1s` keeps those out of the comparison.
 
+A decision on a case with exactly one allowed option is never considered, whatever its wait.
+The person could not have answered differently, so agreement there says nothing about whether
+the advice can stand in for them. These decisions are counted apart, with how often the advice
+agreed, abstained or was unusable, and they stay in the agreement table by decision kind, the
+waiting time and the outcomes. `backtest` records the number of options on every result as
+`option_count`; a free-text question has none and is still considered. A result written before
+that field existed is treated as having a real choice, and the report says how many there are.
+
 ## Fixed-option decisions against the most common choice
 
 For each decision kind with fixed options:

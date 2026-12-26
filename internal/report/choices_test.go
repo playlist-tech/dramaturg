@@ -181,7 +181,7 @@ func TestDecisionsFasterThanTheMinimumWaitAreCountedApart(t *testing.T) {
 	if kind.Considered != 2 || kind.Rapid != 1 || kind.UnknownWait != 1 || kind.Automatic != 1 || kind.Agreed.Count != 1 {
 		t.Errorf("choices: %+v", kind)
 	}
-	if report.Cohorts != (Cohorts{Considered: 2, Rapid: 1, UnknownWait: 1, Automatic: 1}) || report.MinHumanWait != "1s" {
+	if report.Cohorts != (Cohorts{Considered: 2, Rapid: 1, UnknownWait: 1, Automatic: 1, OptionsNotRecorded: 4}) || report.MinHumanWait != "1s" {
 		t.Errorf("cohorts %+v, minimum %q", report.Cohorts, report.MinHumanWait)
 	}
 	if len(report.Confidence) != 1 || report.Confidence[0].Scored != 2 {
@@ -202,7 +202,7 @@ func TestWithoutAMinimumWaitEveryDecisionByAPersonIsConsidered(t *testing.T) {
 	if kind.Considered != 2 || kind.Rapid != 0 || kind.UnknownWait != 0 {
 		t.Errorf("choices: %+v", kind)
 	}
-	if report.Cohorts != (Cohorts{Considered: 2, NoDecision: 1}) || report.MinHumanWait != "" {
+	if report.Cohorts != (Cohorts{Considered: 2, NoDecision: 1, OptionsNotRecorded: 2}) || report.MinHumanWait != "" {
 		t.Errorf("cohorts %+v, minimum %q", report.Cohorts, report.MinHumanWait)
 	}
 }

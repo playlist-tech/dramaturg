@@ -152,10 +152,17 @@ func consideredMarkdown(b *strings.Builder, report Report) {
 	if report.MinHumanWait == "" {
 		fmt.Fprintf(b, "Every decision a person made is considered: %d of %s. Automatic: %d. No recorded decision: %d.\n",
 			c.Considered, plural(report.Cases, "case"), c.Automatic, c.NoDecision)
-		return
+	} else {
+		fmt.Fprintf(b, "A decision is considered when a person made it after a measured wait of at least %s: %d of %s. Decided faster: %d. No measured wait: %d. Automatic: %d. No recorded decision: %d.\n",
+			report.MinHumanWait, c.Considered, plural(report.Cases, "case"), c.Rapid, c.UnknownWait, c.Automatic, c.NoDecision)
 	}
-	fmt.Fprintf(b, "A decision is considered when a person made it after a measured wait of at least %s: %d of %s. Decided faster: %d. No measured wait: %d. Automatic: %d. No recorded decision: %d.\n",
-		report.MinHumanWait, c.Considered, plural(report.Cases, "case"), c.Rapid, c.UnknownWait, c.Automatic, c.NoDecision)
+	if one := report.SingleOption; one != nil {
+		fmt.Fprintf(b, "\nDecisions with only one allowed option are counted apart and never considered: %d. Advice agreed on %d, disagreed on %d, abstained on %d, and %d had no usable advice. Agreement where no other answer was allowed is not evidence that the advice can stand in for the person.\n",
+			one.Cases, one.Agreed, one.Disagreed, one.Abstained, one.NoAdvice)
+	}
+	if c.OptionsNotRecorded > 0 {
+		fmt.Fprintf(b, "\nDecisions by a person whose result does not record how many options were allowed: %d. They are treated as having a real choice.\n", c.OptionsNotRecorded)
+	}
 }
 
 func choicesMarkdown(b *strings.Builder, report Report) {
@@ -176,6 +183,9 @@ func choicesMarkdown(b *strings.Builder, report Report) {
 		}
 		fmt.Fprintf(b, "\n\nLeft out: %d decided faster than the minimum wait, %d with no measured wait, %d automatic, %d by a person with no recorded choice.\n",
 			kind.Rapid, kind.UnknownWait, kind.Automatic, kind.ChoiceNotRecorded)
+		if kind.SingleOption > 0 {
+			fmt.Fprintf(b, "Also left out: %d with only one allowed option.\n", kind.SingleOption)
+		}
 		if len(kind.Options) == 0 {
 			continue
 		}

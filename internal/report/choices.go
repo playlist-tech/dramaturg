@@ -18,11 +18,21 @@ var (
 )
 
 type Cohorts struct {
-	Considered  int `json:"considered"`
-	Rapid       int `json:"rapid"`
-	UnknownWait int `json:"unknown_wait"`
-	Automatic   int `json:"automatic"`
-	NoDecision  int `json:"no_decision"`
+	Considered         int `json:"considered"`
+	Rapid              int `json:"rapid"`
+	UnknownWait        int `json:"unknown_wait"`
+	Automatic          int `json:"automatic"`
+	NoDecision         int `json:"no_decision"`
+	SingleOption       int `json:"single_option"`
+	OptionsNotRecorded int `json:"options_not_recorded"`
+}
+
+type SingleOption struct {
+	Cases     int `json:"cases"`
+	Agreed    int `json:"agreed"`
+	Disagreed int `json:"disagreed"`
+	Abstained int `json:"abstained"`
+	NoAdvice  int `json:"no_advice"`
 }
 
 type Choices struct {
@@ -31,6 +41,7 @@ type Choices struct {
 	Rapid             int         `json:"rapid"`
 	UnknownWait       int         `json:"unknown_wait"`
 	Automatic         int         `json:"automatic"`
+	SingleOption      int         `json:"single_option"`
 	ChoiceNotRecorded int         `json:"choice_not_recorded"`
 	EnoughData        bool        `json:"enough_data"`
 	Agreed            Group       `json:"agreed"`
@@ -83,6 +94,7 @@ const (
 	cohortUnknownWait
 	cohortAutomatic
 	cohortNoDecision
+	cohortSingleOption
 )
 
 func cohortOf(result backtest.Result, minimum *time.Duration) cohort {
@@ -91,6 +103,8 @@ func cohortOf(result backtest.Result, minimum *time.Duration) cohort {
 		return cohortAutomatic
 	case result.Source != sourceHuman:
 		return cohortNoDecision
+	case result.OptionCount != nil && *result.OptionCount == 1:
+		return cohortSingleOption
 	case minimum == nil:
 		return cohortConsidered
 	case result.HumanWait == "":
@@ -118,11 +132,40 @@ func cohorts(results []backtest.Result, minimum *time.Duration) Cohorts {
 			out.UnknownWait++
 		case cohortAutomatic:
 			out.Automatic++
+		case cohortSingleOption:
+			out.SingleOption++
 		default:
 			out.NoDecision++
 		}
+		if result.Source == sourceHuman && result.OptionCount == nil {
+			out.OptionsNotRecorded++
+		}
 	}
 	return out
+}
+
+func singleOption(results []backtest.Result) *SingleOption {
+	var out SingleOption
+	for _, result := range results {
+		if cohortOf(result, nil) != cohortSingleOption {
+			continue
+		}
+		out.Cases++
+		switch {
+		case result.Agreed != nil && *result.Agreed:
+			out.Agreed++
+		case result.Agreed != nil:
+			out.Disagreed++
+		case result.Status == backtest.StatusAbstained:
+			out.Abstained++
+		default:
+			out.NoAdvice++
+		}
+	}
+	if out.Cases == 0 {
+		return nil
+	}
+	return &out
 }
 
 func rate(count, of, minCases int) Group {
@@ -164,6 +207,9 @@ func choices(results []backtest.Result, minCases int, minimum *time.Duration) []
 			continue
 		case group == cohortAutomatic:
 			kind.Automatic++
+			continue
+		case group == cohortSingleOption:
+			kind.SingleOption++
 			continue
 		case result.ChosenOption == "" && freeText:
 			continue

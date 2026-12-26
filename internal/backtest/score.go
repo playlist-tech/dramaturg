@@ -28,9 +28,10 @@ func comparison(candidate, reference string) format.Case {
 }
 
 func initialResult(c format.Case, d decisions.Decision, err error) Result {
+	options := len(c.Options)
 	r := Result{
 		SchemaVersion: format.SchemaVersionV1, CaseID: c.ID, CaseRevision: c.Revision, Scope: c.Scope, DecisionKind: c.DecisionKind, BlockerKey: c.BlockerKey,
-		Outcome: "unknown", Status: StatusNotScored,
+		Outcome: "unknown", Status: StatusNotScored, OptionCount: &options,
 	}
 	if errors.Is(err, decisions.ErrNotFound) {
 		return r
