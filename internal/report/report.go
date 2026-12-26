@@ -40,11 +40,21 @@ var (
 	}
 )
 
+type Options struct {
+	MinCases     int
+	MinHumanWait *time.Duration
+}
+
 type Report struct {
 	SchemaVersion string        `json:"schema_version"`
 	Cases         int           `json:"cases"`
 	MinCases      int           `json:"min_cases"`
+	MinHumanWait  string        `json:"min_human_wait,omitempty"`
+	Cohorts       Cohorts       `json:"cohorts"`
 	Kinds         []Kind        `json:"kinds"`
+	Choices       []Choices     `json:"choices"`
+	Confidence    []Confidence  `json:"confidence"`
+	MissingFacts  MissingFacts  `json:"missing_facts"`
 	Agreements    Agreements    `json:"agreements"`
 	BlockerKeys   BlockerKeys   `json:"blocker_keys"`
 	Failures      []FailureKind `json:"failures"`
@@ -193,6 +203,11 @@ func check(result backtest.Result) error {
 }
 
 func Build(results []backtest.Result, records []record.Run, minCases int) Report {
+	return BuildWith(results, records, Options{MinCases: minCases})
+}
+
+func BuildWith(results []backtest.Result, records []record.Run, opts Options) Report {
+	minCases := opts.MinCases
 	if minCases < 1 {
 		minCases = DefaultMinCases
 	}
@@ -200,8 +215,15 @@ func Build(results []backtest.Result, records []record.Run, minCases int) Report
 		SchemaVersion: SchemaVersion,
 		Cases:         len(results),
 		MinCases:      minCases,
+		Cohorts:       cohorts(results, opts.MinHumanWait),
 		Kinds:         kinds(results, minCases),
+		Choices:       choices(results, minCases, opts.MinHumanWait),
+		Confidence:    confidence(results, minCases, opts.MinHumanWait),
+		MissingFacts:  missingFacts(results, opts.MinHumanWait),
 		Failures:      []FailureKind{},
+	}
+	if opts.MinHumanWait != nil {
+		report.MinHumanWait = opts.MinHumanWait.String()
 	}
 
 	keyCases := map[string]int{}
@@ -243,8 +265,11 @@ func Build(results []backtest.Result, records []record.Run, minCases int) Report
 		case result.Source == sourceAutomatic:
 			report.HumanWait.NotApplicable++
 		case result.Source == sourceHuman && result.HumanWait != "":
-			wait, _ := time.ParseDuration(result.HumanWait)
-			waits = append(waits, wait.Seconds())
+			if wait, err := time.ParseDuration(result.HumanWait); err == nil && wait >= 0 {
+				waits = append(waits, wait.Seconds())
+			} else {
+				report.HumanWait.Unknown++
+			}
 		default:
 			report.HumanWait.Unknown++
 		}

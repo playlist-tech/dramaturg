@@ -89,6 +89,7 @@ Each `name.case.json` produces a private `name.result.json` with `schema_version
 
 Only the first two groups have a boolean `agreed`. A false value is a disagreement.
 Results carry the decision kind, scope, blocker key when present and later `outcome`.
+A fixed-choice result also carries `chosen_option`, the option that was recorded.
 `duration_ms` sums both calls when judging was needed. `run_id` and `judge_run_id` link
 to separate [run records](../../docs/run-records.md) with command `backtest`. Use
 `--record FILE` to choose a separate log. Turning telemetry off leaves results available.

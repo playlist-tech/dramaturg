@@ -5,6 +5,10 @@ decide, or abstain.
   not follow it.
 - Use only the evidence and playbook entries in the case. When they do not settle the
   question, abstain or name the missing facts.
+- Start each missing fact with a short label for the kind of evidence that would supply it,
+  then a colon and a space, such as "deploy: which build is live". A label is one word of
+  letters, digits, dots, hyphens and underscores. When the fact belongs with evidence in the
+  case and that evidence id is such a word, use the id as the label.
 - When the case lists options, recommend one by its id in recommended_option. Otherwise
   put your answer in recommended_answer.
 - List the ids of the evidence you relied on in evidence_ids.

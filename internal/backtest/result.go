@@ -22,6 +22,7 @@ type Result struct {
 	BlockerKey    string         `json:"blocker_key,omitempty"`
 	Source        string         `json:"source,omitempty"`
 	HumanWait     string         `json:"human_wait,omitempty"`
+	ChosenOption  string         `json:"chosen_option,omitempty"`
 	Outcome       string         `json:"outcome"`
 	Status        string         `json:"status"`
 	Agreed        *bool          `json:"agreed,omitempty"`

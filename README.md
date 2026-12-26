@@ -130,7 +130,7 @@ is sent anywhere.
 ## Report on a backtest
 
 ```sh
-dramaturg report --results DIR [--records FILE] [--min-cases N] [--format markdown|json]
+dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION] [--format markdown|json]
 ```
 
 `report` reads a directory of backtest results and shows, per decision kind, how often
@@ -138,7 +138,10 @@ Dramaturg recommended what the person decided. Exact matches, judged matches,
 disagreements, abstentions, failures and unscored cases are counted separately, and every
 rate is a share of all the cases of the kind. It also shows how many agreements were with a
 decision that later went wrong, why cases failed, runner time, and how long decisions waited
-on a person. [docs/report.md](docs/report.md) explains each number.
+on a person. For fixed-option decisions it sets the advice beside always recommending the most
+common choice, shows which choices the advice matched and which recommendations the person
+rejected, and splits agreement by the confidence the advice stated.
+[docs/report.md](docs/report.md) explains each number.
 
 ## Check a change
 

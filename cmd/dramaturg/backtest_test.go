@@ -106,6 +106,18 @@ sh '`+fixturePath(t, "runner.sh")+`'
 	}
 }
 
+func TestBacktestResultsRecordTheOptionThePersonChose(t *testing.T) {
+	dir := t.TempDir()
+	if code, msg := replayFixtures(t, dir, "sh '"+fixturePath(t, "runner.sh")+"'"); code != 0 {
+		t.Fatalf("exit %d: %s", code, msg)
+	}
+	for id, want := range map[string]any{"export": "approve", "rollout": "hold", "retention": nil} {
+		if got := backtestResult(t, dir, id)["chosen_option"]; got != want {
+			t.Errorf("%s: chosen_option %v, want %v", id, got, want)
+		}
+	}
+}
+
 func TestBacktestContinuesAfterFailedCase(t *testing.T) {
 	dir := t.TempDir()
 	runner := fakeRunner(t, `if grep -q '"id": "export"' "$DRAMATURG_CASE_FILE"; then exit 2; fi
@@ -203,10 +215,12 @@ func TestBacktestResumeRejectsCorruptAndContradictoryResults(t *testing.T) {
 	path := filepath.Join(dir, "results", "export.result.json")
 	data := readBacktestFile(t, path)
 	for name, edited := range map[string]string{
-		"truncated":     data[:len(data)/2],
-		"wrong score":   strings.Replace(data, `"agreed":true`, `"agreed":false`, 1),
-		"wrong status":  strings.Replace(data, `"status":"exact"`, `"status":"judged"`, 1),
-		"wrong outcome": strings.Replace(data, `"outcome":"unknown"`, `"outcome":"clean"`, 1),
+		"truncated":      data[:len(data)/2],
+		"wrong score":    strings.Replace(data, `"agreed":true`, `"agreed":false`, 1),
+		"wrong status":   strings.Replace(data, `"status":"exact"`, `"status":"judged"`, 1),
+		"wrong outcome":  strings.Replace(data, `"outcome":"unknown"`, `"outcome":"clean"`, 1),
+		"missing choice": strings.Replace(data, `"chosen_option":"approve",`, "", 1),
+		"wrong choice":   strings.Replace(data, `"chosen_option":"approve"`, `"chosen_option":"hold"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if edited == data {

@@ -17,7 +17,8 @@ const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FIL
 	"  dramaturg preflight --cases DIR --decisions FILE [--min-human-wait DURATION] [--require-evidence KIND=ID]... [--format markdown|json]\n" +
 	"  dramaturg backtest --cases DIR --decisions FILE --runner CMD --out DIR [--resume] [--jobs N]\n" +
 	"      [--timeout DURATION] [--runner-env NAME]... [--record FILE] [--runner-label NAME]\n" +
-	"  dramaturg report --results DIR [--records FILE] [--min-cases N] [--format markdown|json] [--out FILE]\n"
+	"  dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION]\n" +
+	"      [--format markdown|json] [--out FILE]\n"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
