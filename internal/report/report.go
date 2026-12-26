@@ -58,6 +58,7 @@ type Report struct {
 	MinCases       int           `json:"min_cases"`
 	MinHumanWait   string        `json:"min_human_wait,omitempty"`
 	Cohorts        Cohorts       `json:"cohorts"`
+	SingleOption   *SingleOption `json:"single_option,omitempty"`
 	Kinds          []Kind        `json:"kinds"`
 	Choices        []Choices     `json:"choices"`
 	Confidence     []Confidence  `json:"confidence"`
@@ -227,6 +228,9 @@ func check(result backtest.Result) error {
 	if result.DurationMS < 0 {
 		return errors.New("duration_ms is negative")
 	}
+	if result.OptionCount != nil && *result.OptionCount < 0 {
+		return errors.New("option_count is negative")
+	}
 	if result.RecordedAdvice && result.Counterfactual {
 		return errors.New("recorded advice cannot be a counterfactual simulation")
 	}
@@ -282,6 +286,7 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 		Cases:         len(results),
 		MinCases:      minCases,
 		Cohorts:       cohorts(results, opts.MinHumanWait),
+		SingleOption:  singleOption(results),
 		Kinds:         kinds(results, minCases),
 		Choices:       choices(results, minCases, opts.MinHumanWait),
 		Confidence:    confidence(results, minCases, opts.MinHumanWait),
