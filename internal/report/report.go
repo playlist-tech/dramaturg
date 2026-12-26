@@ -46,21 +46,22 @@ type Options struct {
 }
 
 type Report struct {
-	SchemaVersion string        `json:"schema_version"`
-	Cases         int           `json:"cases"`
-	MinCases      int           `json:"min_cases"`
-	MinHumanWait  string        `json:"min_human_wait,omitempty"`
-	Cohorts       Cohorts       `json:"cohorts"`
-	Kinds         []Kind        `json:"kinds"`
-	Choices       []Choices     `json:"choices"`
-	Confidence    []Confidence  `json:"confidence"`
-	MissingFacts  MissingFacts  `json:"missing_facts"`
-	Agreements    Agreements    `json:"agreements"`
-	BlockerKeys   BlockerKeys   `json:"blocker_keys"`
-	Failures      []FailureKind `json:"failures"`
-	RunnerTime    RunnerTime    `json:"runner_time"`
-	HumanWait     HumanWait     `json:"human_wait"`
-	Usage         *Usage        `json:"usage,omitempty"`
+	Counterfactual bool          `json:"counterfactual,omitempty"`
+	SchemaVersion  string        `json:"schema_version"`
+	Cases          int           `json:"cases"`
+	MinCases       int           `json:"min_cases"`
+	MinHumanWait   string        `json:"min_human_wait,omitempty"`
+	Cohorts        Cohorts       `json:"cohorts"`
+	Kinds          []Kind        `json:"kinds"`
+	Choices        []Choices     `json:"choices"`
+	Confidence     []Confidence  `json:"confidence"`
+	MissingFacts   MissingFacts  `json:"missing_facts"`
+	Agreements     Agreements    `json:"agreements"`
+	BlockerKeys    BlockerKeys   `json:"blocker_keys"`
+	Failures       []FailureKind `json:"failures"`
+	RunnerTime     RunnerTime    `json:"runner_time"`
+	HumanWait      HumanWait     `json:"human_wait"`
+	Usage          *Usage        `json:"usage,omitempty"`
 }
 
 type Kind struct {
@@ -148,6 +149,9 @@ func ReadResults(dir string) ([]backtest.Result, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
 		}
+		if len(results) > 0 && result.Counterfactual != results[0].Counterfactual {
+			return nil, errors.New("report counterfactual simulations and historical results in separate directories")
+		}
 		results = append(results, result)
 	}
 	sort.SliceStable(results, func(i, j int) bool { return results[i].CaseID < results[j].CaseID })
@@ -190,6 +194,14 @@ func check(result backtest.Result) error {
 	if !scored && result.Agreed != nil {
 		return fmt.Errorf("status %s cannot carry agreed", result.Status)
 	}
+	if result.Status == backtest.StatusExact && result.ChosenOption != "" {
+		if result.Advice == nil || result.Advice.RecommendedOption == "" {
+			return errors.New("an exact comparison with a recorded choice needs a recommended option")
+		}
+		if *result.Agreed != (result.Advice.RecommendedOption == result.ChosenOption) {
+			return errors.New("agreed contradicts the chosen and recommended options")
+		}
+	}
 	if result.HumanWait != "" {
 		wait, err := time.ParseDuration(result.HumanWait)
 		if err != nil || wait < 0 {
@@ -231,6 +243,7 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 	var durations []int64
 	var waits []float64
 	for _, result := range results {
+		report.Counterfactual = report.Counterfactual || result.Counterfactual
 		if agreed(result) {
 			report.Agreements.Total++
 			switch result.Outcome {

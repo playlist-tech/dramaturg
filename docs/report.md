@@ -21,6 +21,13 @@ The report holds counts, rates and timings. It never holds a question, an answer
 the text of a missing fact beyond its one-word label. A decision kind, option id or confidence
 level that is not a plain name (letters, digits and `._:/+-`) is shown as a digest of itself.
 
+## Policy simulations
+
+A [counterfactual backtest](playbooks.md) measures how advice under a different policy compares
+with recorded choices. Its Markdown heading identifies the simulation and its JSON report has
+`counterfactual: true`. Report historical and simulated results in separate directories.
+The reader rejects a directory mixing both modes.
+
 ## Agreement by decision kind
 
 Each case lands in exactly one group, and the groups add up to the cases of the kind.
@@ -70,6 +77,10 @@ For each decision kind with fixed options:
 Both sides of every rate are considered decisions, and abstentions stay in the denominator.
 A rate needs at least `--min-cases` decisions behind it: the considered decisions of the kind,
 the times an option was chosen, or the times it was recommended.
+
+A result that records a choice and an exact comparison must agree with itself: it needs a
+recommended option, and its agreement must match whether the two options are the same. A
+result that does not is refused, with the file named, instead of being counted.
 
 A result by a person that does not say what they chose is counted apart and left out. It is
 either a free-text decision of the same kind that was not compared, or a fixed-option result

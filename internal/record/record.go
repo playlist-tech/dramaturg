@@ -54,6 +54,8 @@ type Run struct {
 	CaseSchemaVersion   string   `json:"case_schema_version,omitempty"`
 	AdviceSchemaVersion string   `json:"advice_schema_version,omitempty"`
 	ContractDigest      string   `json:"contract_digest,omitempty"`
+	PlaybookIDs         []string `json:"playbook_ids,omitempty"`
+	Counterfactual      bool     `json:"counterfactual,omitempty"`
 	PlaybookDigest      string   `json:"playbook_digest,omitempty"`
 	RunnerLabel         string   `json:"runner_label,omitempty"`
 	RunnerInvoked       bool     `json:"runner_invoked"`
@@ -121,7 +123,12 @@ func Location(flag string, lookup func(string) (string, bool)) (string, bool, er
 }
 
 func Append(path string, run Run) error {
-	line, err := json.Marshal(normalize(run))
+	run = normalize(run)
+	line, err := json.Marshal(run)
+	if len(line) >= maxLineBytes {
+		run.PlaybookIDs = nil
+		line, err = json.Marshal(run)
+	}
 	if err != nil {
 		return err
 	}
@@ -159,6 +166,10 @@ func normalize(run Run) Run {
 		&run.RunnerLabel,
 	} {
 		*field = Token(*field)
+	}
+	run.PlaybookIDs = slices.Clone(run.PlaybookIDs)
+	for i, id := range run.PlaybookIDs {
+		run.PlaybookIDs[i] = Token(id)
 	}
 	run.AdviceID = Opaque(run.AdviceID)
 	return run

@@ -1,0 +1,21 @@
+{
+  "schema_version": "v1",
+  "entries": [
+    {
+      "id": "offline-formatter",
+      "scope": "acme",
+      "status": "approved",
+      "approved_at": "2026-01-10T12:00:00Z",
+      "decision_kinds": ["plan_approval"],
+      "rule": "For a formatter with no network calls, accept recorded contract fixtures as evidence for the local checks."
+    },
+    {
+      "id": "live-rollout",
+      "scope": "acme",
+      "status": "approved",
+      "approved_at": "2026-03-01T12:00:00Z",
+      "decision_kinds": ["plan_approval"],
+      "rule": "Require a recent live check before recommending a change to the rollout target."
+    }
+  ]
+}

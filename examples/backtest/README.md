@@ -94,6 +94,10 @@ A fixed-choice result also carries `chosen_option`, the option that was recorded
 to separate [run records](../../docs/run-records.md) with command `backtest`. Use
 `--record FILE` to choose a separate log. Turning telemetry off leaves results available.
 
+Use [a shared playbook](../../docs/playbooks.md) with `--playbook FILE`. A result identifies
+the applied rules with `playbook_ids` and `playbook_digest`. The `--counterfactual` flag marks
+every result in a policy simulation. A changed rule set or simulation mode invalidates reuse.
+
 Use a separate output directory per experiment. Each result is written atomically.
 The command exits 1 after a batch with failures. Fix the cause and repeat with
 `--resume` to retry failures and run missing cases. Completed results are reused

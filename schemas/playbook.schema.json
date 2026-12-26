@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/playbook.schema.json",
+  "title": "Dramaturg shared playbook",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "entries"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "v1"},
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "rule", "scope", "status", "approved_at"],
+        "properties": {
+          "id": {"type": "string", "pattern": "\\S"},
+          "rule": {"type": "string", "pattern": "\\S"},
+          "scope": {"type": "string", "pattern": "\\S", "not": {"pattern": "[*?]"}},
+          "status": {"type": "string", "enum": ["approved", "proposed", "retired"]},
+          "approved_at": {"type": "string", "format": "date-time"},
+          "decision_kinds": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {"type": "string", "pattern": "\\S"}
+          }
+        }
+      }
+    }
+  }
+}
