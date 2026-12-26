@@ -45,6 +45,32 @@ type workstreamState struct {
 	releaseDeploy           bool
 	ownReleaseRetryLimit    bool
 	releaseDeployRetryLimit int
+	structuredRepos         []repoID
+}
+
+func (ws *workstreamState) addStructuredRepo(r repoID) {
+	for _, existing := range ws.structuredRepos {
+		if existing.key() == r.key() {
+			return
+		}
+	}
+	ws.structuredRepos = append(ws.structuredRepos, r)
+}
+
+func (ws *workstreamState) addStructuredRefText(raw string) {
+	if trimBlank(raw) == "" {
+		return
+	}
+	for _, m := range githubIssueOrPRURLPattern.FindAllStringSubmatch(raw, -1) {
+		if r, ok := normalizeRepoID(m[1], m[2]); ok {
+			ws.addStructuredRepo(r)
+		}
+	}
+	for _, m := range repoNumberRefPattern.FindAllStringSubmatch(raw, -1) {
+		if r, ok := normalizeRepoID(m[1], m[2]); ok {
+			ws.addStructuredRepo(r)
+		}
+	}
 }
 
 func newWorkstreamState(name string) *workstreamState {

@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/playlist-tech/dramaturg/internal/format"
 )
@@ -27,6 +27,7 @@ const (
 	codeHostPageSize      = 100
 	maxIssuePRRefsPerCase = 16
 	maxComparesPerCase    = 16
+	maxCodeHostBodyBytes  = 4096
 )
 
 var (
@@ -44,6 +45,7 @@ type CodeHostOptions struct {
 	Enabled           bool
 	BaseURL           string
 	Token             string
+	AllowedRepos      []string
 	AllowInsecureHTTP bool
 	Client            *http.Client
 }
@@ -86,10 +88,11 @@ type releaseCommitTarget struct {
 }
 
 type codeHostTargets struct {
-	knownRepos     []repoID
-	refs           []repoNumber
-	compares       []compareTarget
-	releaseCommits []releaseCommitTarget
+	structuredRepos   []repoID
+	refs              []repoNumber
+	compares          []compareTarget
+	releaseCommits    []releaseCommitTarget
+	outOfScopeSkipped int
 }
 
 func parseRepoSlug(raw string) (repoID, bool) {
@@ -124,27 +127,39 @@ func isHexCommit(s string) bool {
 	return hexCommitPattern.MatchString(trimBlank(s))
 }
 
-func (t *codeHostTargets) addKnownRepo(r repoID) {
-	for _, existing := range t.knownRepos {
+func (t *codeHostTargets) addStructuredRepo(r repoID) {
+	for _, existing := range t.structuredRepos {
 		if existing.key() == r.key() {
 			return
 		}
 	}
-	t.knownRepos = append(t.knownRepos, r)
+	t.structuredRepos = append(t.structuredRepos, r)
+}
+
+func (t *codeHostTargets) allowsStructuredRepo(r repoID) bool {
+	for _, existing := range t.structuredRepos {
+		if existing.key() == r.key() {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *codeHostTargets) soleRepo() (repoID, bool) {
-	if len(t.knownRepos) != 1 {
+	if len(t.structuredRepos) != 1 {
 		return repoID{}, false
 	}
-	return t.knownRepos[0], true
+	return t.structuredRepos[0], true
 }
 
-func (t *codeHostTargets) addRef(ref repoNumber) {
-	if ref.number <= 0 || len(t.refs) >= maxIssuePRRefsPerCase {
+func (t *codeHostTargets) addTrustedRef(ref repoNumber) {
+	if ref.number <= 0 {
 		return
 	}
-	t.addKnownRepo(ref.repoID)
+	t.addStructuredRepo(ref.repoID)
+	if len(t.refs) >= maxIssuePRRefsPerCase {
+		return
+	}
 	for _, existing := range t.refs {
 		if existing.key() == ref.key() {
 			return
@@ -153,14 +168,38 @@ func (t *codeHostTargets) addRef(ref repoNumber) {
 	t.refs = append(t.refs, ref)
 }
 
-func (t *codeHostTargets) addCompare(c compareTarget) {
-	c.base = trimBlank(c.base)
-	c.head = trimBlank(c.head)
-	if !isHexCommit(c.base) || !isHexCommit(c.head) || len(t.compares) >= maxComparesPerCase {
+func (t *codeHostTargets) addScopedRef(ref repoNumber) {
+	if ref.number <= 0 {
 		return
 	}
-	t.addKnownRepo(c.repoID)
-	t.addReleaseCommit(c.repoID, c.head)
+	if !t.allowsStructuredRepo(ref.repoID) {
+		t.outOfScopeSkipped++
+		return
+	}
+	if len(t.refs) >= maxIssuePRRefsPerCase {
+		return
+	}
+	for _, existing := range t.refs {
+		if existing.key() == ref.key() {
+			return
+		}
+	}
+	t.refs = append(t.refs, ref)
+}
+
+func (t *codeHostTargets) addScopedCompare(c compareTarget) {
+	c.base = trimBlank(c.base)
+	c.head = trimBlank(c.head)
+	if !isHexCommit(c.base) || !isHexCommit(c.head) {
+		return
+	}
+	if !t.allowsStructuredRepo(c.repoID) {
+		t.outOfScopeSkipped++
+		return
+	}
+	if len(t.compares) >= maxComparesPerCase {
+		return
+	}
 	for _, existing := range t.compares {
 		if existing.key() == c.key() {
 			return
@@ -171,7 +210,7 @@ func (t *codeHostTargets) addCompare(c compareTarget) {
 
 func (t *codeHostTargets) addReleaseCommit(r repoID, sha string) {
 	sha = trimBlank(sha)
-	if !isHexCommit(sha) {
+	if !isHexCommit(sha) || !t.allowsStructuredRepo(r) {
 		return
 	}
 	for _, existing := range t.releaseCommits {
@@ -182,26 +221,46 @@ func (t *codeHostTargets) addReleaseCommit(r repoID, sha string) {
 	t.releaseCommits = append(t.releaseCommits, releaseCommitTarget{repoID: r, sha: sha})
 }
 
-func (t *codeHostTargets) scanExplicitRefs(text string) {
+func (t *codeHostTargets) scanStructuredRefField(raw string) {
+	if trimBlank(raw) == "" {
+		return
+	}
+	for _, m := range githubIssueOrPRURLPattern.FindAllStringSubmatch(raw, -1) {
+		if r, ok := normalizeRepoID(m[1], m[2]); ok {
+			if n, err := strconv.Atoi(m[3]); err == nil && n > 0 {
+				t.addTrustedRef(repoNumber{repoID: r, number: n})
+			}
+		}
+	}
+	for _, m := range repoNumberRefPattern.FindAllStringSubmatch(raw, -1) {
+		if r, ok := normalizeRepoID(m[1], m[2]); ok {
+			if n, err := strconv.Atoi(m[3]); err == nil && n > 0 {
+				t.addTrustedRef(repoNumber{repoID: r, number: n})
+			}
+		}
+	}
+}
+
+func (t *codeHostTargets) scanFreeTextRefs(text string) {
 	if trimBlank(text) == "" {
 		return
 	}
 	for _, m := range githubIssueOrPRURLPattern.FindAllStringSubmatch(text, -1) {
 		if r, ok := normalizeRepoID(m[1], m[2]); ok {
 			if n, err := strconv.Atoi(m[3]); err == nil && n > 0 {
-				t.addRef(repoNumber{repoID: r, number: n})
+				t.addScopedRef(repoNumber{repoID: r, number: n})
 			}
 		}
 	}
 	for _, m := range githubCompareURLPattern.FindAllStringSubmatch(text, -1) {
 		if r, ok := normalizeRepoID(m[1], m[2]); ok {
-			t.addCompare(compareTarget{repoID: r, base: m[3], head: m[4]})
+			t.addScopedCompare(compareTarget{repoID: r, base: m[3], head: m[4]})
 		}
 	}
 	for _, m := range repoNumberRefPattern.FindAllStringSubmatch(text, -1) {
 		if r, ok := normalizeRepoID(m[1], m[2]); ok {
 			if n, err := strconv.Atoi(m[3]); err == nil && n > 0 {
-				t.addRef(repoNumber{repoID: r, number: n})
+				t.addScopedRef(repoNumber{repoID: r, number: n})
 			}
 		}
 	}
@@ -213,22 +272,31 @@ func (t *codeHostTargets) scanBareRefs(text string, fallback repoID) {
 	}
 	for _, m := range bareNumberRefPattern.FindAllStringSubmatch(text, -1) {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-			t.addRef(repoNumber{repoID: fallback, number: n})
+			t.addScopedRef(repoNumber{repoID: fallback, number: n})
 		}
 	}
 	for _, m := range ghCLIViewRefPattern.FindAllStringSubmatch(text, -1) {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
-			t.addRef(repoNumber{repoID: fallback, number: n})
+			t.addScopedRef(repoNumber{repoID: fallback, number: n})
 		}
 	}
 }
 
-func (t *codeHostTargets) scanReleaseCommits(text string, fallback repoID) {
+func (t *codeHostTargets) scanReleaseText(text string) {
 	if trimBlank(text) == "" {
 		return
 	}
-	for _, m := range mainBuildCommitPattern.FindAllStringSubmatch(text, -1) {
-		t.addReleaseCommit(fallback, m[1])
+	for _, m := range githubCompareURLPattern.FindAllStringSubmatch(text, -1) {
+		if r, ok := normalizeRepoID(m[1], m[2]); ok {
+			if t.allowsStructuredRepo(r) {
+				t.addReleaseCommit(r, m[4])
+			}
+		}
+	}
+	if sole, ok := t.soleRepo(); ok {
+		for _, m := range mainBuildCommitPattern.FindAllStringSubmatch(text, -1) {
+			t.addReleaseCommit(sole, m[1])
+		}
 	}
 }
 
@@ -236,85 +304,95 @@ func (t *codeHostTargets) scanAdditionalText(text string) {
 	if trimBlank(text) == "" {
 		return
 	}
-	t.scanExplicitRefs(text)
+	t.scanFreeTextRefs(text)
 	if sole, ok := t.soleRepo(); ok {
 		t.scanBareRefs(text, sole)
-		t.scanReleaseCommits(text, sole)
 	}
 }
 
-func snapshotCodeHostTargets(it *itemState, sl *sliceState, slicesByID map[string]*sliceState, propSlices []sliceSpecPayload, rawQuestion string, unredactedEvidence []format.Evidence) codeHostTargets {
+func snapshotCodeHostTargets(ws *workstreamState, it *itemState, sl *sliceState, slicesByID map[string]*sliceState, propSlices []sliceSpecPayload, rawQuestion string, unredactedEvidence []format.Evidence) codeHostTargets {
 	var targets codeHostTargets
-	var texts []string
-	var releaseTexts []string
-
-	if trimBlank(rawQuestion) != "" {
-		texts = append(texts, rawQuestion)
-		releaseTexts = append(releaseTexts, rawQuestion)
+	if ws != nil {
+		for _, r := range ws.structuredRepos {
+			targets.addStructuredRepo(r)
+		}
 	}
 	if it != nil {
-		if trimBlank(it.ref) != "" {
-			texts = append(texts, it.ref)
+		targets.scanStructuredRefField(it.ref)
+		for _, prRef := range it.prs {
+			targets.scanStructuredRefField(prRef)
 		}
-		texts = append(texts, it.prs...)
 		for _, sid := range it.sliceIDs {
 			child := slicesByID[sid]
 			if child == nil {
 				continue
 			}
 			if r, ok := parseRepoSlug(child.repo); ok {
-				targets.addKnownRepo(r)
+				targets.addStructuredRepo(r)
 			}
 			if child.review != nil {
-				if r, ok := parseRepoSlug(child.review.repo); ok && child.review.number > 0 {
-					targets.addRef(repoNumber{repoID: r, number: child.review.number})
+				if r, ok := parseRepoSlug(child.review.repo); ok {
+					targets.addStructuredRepo(r)
+					if child.review.number > 0 {
+						targets.addTrustedRef(repoNumber{repoID: r, number: child.review.number})
+					}
 				}
 			}
-		}
-		if it.deploy != nil && it.deploy.hasReport {
-			b := trimBlank(it.deploy.result.Build)
-			if b != "" {
-				releaseTexts = append(releaseTexts, b)
-			}
-		}
-		if it.release != nil && it.release.hasReport {
-			releaseTexts = append(releaseTexts, it.release.summary, it.release.evidence)
 		}
 	}
 	if sl != nil {
 		if r, ok := parseRepoSlug(sl.repo); ok {
-			targets.addKnownRepo(r)
+			targets.addStructuredRepo(r)
 		}
 		if sl.review != nil {
-			if r, ok := parseRepoSlug(sl.review.repo); ok && sl.review.number > 0 {
-				targets.addRef(repoNumber{repoID: r, number: sl.review.number})
+			if r, ok := parseRepoSlug(sl.review.repo); ok {
+				targets.addStructuredRepo(r)
+				if sl.review.number > 0 {
+					targets.addTrustedRef(repoNumber{repoID: r, number: sl.review.number})
+				}
 			}
 		}
 	}
 	for _, sp := range propSlices {
 		if r, ok := parseRepoSlug(sp.Repo); ok {
-			targets.addKnownRepo(r)
-		}
-	}
-	for _, ev := range unredactedEvidence {
-		texts = append(texts, ev.Ref, ev.Summary)
-		if ev.ID == EvidenceRelease || ev.ID == EvidenceDeploy {
-			releaseTexts = append(releaseTexts, ev.Summary)
+			targets.addStructuredRepo(r)
 		}
 	}
 
-	for _, txt := range texts {
-		targets.scanExplicitRefs(txt)
+	var freeTexts []string
+	if trimBlank(rawQuestion) != "" {
+		freeTexts = append(freeTexts, rawQuestion)
+	}
+	for _, ev := range unredactedEvidence {
+		freeTexts = append(freeTexts, ev.Ref, ev.Summary)
+	}
+	for _, txt := range freeTexts {
+		targets.scanFreeTextRefs(txt)
 	}
 	if sole, ok := targets.soleRepo(); ok {
-		for _, txt := range texts {
+		if it != nil {
+			for _, prRef := range it.prs {
+				targets.scanBareRefs(prRef, sole)
+			}
+		}
+		for _, txt := range freeTexts {
 			targets.scanBareRefs(txt, sole)
 		}
-		for _, rtxt := range releaseTexts {
-			targets.scanReleaseCommits(rtxt, sole)
+	}
+
+	if it != nil {
+		if it.deploy != nil && it.deploy.hasReport {
+			b := trimBlank(it.deploy.result.Build)
+			if b != "" {
+				targets.scanReleaseText(b)
+				if sole, ok := targets.soleRepo(); ok && isHexCommit(b) {
+					targets.addReleaseCommit(sole, b)
+				}
+			}
 		}
-		if it != nil && it.deploy != nil && it.deploy.hasReport && isHexCommit(it.deploy.result.Build) {
-			targets.addReleaseCommit(sole, it.deploy.result.Build)
+		if it.release != nil && it.release.hasReport {
+			targets.scanReleaseText(it.release.summary)
+			targets.scanReleaseText(it.release.evidence)
 		}
 	}
 	return targets
@@ -344,42 +422,57 @@ type ghPullReviewResponse struct {
 }
 
 type ghPullReviewCommentResponse struct {
-	ID           int64  `json:"id"`
-	Path         string `json:"path"`
-	Line         *int   `json:"line"`
-	OriginalLine *int   `json:"original_line"`
-	CommitID     string `json:"commit_id"`
-	Body         string `json:"body"`
-	CreatedAt    string `json:"created_at"`
-	UpdatedAt    string `json:"updated_at"`
+	ID                  int64  `json:"id"`
+	PullRequestReviewID *int64 `json:"pull_request_review_id"`
+	Path                string `json:"path"`
+	Line                *int   `json:"line"`
+	OriginalLine        *int   `json:"original_line"`
+	CommitID            string `json:"commit_id"`
+	Body                string `json:"body"`
+	CreatedAt           string `json:"created_at"`
+	UpdatedAt           string `json:"updated_at"`
 }
 
 type ghCompareResponse struct {
-	Status   string `json:"status"`
-	AheadBy  int    `json:"ahead_by"`
-	BehindBy int    `json:"behind_by"`
+	Status   *string `json:"status"`
+	AheadBy  *int    `json:"ahead_by"`
+	BehindBy *int    `json:"behind_by"`
 }
 
 type cachedRepoNumberData struct {
-	found         bool
-	isPR          bool
-	pr            ghPullResponse
-	issueComments []ghIssueCommentResponse
-	reviews       []ghPullReviewResponse
-	diffComments  []ghPullReviewCommentResponse
+	found                  bool
+	notFound               bool
+	isPR                   bool
+	pr                     ghPullResponse
+	issueComments          []ghIssueCommentResponse
+	issueCommentsTruncated bool
+	reviews                []ghPullReviewResponse
+	reviewsTruncated       bool
+	diffComments           []ghPullReviewCommentResponse
+	diffCommentsTruncated  bool
+	unavailableGaps        []string
 }
 
 type cachedCompareData struct {
-	found   bool
-	compare ghCompareResponse
+	found          bool
+	notFound       bool
+	unavailableGap string
+	compare        ghCompareResponse
+}
+
+type caseCodeHostStats struct {
+	notFound    int
+	unavailable int
+	outOfScope  int
 }
 
 type codeHostFetcher struct {
-	baseURL *url.URL
-	token   string
-	client  *http.Client
-	refs    map[string]cachedRepoNumberData
-	cmp     map[string]cachedCompareData
+	baseURL      *url.URL
+	token        string
+	allowedRepos map[string]repoID
+	client       *http.Client
+	refs         map[string]cachedRepoNumberData
+	cmp          map[string]cachedCompareData
 }
 
 func newCodeHostFetcher(opts CodeHostOptions) (*codeHostFetcher, error) {
@@ -415,6 +508,18 @@ func newCodeHostFetcher(opts CodeHostOptions) (*codeHostFetcher, error) {
 		return nil, fmt.Errorf("unsupported code host URL scheme %q; use https (or http for loopback)", parsed.Scheme)
 	}
 
+	var allowed map[string]repoID
+	if len(opts.AllowedRepos) > 0 {
+		allowed = make(map[string]repoID, len(opts.AllowedRepos))
+		for _, raw := range opts.AllowedRepos {
+			r, ok := parseRepoSlug(raw)
+			if !ok {
+				return nil, fmt.Errorf("invalid allowed repository %q; expected owner/repo", raw)
+			}
+			allowed[r.key()] = r
+		}
+	}
+
 	var client http.Client
 	if opts.Client != nil {
 		client = *opts.Client
@@ -422,18 +527,43 @@ func newCodeHostFetcher(opts CodeHostOptions) (*codeHostFetcher, error) {
 		client.Timeout = defaultHTTPTimeout
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("refusing HTTP redirect from code host API")
+		return http.ErrUseLastResponse
 	}
 	return &codeHostFetcher{
-		baseURL: parsed,
-		token:   token,
-		client:  &client,
-		refs:    map[string]cachedRepoNumberData{},
-		cmp:     map[string]cachedCompareData{},
+		baseURL:      parsed,
+		token:        token,
+		allowedRepos: allowed,
+		client:       &client,
+		refs:         map[string]cachedRepoNumberData{},
+		cmp:          map[string]cachedCompareData{},
 	}, nil
 }
 
-func (f *codeHostFetcher) getJSON(ctx context.Context, query url.Values, dst any, segments ...string) (bool, error) {
+func (f *codeHostFetcher) isRepoPermitted(r repoID) bool {
+	if len(f.allowedRepos) == 0 {
+		return true
+	}
+	_, ok := f.allowedRepos[r.key()]
+	return ok
+}
+
+type fetchJSONResult struct {
+	found       bool
+	notFound    bool
+	hasNextLink bool
+	unavailable string
+}
+
+func hasNextPageLink(linkHeader string) bool {
+	for _, part := range strings.Split(linkHeader, ",") {
+		if strings.Contains(part, `rel="next"`) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *codeHostFetcher) getJSON(ctx context.Context, query url.Values, dst any, segments ...string) (fetchJSONResult, error) {
 	escaped := make([]string, len(segments))
 	for i, seg := range segments {
 		escaped[i] = url.PathEscape(seg)
@@ -444,7 +574,7 @@ func (f *codeHostFetcher) getJSON(ctx context.Context, query url.Values, dst any
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
-		return false, fmt.Errorf("build code host request: %w", err)
+		return fetchJSONResult{}, errors.New("build code host request failed")
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -454,62 +584,90 @@ func (f *codeHostFetcher) getJSON(ctx context.Context, query url.Values, dst any
 
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return false, fmt.Errorf("request code host API: %w", err)
+		if ctx.Err() != nil {
+			return fetchJSONResult{}, errors.New("code host request cancelled or timed out")
+		}
+		return fetchJSONResult{unavailable: "transport failure"}, nil
 	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxCodeHostResponseBytes+1))
 	closeErr := resp.Body.Close()
 	if readErr != nil {
-		return false, fmt.Errorf("read code host response: %w", readErr)
+		if ctx.Err() != nil {
+			return fetchJSONResult{}, errors.New("code host request cancelled or timed out")
+		}
+		return fetchJSONResult{unavailable: "response read failure"}, nil
 	}
 	if closeErr != nil {
-		return false, fmt.Errorf("close code host response: %w", closeErr)
+		return fetchJSONResult{unavailable: "response close failure"}, nil
 	}
 	if len(body) > MaxCodeHostResponseBytes {
-		return false, fmt.Errorf("code host response exceeds %d byte limit", MaxCodeHostResponseBytes)
+		return fetchJSONResult{unavailable: fmt.Sprintf("response exceeded %d byte limit", MaxCodeHostResponseBytes)}, nil
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fetchJSONResult{}, errors.New("code host API rejected credentials (HTTP 401)")
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fetchJSONResult{unavailable: fmt.Sprintf("redirect refused (HTTP %d)", resp.StatusCode)}, nil
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return false, nil
+		return fetchJSONResult{notFound: true}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("code host API %s returned HTTP %d", endpoint.Path, resp.StatusCode)
+		return fetchJSONResult{unavailable: fmt.Sprintf("HTTP %d", resp.StatusCode)}, nil
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
-		return false, fmt.Errorf("empty JSON response from code host API %s", endpoint.Path)
+		return fetchJSONResult{unavailable: "empty JSON response"}, nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := dec.Decode(dst); err != nil {
-		return false, fmt.Errorf("decode code host response %s: %w", endpoint.Path, err)
+		return fetchJSONResult{unavailable: "malformed JSON response"}, nil
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return false, fmt.Errorf("unexpected trailing JSON data from code host API %s", endpoint.Path)
+		return fetchJSONResult{unavailable: "trailing JSON data"}, nil
 	}
-	return true, nil
+	return fetchJSONResult{
+		found:       true,
+		hasNextLink: hasNextPageLink(resp.Header.Get("Link")),
+	}, nil
 }
 
-func fetchPaginated[T any](ctx context.Context, f *codeHostFetcher, segments ...string) ([]T, bool, error) {
+func fetchPaginated[T any](ctx context.Context, f *codeHostFetcher, segments ...string) ([]T, fetchJSONResult, bool, error) {
 	var all []T
+	var firstRes fetchJSONResult
 	for page := 1; page <= maxCodeHostPages; page++ {
 		q := url.Values{}
 		q.Set("per_page", strconv.Itoa(codeHostPageSize))
 		q.Set("page", strconv.Itoa(page))
 		var chunk []T
-		found, err := f.getJSON(ctx, q, &chunk, segments...)
+		res, err := f.getJSON(ctx, q, &chunk, segments...)
 		if err != nil {
-			return nil, false, err
+			return nil, fetchJSONResult{}, false, err
 		}
-		if !found {
+		if page == 1 {
+			firstRes = res
+		}
+		if res.unavailable != "" {
 			if page == 1 {
-				return nil, false, nil
+				return nil, res, false, nil
+			}
+			return all, fetchJSONResult{found: true, unavailable: res.unavailable}, false, nil
+		}
+		if !res.found {
+			if page == 1 {
+				return nil, res, false, nil
 			}
 			break
 		}
 		all = append(all, chunk...)
-		if len(chunk) < codeHostPageSize {
+		if len(chunk) == 0 || (len(chunk) < codeHostPageSize && !res.hasNextLink) {
 			break
 		}
+		if page == maxCodeHostPages {
+			return all, fetchJSONResult{found: true}, true, nil
+		}
 	}
-	return all, true, nil
+	return all, firstRes, false, nil
 }
 
 func (f *codeHostFetcher) loadRepoNumber(ctx context.Context, ref repoNumber) (cachedRepoNumberData, error) {
@@ -521,37 +679,55 @@ func (f *codeHostFetcher) loadRepoNumber(ctx context.Context, ref repoNumber) (c
 	var data cachedRepoNumberData
 
 	var pr ghPullResponse
-	isPR, err := f.getJSON(ctx, nil, &pr, "repos", ref.owner, ref.repo, "pulls", numStr)
+	prRes, err := f.getJSON(ctx, nil, &pr, "repos", ref.owner, ref.repo, "pulls", numStr)
 	if err != nil {
 		return cachedRepoNumberData{}, err
 	}
-	if isPR {
+	if prRes.unavailable != "" {
+		data.unavailableGaps = append(data.unavailableGaps, fmt.Sprintf("%s#%d pull request metadata unavailable (%s)", ref.slug(), ref.number, prRes.unavailable))
+	} else if prRes.found {
 		data.found = true
 		data.isPR = true
 		data.pr = pr
 	}
 
-	issueComments, commentsFound, err := fetchPaginated[ghIssueCommentResponse](ctx, f, "repos", ref.owner, ref.repo, "issues", numStr, "comments")
+	issueComments, commentsRes, commentsTruncated, err := fetchPaginated[ghIssueCommentResponse](ctx, f, "repos", ref.owner, ref.repo, "issues", numStr, "comments")
 	if err != nil {
 		return cachedRepoNumberData{}, err
 	}
-	if commentsFound {
+	if commentsRes.unavailable != "" {
+		data.unavailableGaps = append(data.unavailableGaps, fmt.Sprintf("%s#%d issue comments unavailable (%s)", ref.slug(), ref.number, commentsRes.unavailable))
+	}
+	if commentsRes.found {
 		data.found = true
 		data.issueComments = issueComments
+		data.issueCommentsTruncated = commentsTruncated
 	}
 
-	if isPR {
-		reviews, _, err := fetchPaginated[ghPullReviewResponse](ctx, f, "repos", ref.owner, ref.repo, "pulls", numStr, "reviews")
+	if prRes.notFound && commentsRes.notFound {
+		data.notFound = true
+	}
+
+	if data.isPR {
+		reviews, reviewsRes, reviewsTruncated, err := fetchPaginated[ghPullReviewResponse](ctx, f, "repos", ref.owner, ref.repo, "pulls", numStr, "reviews")
 		if err != nil {
 			return cachedRepoNumberData{}, err
+		}
+		if reviewsRes.unavailable != "" {
+			data.unavailableGaps = append(data.unavailableGaps, fmt.Sprintf("%s#%d reviews unavailable (%s)", ref.slug(), ref.number, reviewsRes.unavailable))
 		}
 		data.reviews = reviews
+		data.reviewsTruncated = reviewsTruncated
 
-		diffComments, _, err := fetchPaginated[ghPullReviewCommentResponse](ctx, f, "repos", ref.owner, ref.repo, "pulls", numStr, "comments")
+		diffComments, diffRes, diffTruncated, err := fetchPaginated[ghPullReviewCommentResponse](ctx, f, "repos", ref.owner, ref.repo, "pulls", numStr, "comments")
 		if err != nil {
 			return cachedRepoNumberData{}, err
 		}
+		if diffRes.unavailable != "" {
+			data.unavailableGaps = append(data.unavailableGaps, fmt.Sprintf("%s#%d review diff comments unavailable (%s)", ref.slug(), ref.number, diffRes.unavailable))
+		}
 		data.diffComments = diffComments
+		data.diffCommentsTruncated = diffTruncated
 	}
 
 	f.refs[key] = data
@@ -564,11 +740,16 @@ func (f *codeHostFetcher) loadCompare(ctx context.Context, c compareTarget) (cac
 		return cached, nil
 	}
 	var resp ghCompareResponse
-	found, err := f.getJSON(ctx, nil, &resp, "repos", c.owner, c.repo, "compare", c.base+"..."+c.head)
+	res, err := f.getJSON(ctx, nil, &resp, "repos", c.owner, c.repo, "compare", c.base+"..."+c.head)
 	if err != nil {
 		return cachedCompareData{}, err
 	}
-	data := cachedCompareData{found: found, compare: resp}
+	data := cachedCompareData{
+		found:          res.found,
+		notFound:       res.notFound,
+		unavailableGap: res.unavailable,
+		compare:        resp,
+	}
 	f.cmp[key] = data
 	return data, nil
 }
@@ -582,10 +763,10 @@ func isCreatedAsOf(createdAt, askedAt string) bool {
 	return err == nil && cmp <= 0
 }
 
-func isUneditedAfter(updatedAt, askedAt string) bool {
+func isVerifiedUneditedAsOf(updatedAt, askedAt string) bool {
 	u := trimBlank(updatedAt)
 	if u == "" {
-		return true
+		return false
 	}
 	cmp, err := format.CompareRFC3339(u, askedAt)
 	return err == nil && cmp <= 0
@@ -600,16 +781,63 @@ func isMergedBefore(mergedAt, askedAt string) bool {
 	return err == nil && cmp < 0
 }
 
-func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, targets codeHostTargets, redact bool, dig digester) (format.Evidence, bool, error) {
+func truncateCodeHostBody(raw string) string {
+	trimmed := trimBlank(raw)
+	if len(trimmed) <= maxCodeHostBodyBytes {
+		return trimmed
+	}
+	cut := maxCodeHostBodyBytes
+	for cut > 0 && !utf8.RuneStart(trimmed[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(trimmed[:cut]) + " ... [comment shortened]"
+}
+
+func classifyCompareContainment(resp ghCompareResponse) (verdict, status string, ahead, behind int, valid bool) {
+	if resp.Status == nil || resp.AheadBy == nil || resp.BehindBy == nil {
+		return "", "", 0, 0, false
+	}
+	status = strings.ToLower(trimBlank(*resp.Status))
+	ahead = *resp.AheadBy
+	behind = *resp.BehindBy
+	if ahead < 0 || behind < 0 {
+		return "", "", 0, 0, false
+	}
+	switch status {
+	case "identical":
+		if ahead == 0 && behind == 0 {
+			return "contains", status, ahead, behind, true
+		}
+	case "ahead":
+		if ahead > 0 && behind == 0 {
+			return "contains", status, ahead, behind, true
+		}
+	case "behind":
+		if ahead == 0 && behind > 0 {
+			return "does not contain", status, ahead, behind, true
+		}
+	case "diverged":
+		if ahead > 0 && behind > 0 {
+			return "does not contain", status, ahead, behind, true
+		}
+	}
+	return "", "", 0, 0, false
+}
+
+func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, targets codeHostTargets, redact bool, dig digester) (format.Evidence, caseCodeHostStats, bool, error) {
+	var stats caseCodeHostStats
+	stats.outOfScope = targets.outOfScopeSkipped
+
 	askedAt = trimBlank(askedAt)
 	if askedAt == "" {
-		return format.Evidence{}, false, errors.New("cannot attach as-of code host evidence to a case without asked_at")
+		return format.Evidence{}, stats, false, errors.New("cannot attach as-of code host evidence to a case without asked_at")
 	}
-	if len(targets.refs) == 0 && len(targets.compares) == 0 {
-		return format.Evidence{}, false, nil
+	if len(targets.refs) == 0 && len(targets.compares) == 0 && stats.outOfScope == 0 {
+		return format.Evidence{}, stats, false, nil
 	}
 
-	var sections []string
+	var gapLines []string
+	var proseSections []string
 	var firstRef string
 	type eligibleMerge struct {
 		repoID
@@ -618,12 +846,40 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 	var preAskMerges []eligibleMerge
 
 	for _, ref := range targets.refs {
+		if !f.isRepoPermitted(ref.repoID) {
+			stats.outOfScope++
+			continue
+		}
 		data, err := f.loadRepoNumber(ctx, ref)
 		if err != nil {
-			return format.Evidence{}, false, err
+			return format.Evidence{}, stats, false, err
+		}
+		if len(data.unavailableGaps) > 0 {
+			stats.unavailable += len(data.unavailableGaps)
+			for _, g := range data.unavailableGaps {
+				gapLines = append(gapLines, "Code host gap: "+g)
+			}
+		}
+		if data.notFound {
+			stats.notFound++
+			if firstRef == "" {
+				firstRef = fmt.Sprintf("https://github.com/%s/%s/issues/%d", ref.owner, ref.repo, ref.number)
+			}
+			gapLines = append(gapLines, fmt.Sprintf("Code host gap: %s#%d not found or inaccessible (HTTP 404)", ref.slug(), ref.number))
+			continue
 		}
 		if !data.found {
 			continue
+		}
+
+		if data.issueCommentsTruncated {
+			gapLines = append(gapLines, fmt.Sprintf("Code host gap: %s#%d issue comments truncated after %d entries; later pre-question comments may be omitted", ref.slug(), ref.number, len(data.issueComments)))
+		}
+		if data.reviewsTruncated {
+			gapLines = append(gapLines, fmt.Sprintf("Code host gap: %s#%d pull request reviews truncated after %d entries; later pre-question reviews may be omitted", ref.slug(), ref.number, len(data.reviews)))
+		}
+		if data.diffCommentsTruncated {
+			gapLines = append(gapLines, fmt.Sprintf("Code host gap: %s#%d review diff comments truncated after %d entries; later pre-question comments may be omitted", ref.slug(), ref.number, len(data.diffComments)))
 		}
 
 		var lines []string
@@ -634,30 +890,33 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 		}
 
 		for _, c := range data.issueComments {
-			body := trimBlank(c.Body)
-			if body == "" || !isCreatedAsOf(c.CreatedAt, askedAt) || !isUneditedAfter(c.UpdatedAt, askedAt) {
+			body := truncateCodeHostBody(c.Body)
+			if body == "" || !isCreatedAsOf(c.CreatedAt, askedAt) || !isVerifiedUneditedAsOf(c.UpdatedAt, askedAt) {
 				continue
 			}
 			lines = append(lines, fmt.Sprintf("Comment [issuecomment-%d at %s]: %s", c.ID, trimBlank(c.CreatedAt), body))
 		}
 
 		if data.isPR {
+			reviewsByID := make(map[int64]ghPullReviewResponse, len(data.reviews))
 			for _, rv := range data.reviews {
-				if !isCreatedAsOf(rv.SubmittedAt, askedAt) || !isUneditedAfter(rv.UpdatedAt, askedAt) {
+				reviewsByID[rv.ID] = rv
+				if !isCreatedAsOf(rv.SubmittedAt, askedAt) {
 					continue
 				}
-				body := trimBlank(rv.Body)
 				state := strings.ToUpper(trimBlank(rv.State))
 				if state == "PENDING" {
 					continue
 				}
-				if state == "DISMISSED" && trimBlank(rv.UpdatedAt) == "" {
-					if body == "" {
-						continue
-					}
-					state = ""
+				rawBody := trimBlank(rv.Body)
+				hasEditTime := trimBlank(rv.UpdatedAt) != ""
+				if hasEditTime && !isVerifiedUneditedAsOf(rv.UpdatedAt, askedAt) {
+					continue
 				}
-				if body == "" && state == "" {
+				if state == "DISMISSED" && !hasEditTime {
+					continue
+				}
+				if rawBody == "" && state == "" {
 					continue
 				}
 				var meta []string
@@ -669,17 +928,31 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 					meta = append(meta, "commit="+cid)
 				}
 				meta = append(meta, "at "+trimBlank(rv.SubmittedAt))
-				if body != "" {
-					lines = append(lines, fmt.Sprintf("Review [%s]: %s", strings.Join(meta, " "), body))
+				if rawBody != "" {
+					if hasEditTime {
+						lines = append(lines, fmt.Sprintf("Review [%s]: %s", strings.Join(meta, " "), truncateCodeHostBody(rawBody)))
+					} else {
+						lines = append(lines, fmt.Sprintf("Review [%s]: [summary omitted: review edit timestamp unavailable]", strings.Join(meta, " ")))
+					}
 				} else {
 					lines = append(lines, fmt.Sprintf("Review [%s]", strings.Join(meta, " ")))
 				}
 			}
 
 			for _, dc := range data.diffComments {
-				body := trimBlank(dc.Body)
-				if body == "" || !isCreatedAsOf(dc.CreatedAt, askedAt) || !isUneditedAfter(dc.UpdatedAt, askedAt) {
+				body := truncateCodeHostBody(dc.Body)
+				if body == "" || !isCreatedAsOf(dc.CreatedAt, askedAt) || !isVerifiedUneditedAsOf(dc.UpdatedAt, askedAt) {
 					continue
+				}
+				if dc.PullRequestReviewID != nil && *dc.PullRequestReviewID != 0 {
+					parent, exists := reviewsByID[*dc.PullRequestReviewID]
+					if !exists {
+						gapLines = append(gapLines, fmt.Sprintf("Code host gap: %s#%d inline comment discussion_r%d omitted (parent review submission time unverified)", ref.slug(), ref.number, dc.ID))
+						continue
+					}
+					if strings.ToUpper(trimBlank(parent.State)) == "PENDING" || !isCreatedAsOf(parent.SubmittedAt, askedAt) {
+						continue
+					}
 				}
 				loc := trimBlank(dc.Path)
 				lineNum := 0
@@ -715,68 +988,102 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 				firstRef = fmt.Sprintf("https://github.com/%s/%s/%s/%d", ref.owner, ref.repo, urlSegment, ref.number)
 			}
 			header := fmt.Sprintf("%s %s#%d:", kindLabel, ref.slug(), ref.number)
-			sections = append(sections, header+"\n"+strings.Join(lines, "\n"))
+			proseSections = append(proseSections, header+"\n"+strings.Join(lines, "\n"))
 		}
 	}
 
-	compares := slices.Clone(targets.compares)
-	for _, m := range preAskMerges {
-		for _, rel := range targets.releaseCommits {
-			if m.repoID.key() != rel.repoID.key() || len(compares) >= maxComparesPerCase {
+	var compares []compareTarget
+	appendUniqueCompare := func(cand compareTarget) {
+		if !f.isRepoPermitted(cand.repoID) {
+			stats.outOfScope++
+			return
+		}
+		if len(compares) >= maxComparesPerCase {
+			return
+		}
+		for _, existing := range compares {
+			if existing.repoID.key() != cand.repoID.key() || !strings.EqualFold(existing.head, cand.head) {
 				continue
 			}
-			alreadyCovered := false
-			for _, existing := range compares {
-				if existing.repoID.key() != m.repoID.key() || !strings.EqualFold(existing.head, rel.sha) {
-					continue
-				}
-				lb := strings.ToLower(existing.base)
-				lm := strings.ToLower(m.sha)
-				if strings.HasPrefix(lm, lb) || strings.HasPrefix(lb, lm) {
-					alreadyCovered = true
-					break
-				}
-			}
-			if !alreadyCovered {
-				compares = append(compares, compareTarget{repoID: m.repoID, base: m.sha, head: rel.sha})
+			lb := strings.ToLower(existing.base)
+			lc := strings.ToLower(cand.base)
+			if lb == lc || strings.HasPrefix(lc, lb) || strings.HasPrefix(lb, lc) {
+				return
 			}
 		}
+		compares = append(compares, cand)
+	}
+	for _, m := range preAskMerges {
+		for _, rel := range targets.releaseCommits {
+			if m.repoID.key() != rel.repoID.key() {
+				continue
+			}
+			appendUniqueCompare(compareTarget{repoID: m.repoID, base: m.sha, head: rel.sha})
+		}
+	}
+	for _, explicit := range targets.compares {
+		appendUniqueCompare(explicit)
 	}
 
 	var compareLines []string
 	for _, cmpTarget := range compares {
 		res, err := f.loadCompare(ctx, cmpTarget)
 		if err != nil {
-			return format.Evidence{}, false, err
+			return format.Evidence{}, stats, false, err
+		}
+		if res.unavailableGap != "" {
+			stats.unavailable++
+			gapLines = append(gapLines, fmt.Sprintf("Code host gap: compare %s %s...%s unavailable (%s)", cmpTarget.slug(), cmpTarget.base, cmpTarget.head, res.unavailableGap))
+			continue
+		}
+		if res.notFound {
+			stats.notFound++
+			if firstRef == "" {
+				firstRef = fmt.Sprintf("https://github.com/%s/%s/compare/%s...%s", cmpTarget.owner, cmpTarget.repo, cmpTarget.base, cmpTarget.head)
+			}
+			gapLines = append(gapLines, fmt.Sprintf("Code host gap: compare %s %s...%s not found or inaccessible (HTTP 404)", cmpTarget.slug(), cmpTarget.base, cmpTarget.head))
+			continue
 		}
 		if !res.found {
 			continue
 		}
-		status := strings.ToLower(trimBlank(res.compare.Status))
-		contains := (status == "ahead" || status == "identical") && res.compare.BehindBy == 0
-		verdict := "does not contain"
-		if contains {
-			verdict = "contains"
-		}
 		if firstRef == "" {
 			firstRef = fmt.Sprintf("https://github.com/%s/%s/compare/%s...%s", cmpTarget.owner, cmpTarget.repo, cmpTarget.base, cmpTarget.head)
+		}
+		verdict, status, ahead, behind, valid := classifyCompareContainment(res.compare)
+		if !valid {
+			compareLines = append(compareLines, fmt.Sprintf(
+				"Commit check %s %s...%s: containment unknown (incomplete or inconsistent compare response)",
+				cmpTarget.slug(), cmpTarget.base, cmpTarget.head,
+			))
+			continue
 		}
 		compareLines = append(compareLines, fmt.Sprintf(
 			"Commit check %s %s...%s: %s %s %s (status=%s, ahead_by=%d, behind_by=%d)",
 			cmpTarget.slug(), cmpTarget.base, cmpTarget.head, cmpTarget.head, verdict, cmpTarget.base,
-			status, res.compare.AheadBy, res.compare.BehindBy,
+			status, ahead, behind,
 		))
 	}
+
+	if stats.outOfScope > 0 {
+		gapLines = append(gapLines, fmt.Sprintf("Code host gap: %d reference(s) outside allowed repositories skipped", stats.outOfScope))
+	}
+
+	var sections []string
 	if len(compareLines) > 0 {
 		sections = append(sections, strings.Join(compareLines, "\n"))
 	}
+	if len(gapLines) > 0 {
+		sections = append(sections, strings.Join(gapLines, "\n"))
+	}
+	sections = append(sections, proseSections...)
 
 	if len(sections) == 0 {
-		return format.Evidence{}, false, nil
+		return format.Evidence{}, stats, false, nil
 	}
 	if firstRef == "" {
 		firstRef = "urn:code-host:as-of"
 	}
 	ev, ok := finalizeEvidenceRole(EvidenceCodeHost, "Code host context", firstRef, strings.Join(sections, "\n\n"), redact, dig)
-	return ev, ok, nil
+	return ev, stats, ok, nil
 }

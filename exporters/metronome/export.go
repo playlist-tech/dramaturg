@@ -62,9 +62,13 @@ type HTTPRequest struct {
 }
 
 type Summary struct {
-	EventsRead       int `json:"events_read"`
-	CasesWritten     int `json:"cases_written"`
-	DecisionsWritten int `json:"decisions_written"`
+	EventsRead            int `json:"events_read"`
+	CasesWritten          int `json:"cases_written"`
+	DecisionsWritten      int `json:"decisions_written"`
+	CodeHostCasesEnriched int `json:"code_host_cases_enriched,omitempty"`
+	CodeHostNotFound      int `json:"code_host_not_found,omitempty"`
+	CodeHostUnavailable   int `json:"code_host_unavailable,omitempty"`
+	CodeHostOutOfScope    int `json:"code_host_out_of_scope,omitempty"`
 }
 
 func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath string) (Summary, error) {
@@ -360,16 +364,21 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 
 	filterWorkstream := trimBlank(opts.Workstream)
 	var selected []exportedRecord
+	var chEnriched, chNotFound, chUnavailable, chOutOfScope int
 	for _, rec := range records {
 		if filterWorkstream != "" && rec.rawWorkstream != filterWorkstream {
 			continue
 		}
 		if fetcher != nil {
-			ev, ok, err := fetcher.buildRoleForCase(ctx, rec.caseDoc.AskedAt, rec.targets, opts.Redact, dig)
+			ev, stats, ok, err := fetcher.buildRoleForCase(ctx, rec.caseDoc.AskedAt, rec.targets, opts.Redact, dig)
 			if err != nil {
 				return Summary{}, err
 			}
+			chNotFound += stats.notFound
+			chUnavailable += stats.unavailable
+			chOutOfScope += stats.outOfScope
 			if ok {
+				chEnriched++
 				rec.caseDoc.Evidence = append(slices.Clone(rec.caseDoc.Evidence), ev)
 			}
 		}
@@ -450,9 +459,13 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	}
 
 	return Summary{
-		EventsRead:       len(ordered),
-		CasesWritten:     len(encodedCases),
-		DecisionsWritten: len(decisionList),
+		EventsRead:            len(ordered),
+		CasesWritten:          len(encodedCases),
+		DecisionsWritten:      len(decisionList),
+		CodeHostCasesEnriched: chEnriched,
+		CodeHostNotFound:      chNotFound,
+		CodeHostUnavailable:   chUnavailable,
+		CodeHostOutOfScope:    chOutOfScope,
 	}, nil
 }
 
@@ -1051,7 +1064,11 @@ func replayHistory(events []Event, redact, collectCodeHost bool, dig digester) (
 			if ws == "" {
 				ws = defaultWorkstream
 			}
-			_ = ensureWorkstream(ws)
+			wsState := ensureWorkstream(ws)
+			wsState.addStructuredRefText(p.Ref)
+			for _, prRef := range p.PRs {
+				wsState.addStructuredRefText(prRef)
+			}
 			it.workstream = ws
 			it.workstreamKnown = true
 			it.ref = p.Ref
@@ -1496,7 +1513,7 @@ func replayHistory(events []Event, redact, collectCodeHost bool, dig digester) (
 					cp.sliceIDs = nil
 					targetItem = &cp
 				}
-				targets = snapshotCodeHostTargets(targetItem, nil, slicesByID, p.Slices, defaultQuestion, unredacted)
+				targets = snapshotCodeHostTargets(workstreams[it.workstream], targetItem, nil, slicesByID, p.Slices, defaultQuestion, unredacted)
 			}
 			prop := &pendingProposal{
 				kind:          kind,
@@ -2556,7 +2573,7 @@ func replayHistory(events []Event, redact, collectCodeHost bool, dig digester) (
 				if redact {
 					unredacted = buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, slicesByID, runs, p.Subject, ev.Seq, stage, false, dig)
 				}
-				askTargets = snapshotCodeHostTargets(it, sl, slicesByID, nil, rawQuestion, unredacted)
+				askTargets = snapshotCodeHostTargets(workstreams[rawWorkstream], it, sl, slicesByID, nil, rawQuestion, unredacted)
 			}
 			c := format.Case{
 				SchemaVersion: format.SchemaVersionV1,

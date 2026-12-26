@@ -221,7 +221,25 @@ func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) 
 
 	emptyLookup := func(string) (string, bool) { return "", false }
 	var stdout, stderr bytes.Buffer
-	code := run([]string{
+
+	unexpectedTransport := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected code-host call when --github is omitted: %s %s", r.Method, r.URL.String())
+			return nil, nil
+		}),
+	}
+	code := runWithClient([]string{
+		"--events", eventsPath,
+		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+	}, emptyLookup, unexpectedTransport, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("default --github=false export failed: exit %d, stderr %q", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
 		"--events", eventsPath,
 		"--github",
 		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
@@ -229,6 +247,32 @@ func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) 
 	}, emptyLookup, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "GITHUB_TOKEN") {
 		t.Fatalf("missing GITHUB_TOKEN: exit %d, stderr %q", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"--events", eventsPath,
+		"--github",
+		"--github-token-env", "MISSING_CUSTOM_GH_TOKEN",
+		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+	}, emptyLookup, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "MISSING_CUSTOM_GH_TOKEN") {
+		t.Fatalf("missing custom --github-token-env: exit %d, stderr %q", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"--events", eventsPath,
+		"--github",
+		"--github-token-env", "",
+		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+	}, emptyLookup, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("empty --github-token-env should fail usage check (exit 2), got %d", code)
 	}
 
 	client := &http.Client{
@@ -268,11 +312,12 @@ func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) 
 		"--events", eventsPath,
 		"--github-api", "https://codehost.example.com",
 		"--github-token-env", "CUSTOM_GH_TOKEN",
+		"--github-repo", "acme/service",
 		"--cases-dir", casesDir,
 		"--decisions-out", decPath,
 	}, lookup, client, &stdout, &stderr)
-	if code != 0 {
-		t.Fatalf("exit %d: %s", code, stderr.String())
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
 	}
 
 	c, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F1-seq-2.case.json"))

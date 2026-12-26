@@ -17,11 +17,22 @@ import (
 )
 
 const usageText = `usage:
-  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--github] [--github-api URL] [--github-token-env NAME] [--redact] [--key-env NAME] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--github] [--github-api URL] [--github-token-env NAME] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--github] [--github-api URL] [--github-token-env NAME] [--github-repo OWNER/REPO ...] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--github] [--github-api URL] [--github-token-env NAME] [--github-repo OWNER/REPO ...] [--redact] [--key-env NAME] [--timeout DURATION]
 `
 
 const defaultExportTimeout = 2 * time.Minute
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *stringSliceFlag) Set(value string) error {
+	*s = append(*s, value)
+	return nil
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr))
@@ -37,6 +48,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 
 	var baseURL, eventsFile, casesDir, decisionsOut, workstream, tokenEnv, keyEnv string
 	var githubAPI, githubTokenEnv string
+	var githubRepos stringSliceFlag
 	var githubEnabled, redact, allowInsecureHTTP bool
 	var timeout time.Duration
 	var pageSize int
@@ -50,6 +62,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.BoolVar(&githubEnabled, "github", false, "read as-of pull request, issue and commit-ancestry evidence from the code host")
 	fs.StringVar(&githubAPI, "github-api", "", "optional GitHub REST API base URL (implies --github)")
 	fs.StringVar(&githubTokenEnv, "github-token-env", metronome.DefaultGitHubTokenVariable, "environment variable holding the GitHub read token when --github is enabled")
+	fs.Var(&githubRepos, "github-repo", "repeatable owner/repo allow-list when --github is enabled (implies --github)")
 	fs.StringVar(&keyEnv, "key-env", "", "optional environment variable holding an HMAC key for repeatable digests across runs")
 	fs.BoolVar(&redact, "redact", false, "redact free text and identifiers with HMAC-SHA256 placeholders (fresh random key per run unless --key-env is set)")
 	fs.BoolVar(&allowInsecureHTTP, "allow-insecure-http", false, "allow sending bearer token over cleartext HTTP")
@@ -70,6 +83,11 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			}
 		}
 	})
+	for _, r := range githubRepos {
+		if strings.TrimSpace(r) == "" {
+			explicitEmpty = true
+		}
+	}
 	if explicitEmpty || timeout <= 0 || pageSize <= 0 {
 		fmt.Fprint(stderr, usageText)
 		return 2
@@ -96,7 +114,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		hmacKey = []byte(strings.TrimSpace(secret))
 	}
 
-	useCodeHost := githubEnabled || strings.TrimSpace(githubAPI) != ""
+	useCodeHost := githubEnabled || strings.TrimSpace(githubAPI) != "" || len(githubRepos) > 0
 	var codeHostOpts metronome.CodeHostOptions
 	if useCodeHost {
 		ghTokenVar := strings.TrimSpace(githubTokenEnv)
@@ -109,6 +127,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			Enabled:           true,
 			BaseURL:           strings.TrimSpace(githubAPI),
 			Token:             strings.TrimSpace(ghToken),
+			AllowedRepos:      []string(githubRepos),
 			AllowInsecureHTTP: allowInsecureHTTP,
 			Client:            client,
 		}
@@ -154,6 +173,16 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	if err != nil {
 		fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
 		return 1
+	}
+
+	if useCodeHost && (summary.CodeHostNotFound > 0 || summary.CodeHostUnavailable > 0 || summary.CodeHostOutOfScope > 0) {
+		fmt.Fprintf(
+			stderr,
+			"dramaturg-metronome-export: warning: code-host gaps recorded (not_found=%d, unavailable=%d, out_of_scope=%d)\n",
+			summary.CodeHostNotFound,
+			summary.CodeHostUnavailable,
+			summary.CodeHostOutOfScope,
+		)
 	}
 
 	encoded, err := json.Marshal(summary)

@@ -49,17 +49,28 @@ built-in default when unoverridden, and oversized summaries end with an explicit
 
 ## Opt-in as-of code-host evidence
 
-Pass `--github` (or `--github-api URL`) and set `GITHUB_TOKEN` (or `--github-token-env NAME`)
-to enrich exported cases with read-only `GET` responses from the code host as of each
-question's `asked_at` timestamp:
+Pass `--github` (or `--github-api URL`, or repeatable `--github-repo OWNER/REPO`) and set
+`GITHUB_TOKEN` (or `--github-token-env NAME`) to enrich exported cases with read-only `GET`
+responses from the code host as of each question's `asked_at` timestamp:
 
-- Issue comments, pull request reviews and pull request diff comments created after `asked_at`
-  or edited after `asked_at` (`updated_at > asked_at`) are omitted.
+- Lookups are scoped to repositories established by structured workstream/item/slice fields (or
+  restricted further by `--github-repo OWNER/REPO`). References to other repositories found in
+  free-text event prose are never queried and are counted in `code_host_out_of_scope`.
+- Issue comments and pull request diff comments created after `asked_at` or lacking a verified
+  `updated_at <= asked_at` are omitted. Inline diff comments attached to a parent review whose
+  `submitted_at` is missing, `PENDING` or after `asked_at` are omitted. Pull request review
+  summary prose is included only when a verified `updated_at <= asked_at` is present; when the
+  code host omits review `updated_at`, review summary text is suppressed and marked omitted.
 - Pull request merge commits are included only when `merged_at < asked_at`.
 - Immutable hex commit comparisons (`compare/<base>...<head>`) report whether `<head>`
-  contains `<base>`.
+  contains `<base>` at the top of the `code-host` role ahead of comment prose, and report
+  `containment unknown` if the compare payload is incomplete or inconsistent.
+- Non-401 per-target errors (refused redirects, rate limits, 404s, 5xx) and paginated thread
+  caps record explicit `Code host gap:` lines on the affected case and report counts in
+  `Summary` (`code_host_not_found`, `code_host_unavailable`, `code_host_out_of_scope`) without
+  aborting the export.
 - `--redact` replaces `Label`, `Ref` and `Summary` on `code-host` with HMAC-SHA256
-  placeholders.
+  placeholders, and fatal error diagnostics omit repository and URL identifiers.
 
 ## Export from a Metronome event API
 
