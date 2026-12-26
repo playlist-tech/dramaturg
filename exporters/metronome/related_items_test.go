@@ -702,3 +702,237 @@ func TestRelatedItemsDroppedSlicesReleaseReopenHostBindingSelfRefProposalParityA
 		}
 	}
 }
+
+func TestRelatedItemsDigestStabilityAndAmendReplacements(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+
+	digestEvents := []metronome.Event{
+		{Seq: 1, ID: "D1", Type: "workstream_created", At: ts("2026-04-11T08:00:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
+		{Seq: 2, ID: "D2", Type: "item_added", At: ts("2026-04-11T08:01:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I1", "ref": "acme/tool#5", "title": "Upstream tool item", "labels": []string{"area:cli"}, "owner": "pat@example.com"})},
+		{Seq: 3, ID: "D3", Type: "item_added", At: ts("2026-04-11T08:02:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I2", "ref": "acme/tool#6", "title": "Downstream dependent item", "after": []string{"acme/tool#5"}, "labels": []string{"area:cli"}, "owner": "pat@example.com"})},
+		{Seq: 4, ID: "D4", Type: "plan_proposed", At: ts("2026-04-11T08:03:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I2",
+			"slices":  []map[string]any{{"title": "Wire downstream call", "repo": "acme/tool"}},
+		})},
+		{Seq: 5, ID: "D5", Type: "flow_wait_annotated", At: ts("2026-04-11T08:04:00Z"), Data: mustRawJSON(t, map[string]any{
+			"subject": map[string]any{"kind": "item", "id": "I1"},
+			"wait":    map[string]any{"at": "2026-04-11T08:04:00Z", "revisit_at": "2026-04-12T08:04:00Z"},
+		})},
+		{Seq: 6, ID: "D6", Type: "item_owner_changed", At: ts("2026-04-11T08:05:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I1",
+			"owner":   "alex@example.com",
+		})},
+		{Seq: 7, ID: "D7", Type: "item_rollout_updated", At: ts("2026-04-11T08:06:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I1",
+			"rollout": map[string]any{"flag": "tool_v2"},
+		})},
+		{Seq: 8, ID: "D8", Type: "stage_skipped", At: ts("2026-04-11T08:07:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I1",
+			"stage":   "deploy",
+			"reason":  "library only",
+		})},
+		{Seq: 9, ID: "D9", Type: "item_updated", At: ts("2026-04-11T08:08:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id":  "I1",
+			"title":    "Upstream tool item",
+			"details":  "Expanded internal notes not rendered in related-items",
+			"criteria": []string{"New criterion"},
+			"labels":   []string{"area:cli"},
+		})},
+		{Seq: 10, ID: "D10", Type: "flow_wait_cleared", At: ts("2026-04-11T08:09:00Z"), Data: mustRawJSON(t, map[string]any{
+			"subject": map[string]any{"kind": "item", "id": "I1"},
+		})},
+		{Seq: 11, ID: "D11", Type: "plan_proposed", At: ts("2026-04-11T08:10:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I1",
+			"slices":  []map[string]any{{"title": "Ship upstream API", "repo": "acme/tool"}},
+		})},
+	}
+
+	for _, redact := range []bool{false, true} {
+		var baseline []byte
+		for _, cutoff := range []int{4, 5, 6, 7, 8, 9, 10} {
+			dir := t.TempDir()
+			if _, err := metronome.ExportPendingEvents(digestEvents[:cutoff], metronome.PendingOptions{
+				Options: metronome.Options{
+					Workstream:   "acme",
+					RelatedItems: true,
+					Redact:       redact,
+					Key:          key,
+				},
+			}, filepath.Join(dir, "cases"), ""); err != nil {
+				t.Fatalf("redact=%v cutoff=%d export failed: %v", redact, cutoff, err)
+			}
+			entries, err := os.ReadDir(filepath.Join(dir, "cases"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 {
+				t.Fatalf("expected 1 pending case at cutoff %d, got %d", cutoff, len(entries))
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, "cases", entries[0].Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !redact {
+				parsed, err := format.ParseCase(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gotRef := evidenceByID(parsed)[metronome.EvidenceRelatedItems].Ref; gotRef != "urn:metronome:event:4" {
+					t.Fatalf("expected related-items ref pinned to ask seq 4 at cutoff %d, got %q", cutoff, gotRef)
+				}
+			}
+			if baseline == nil {
+				baseline = raw
+			} else if !bytes.Equal(baseline, raw) {
+				t.Fatalf("redact=%v cutoff=%d case bytes changed on non-material sibling event:\nbaseline=%s\ngot=%s", redact, cutoff, string(baseline), string(raw))
+			}
+		}
+
+		matDir := t.TempDir()
+		if _, err := metronome.ExportPendingEvents(digestEvents[:11], metronome.PendingOptions{
+			Options: metronome.Options{
+				Workstream:   "acme",
+				RelatedItems: true,
+				Redact:       redact,
+				Key:          key,
+			},
+		}, filepath.Join(matDir, "cases"), ""); err != nil {
+			t.Fatal(err)
+		}
+		var i2Raw []byte
+		entries, err := os.ReadDir(filepath.Join(matDir, "cases"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			raw, err := os.ReadFile(filepath.Join(matDir, "cases", e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			parsed, err := format.ParseCase(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parsed.Revision == "seq-4" {
+				i2Raw = raw
+				break
+			}
+		}
+		if len(i2Raw) == 0 {
+			t.Fatal("missing seq-4 pending case after material sibling change")
+		}
+		if bytes.Equal(baseline, i2Raw) {
+			t.Fatalf("redact=%v expected material sibling proposal at seq 11 to update case bytes", redact)
+		}
+	}
+
+	tiedEvents := []metronome.Event{
+		{Seq: 1, ID: "T1", Type: "workstream_created", At: ts("2026-04-11T09:00:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
+	}
+	for i := 1; i <= 6; i++ {
+		id := "I_SIB_" + string(rune('A'+i-1))
+		tiedEvents = append(tiedEvents, metronome.Event{
+			Seq: int64(i + 1), ID: "TS" + id, Type: "item_added", At: ts("2026-04-11T09:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": id, "title": "Sibling " + id, "labels": []string{"cohort"}, "owner": "pat@example.com"}),
+		})
+	}
+	tiedEvents = append(tiedEvents,
+		metronome.Event{Seq: 8, ID: "TT", Type: "item_added", At: ts("2026-04-11T09:02:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_TARGET", "title": "Target", "labels": []string{"cohort"}, "owner": "pat@example.com"})},
+		metronome.Event{Seq: 9, ID: "TP", Type: "plan_proposed", At: ts("2026-04-11T09:03:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_TARGET", "slices": []map[string]any{{"title": "S1", "repo": "acme/core"}}})},
+		metronome.Event{Seq: 10, ID: "TW", Type: "flow_wait_annotated", At: ts("2026-04-11T09:04:00Z"), Data: mustRawJSON(t, map[string]any{"subject": map[string]any{"kind": "item", "id": "I_SIB_A"}, "wait": map[string]any{"at": "2026-04-11T09:04:00Z", "revisit_at": "2026-04-12T09:04:00Z"}})},
+		metronome.Event{Seq: 11, ID: "TO", Type: "item_owner_changed", At: ts("2026-04-11T09:05:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_SIB_A", "owner": "sam@example.com"})},
+	)
+	dirBefore := t.TempDir()
+	if _, err := metronome.ExportPendingEvents(tiedEvents[:9], metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", RelatedItems: true, Key: key},
+	}, filepath.Join(dirBefore, "cases"), ""); err != nil {
+		t.Fatal(err)
+	}
+	dirAfter := t.TempDir()
+	if _, err := metronome.ExportPendingEvents(tiedEvents, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", RelatedItems: true, Key: key},
+	}, filepath.Join(dirAfter, "cases"), ""); err != nil {
+		t.Fatal(err)
+	}
+	rawBefore, err := os.ReadFile(filepath.Join(dirBefore, "cases", "plan-I_TARGET-seq-9.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAfter, err := os.ReadFile(filepath.Join(dirAfter, "cases", "plan-I_TARGET-seq-9.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rawBefore, rawAfter) {
+		t.Fatalf("expected non-material events on omitted 6th tied sibling not to reorder top-5:\nbefore=%s\nafter=%s", string(rawBefore), string(rawAfter))
+	}
+
+	amendEvents := []metronome.Event{
+		{Seq: 1, ID: "M1", Type: "workstream_created", At: ts("2026-04-11T10:00:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
+		{Seq: 2, ID: "M2", Type: "item_added", At: ts("2026-04-11T10:01:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_OLD_DEP", "title": "Superseded dependency", "owner": "pat@example.com"})},
+		{Seq: 3, ID: "M3", Type: "item_added", At: ts("2026-04-11T10:02:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_NEW_DEP", "title": "Replacement dependency", "owner": "pat@example.com"})},
+		{Seq: 4, ID: "M4", Type: "item_added", At: ts("2026-04-11T10:03:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_OLD_REPO", "title": "Superseded repo sibling", "prs": []string{"acme/old-svc#11"}, "owner": "pat@example.com"})},
+		{Seq: 5, ID: "M5", Type: "plan_proposed", At: ts("2026-04-11T10:04:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_OLD_REPO", "slices": []map[string]any{{"title": "Old svc slice", "repo": "acme/old-svc"}}})},
+		{Seq: 6, ID: "M6", Type: "plan_approved", At: ts("2026-04-11T10:05:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_OLD_REPO", "revision": 5, "confirmed_tier": 1, "slice_ids": []string{"I_OLD_REPO.1"}})},
+		{Seq: 7, ID: "M7", Type: "item_added", At: ts("2026-04-11T10:06:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_NEW_REPO", "title": "Replacement repo sibling", "prs": []string{"acme/new-svc#88"}, "owner": "pat@example.com"})},
+		{Seq: 8, ID: "M8", Type: "plan_proposed", At: ts("2026-04-11T10:07:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_NEW_REPO", "slices": []map[string]any{{"title": "New svc slice", "repo": "acme/new-svc"}}})},
+		{Seq: 9, ID: "M9", Type: "plan_approved", At: ts("2026-04-11T10:08:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_NEW_REPO", "revision": 8, "confirmed_tier": 1, "slice_ids": []string{"I_NEW_REPO.1"}})},
+		{Seq: 10, ID: "M10", Type: "item_added", At: ts("2026-04-11T10:09:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_AMEND", "ref": "ticket-42", "title": "Amended item", "prs": []string{"#88"}, "owner": "pat@example.com"})},
+		{Seq: 11, ID: "M11", Type: "plan_proposed", At: ts("2026-04-11T10:10:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_AMEND",
+			"slices":  []map[string]any{{"title": "Initial old slice", "repo": "acme/old-svc", "after_items": []string{"I_OLD_DEP"}}},
+		})},
+		{Seq: 12, ID: "M12", Type: "plan_approved", At: ts("2026-04-11T10:11:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_AMEND", "revision": 11, "confirmed_tier": 1, "slice_ids": []string{"I_AMEND.1"}})},
+		{Seq: 13, ID: "M13", Type: "pr_opened", At: ts("2026-04-11T10:12:00Z"), Data: mustRawJSON(t, map[string]any{"slice_id": "I_AMEND.1", "repo": "acme/old-svc", "number": 11, "head_sha": "aaa111"})},
+		{Seq: 14, ID: "M14", Type: "amend_proposed", At: ts("2026-04-11T10:13:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_AMEND",
+			"slices":  []map[string]any{{"replaces": 1, "title": "Replacement new slice", "repo": "acme/new-svc", "after_items": []string{"I_NEW_DEP"}}},
+		})},
+		{Seq: 15, ID: "M15", Type: "amend_declined", At: ts("2026-04-11T10:14:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_AMEND", "revision": 14, "reason": "Hold"})},
+	}
+
+	amendPendDir := t.TempDir()
+	if _, err := metronome.ExportPendingEvents(amendEvents[:14], metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", RelatedItems: true, Key: key},
+	}, filepath.Join(amendPendDir, "cases"), ""); err != nil {
+		t.Fatal(err)
+	}
+	amendResDir := t.TempDir()
+	if _, err := metronome.ExportEvents(amendEvents, metronome.Options{
+		Workstream: "acme", RelatedItems: true, Key: key,
+	}, filepath.Join(amendResDir, "cases"), filepath.Join(amendResDir, "decisions.json")); err != nil {
+		t.Fatal(err)
+	}
+	pendAmendRaw, err := os.ReadFile(filepath.Join(amendPendDir, "cases", "amend-I_AMEND-seq-14.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resAmendRaw, err := os.ReadFile(filepath.Join(amendResDir, "cases", "amend-I_AMEND-seq-14.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(pendAmendRaw, resAmendRaw) {
+		t.Fatalf("pending and resolved amend case bytes differed:\npending=%s\nresolved=%s", string(pendAmendRaw), string(resAmendRaw))
+	}
+	amendCase, err := format.ParseCase(resAmendRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	amendSummary := evidenceByID(amendCase)[metronome.EvidenceRelatedItems].Summary
+	for _, want := range []string{
+		"Sibling I_NEW_DEP: Replacement dependency (status: ready; links: slice_after:I_NEW_DEP)",
+		"Sibling I_NEW_REPO: Replacement repo sibling (status: executing; links: shared_pr:acme/new-svc#88, shared_repo:acme/new-svc)",
+	} {
+		if !strings.Contains(amendSummary, want) {
+			t.Fatalf("expected amend related-items summary to contain %q, got:\n%s", want, amendSummary)
+		}
+	}
+	for _, unwanted := range []string{
+		"I_OLD_DEP",
+		"I_OLD_REPO",
+		"acme/old-svc",
+	} {
+		if strings.Contains(amendSummary, unwanted) {
+			t.Fatalf("unexpected superseded slice link %q in amend related-items summary:\n%s", unwanted, amendSummary)
+		}
+	}
+}

@@ -187,12 +187,8 @@ func buildRelatedItemsRole(
 		appendGap(fmt.Sprintf("omitted %d lower-ranked linked sibling item(s)", len(candidates)-maxRelatedItems))
 	}
 
-	maxSeq := seq
 	var blocks []string
 	for _, cand := range selected {
-		if cand.item.lastSeq > maxSeq {
-			maxSeq = cand.item.lastSeq
-		}
 		block, itemGaps := formatRelatedSiblingBlock(cand, slicesByID)
 		blocks = append(blocks, block)
 		for _, g := range itemGaps {
@@ -201,7 +197,10 @@ func buildRelatedItemsRole(
 	}
 
 	summary := assembleBoundedRelatedSummary(blocks, gaps, maxRelatedItemsSummaryBytes)
-	ref := fmt.Sprintf("urn:metronome:event:%d", maxSeq)
+	ref := "urn:metronome:workstream:" + dig.safeSlug(targetWS)
+	if seq > 0 {
+		ref = fmt.Sprintf("urn:metronome:event:%d", seq)
+	}
 	return finalizeEvidenceRole(EvidenceRelatedItems, "Related workstream items", ref, summary, redact, dig)
 }
 
@@ -562,12 +561,16 @@ func collectOutgoingDependencies(it *itemState, targetSlice *sliceState, propKin
 			}
 		}
 	case "amend":
+		replaced := amendReplacedPositions(propSpecs)
 		for _, sp := range propSpecs {
 			for _, dep := range sp.AfterItems {
 				add("slice_after", dep)
 			}
 		}
-		for _, sid := range it.sliceIDs {
+		for idx, sid := range it.sliceIDs {
+			if replaced[idx+1] {
+				continue
+			}
 			if sl := slicesByID[sid]; sl != nil {
 				for _, dep := range sl.afterItems {
 					add("slice_after", dep)
@@ -620,7 +623,14 @@ func collectExplicitItemPRs(it *itemState, propKind string, propSpecs []sliceSpe
 		}
 	}
 	if propKind != "plan" {
-		for _, sid := range it.sliceIDs {
+		var replaced map[int]bool
+		if propKind == "amend" {
+			replaced = amendReplacedPositions(propSpecs)
+		}
+		for idx, sid := range it.sliceIDs {
+			if replaced[idx+1] {
+				continue
+			}
 			sl := slicesByID[sid]
 			if sl == nil || sl.review == nil || sl.review.number <= 0 {
 				continue
@@ -646,7 +656,11 @@ func soleRepoForItem(it *itemState, propKind string, propSpecs []sliceSpecPayloa
 			}
 		}
 	case "amend":
-		for _, sid := range it.sliceIDs {
+		replaced := amendReplacedPositions(propSpecs)
+		for idx, sid := range it.sliceIDs {
+			if replaced[idx+1] {
+				continue
+			}
 			if sl := slicesByID[sid]; sl != nil {
 				if norm := resolveRenamedRepo(canonicalRepoKey(sl.repo), repoRenames); norm != "" {
 					repos[norm] = true
@@ -683,6 +697,22 @@ func soleRepoForItem(it *itemState, propKind string, propSpecs []sliceSpecPayloa
 	return ""
 }
 
+func amendReplacedPositions(specs []sliceSpecPayload) map[int]bool {
+	if len(specs) == 0 {
+		return nil
+	}
+	var out map[int]bool
+	for _, sp := range specs {
+		if sp.Replaces > 0 {
+			if out == nil {
+				out = map[int]bool{}
+			}
+			out[sp.Replaces] = true
+		}
+	}
+	return out
+}
+
 func parseGitHubRepoFromCanonicalRef(canon string) (string, bool) {
 	repoPart, _, ok := strings.Cut(canon, "#")
 	if !ok {
@@ -707,7 +737,14 @@ func collectDeclaredItemRepos(it *itemState, targetSlice *sliceState, propKind s
 	}
 	if it != nil {
 		if propKind != "plan" {
-			for _, sid := range it.sliceIDs {
+			var replaced map[int]bool
+			if propKind == "amend" {
+				replaced = amendReplacedPositions(propSpecs)
+			}
+			for idx, sid := range it.sliceIDs {
+				if replaced[idx+1] {
+					continue
+				}
 				if sl := slicesByID[sid]; sl != nil {
 					add(sl.repo)
 					if sl.review != nil {

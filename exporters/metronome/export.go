@@ -1360,6 +1360,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		}
 	}
 
+	touchSliceItem := func(sl *sliceState) {
+		if sl != nil && sl.itemID != "" {
+			touchItem(items[sl.itemID])
+		}
+	}
+
 	ensureWorkstream := func(name string) *workstreamState {
 		wsName := trimBlank(name)
 		if wsName == "" {
@@ -1382,7 +1388,6 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			items[id] = it
 		}
-		touchItem(it)
 		return it
 	}
 
@@ -1402,9 +1407,6 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			slicesByID[sliceID] = sl
 		} else if sl.itemID == "" && trimBlank(itemID) != "" {
 			sl.itemID = itemID
-		}
-		if sl.itemID != "" {
-			touchItem(items[sl.itemID])
 		}
 		return sl
 	}
@@ -1758,6 +1760,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			touchItem(it)
 			ws := trimBlank(p.Workstream)
 			if ws == "" {
 				ws = defaultWorkstream
@@ -1799,6 +1802,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			prevTitle := it.title
+			prevLabels := it.labels
+			prevAfter := it.after
+			prevPRs := it.prs
+			prevStatus := it.status
+			prevDone := it.done
 			it.title = p.Title
 			it.intent = p.Intent
 			it.details = p.Details
@@ -1825,6 +1834,14 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				it.done = false
 				it.terminalAtSeq = 0
 			}
+			if it.title != prevTitle ||
+				!slices.Equal(it.labels, prevLabels) ||
+				!slices.Equal(it.after, prevAfter) ||
+				!slices.Equal(it.prs, prevPRs) ||
+				it.status != prevStatus ||
+				it.done != prevDone {
+				touchItem(it)
+			}
 
 		case "item_prs_observed":
 			var p struct {
@@ -1833,8 +1850,9 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
-				if cleaned := cleanList(p.PRs); len(cleaned) > 0 {
+				if cleaned := cleanList(p.PRs); len(cleaned) > 0 && !slices.Equal(it.prs, cleaned) {
 					it.prs = cleaned
+					touchItem(it)
 				}
 			}
 
@@ -1929,7 +1947,11 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				ItemID string `json:"item_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
-				ensureItem(p.ItemID).status = "refining"
+				it := ensureItem(p.ItemID)
+				if it.status != "refining" {
+					it.status = "refining"
+					touchItem(it)
+				}
 			}
 
 		case "plan_started":
@@ -1937,7 +1959,11 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				ItemID string `json:"item_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
-				ensureItem(p.ItemID).status = "planning"
+				it := ensureItem(p.ItemID)
+				if it.status != "planning" {
+					it.status = "planning"
+					touchItem(it)
+				}
 			}
 
 		case "item_shelved":
@@ -1946,6 +1972,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				touchItem(it)
 				it.status = "shelved"
 				it.done = false
 				it.terminalAtSeq = ev.Seq
@@ -1971,6 +1998,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			touchItem(it)
 			closeRun(it.activeRefineRunID, runs)
 			it.activeRefineRunID = ""
 			it.hasActiveRefinement = true
@@ -2005,6 +2033,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			touchItem(it)
 			closeRun(it.activeRefineRunID, runs)
 			it.activeRefineRunID = ""
 			expectedFlagID := ""
@@ -2061,6 +2090,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			touchItem(it)
 			closeRun(it.activeRefineRunID, runs)
 			it.activeRefineRunID = ""
 			it.hasActiveRefinement = false
@@ -2116,6 +2146,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				touchItem(it)
 				ws := trimBlank(p.Workstream)
 				if ws == "" {
 					ws = defaultWorkstream
@@ -2365,6 +2396,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			touchItem(it)
 			closeRun(it.lastRunID, runs)
 			closeRun(it.activePlanRunID, runs)
 			it.activePlanRunID = ""
@@ -2397,6 +2429,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			touchItem(it)
 			if it.lastApprovedPlanIdx >= 0 {
 				records[it.lastApprovedPlanIdx].decision.Outcome = "reopened"
 				it.lastApprovedPlanIdx = -1
@@ -2532,6 +2565,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			touchItem(it)
 			closeRun(it.lastRunID, runs)
 			closeRun(it.activePlanRunID, runs)
 			it.activePlanRunID = ""
@@ -2596,7 +2630,10 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
-				sl.status = "running"
+				if sl.status != "running" {
+					sl.status = "running"
+					touchSliceItem(sl)
+				}
 				sl.parkedHeld = false
 				if trimBlank(p.RunID) != "" {
 					closeRun(sl.lastRunID, runs)
@@ -2620,6 +2657,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 					sl.lastRunID = p.RunID
 				} else if trimBlank(p.ItemID) != "" {
 					it := ensureItem(p.ItemID)
+					prevStatus := it.status
 					closeRun(it.lastRunID, runs)
 					it.lastRunID = p.RunID
 					if stage == "plan" {
@@ -2628,6 +2666,9 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 					} else if stage == "refine" {
 						it.status = "refining"
 						it.activeRefineRunID = p.RunID
+					}
+					if it.status != prevStatus {
+						touchItem(it)
 					}
 				}
 			}
@@ -2675,6 +2716,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				}
 				if r.sliceID != "" {
 					if sl := slicesByID[r.sliceID]; sl != nil {
+						prevStatus := sl.status
 						if b := trimBlank(p.Branch); b != "" {
 							sl.branch = b
 						}
@@ -2685,6 +2727,9 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 							}
 						case "flagged":
 							sl.status = "flagged"
+						}
+						if sl.status != prevStatus {
+							touchSliceItem(sl)
 						}
 					}
 				}
@@ -2698,7 +2743,10 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				sl := ensureSlice(p.SliceID, "")
 				closeRun(sl.lastRunID, runs)
 				sl.parkedHeld = true
-				sl.status = "flagged"
+				if sl.status != "flagged" {
+					sl.status = "flagged"
+					touchSliceItem(sl)
+				}
 			}
 
 		case "slice_retried":
@@ -2710,6 +2758,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				sl.parkedHeld = false
 				if sl.status == "flagged" {
 					sl.status = "queued"
+					touchSliceItem(sl)
 				}
 			}
 
@@ -2720,6 +2769,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				closeRun(sl.lastRunID, runs)
 				sl.status = "dropped"
 				sl.droppedReason = trimBlank(p.Reason)
@@ -2735,6 +2785,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				closeRun(sl.lastRunID, runs)
 				sl.status = "pr_open"
 				if trimBlank(sl.repo) == "" {
@@ -2780,6 +2831,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				prevStatus := sl.status
 				rv := ensureSliceReview(sl, ev.Seq)
 				if trimBlank(p.HeadSHA) != "" {
 					rv.headSHA = p.HeadSHA
@@ -2803,6 +2855,9 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 						sl.status = "stalled"
 					}
 				}
+				if sl.status != prevStatus {
+					touchSliceItem(sl)
+				}
 			}
 
 		case "pr_ready_for_review":
@@ -2811,6 +2866,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				sl.status = "in_review"
 				rv := ensureSliceReview(sl, ev.Seq)
 				rv.readyForReview = true
@@ -2825,6 +2881,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				sl.status = "approved"
 				rv := ensureSliceReview(sl, ev.Seq)
 				rv.approvedSHA = p.HeadSHA
@@ -2854,6 +2911,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				if sl.status == "approved" {
 					sl.status = "pr_open"
 				}
@@ -2881,6 +2939,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				sl.status = "queued"
 				rv := ensureSliceReview(sl, ev.Seq)
 				if trimBlank(p.HeadSHA) != "" {
@@ -2908,6 +2967,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				sl.status = "queued"
 				rv := ensureSliceReview(sl, ev.Seq)
 				if trimBlank(p.HeadSHA) != "" {
@@ -2935,6 +2995,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				sl.status = "pr_open"
 				rv := ensureSliceReview(sl, ev.Seq)
 				if trimBlank(p.HeadSHA) != "" {
@@ -2963,6 +3024,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				sl.status = "in_review"
 				rv := ensureSliceReview(sl, ev.Seq)
 				if trimBlank(p.HeadSHA) != "" {
@@ -2991,6 +3053,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				closeRun(sl.lastRunID, runs)
 				sl.status = "merged"
 				rv := ensureSliceReview(sl, ev.Seq)
@@ -3004,6 +3067,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				closeRun(sl.lastRunID, runs)
 				if ev.Type == "slice_release_pending" {
 					sl.status = "release_pending"
@@ -3018,6 +3082,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				touchSliceItem(sl)
 				closeRun(sl.lastRunID, runs)
 				if sl.status == "pr_open" || sl.status == "in_review" || sl.status == "approved" || sl.status == "stalled" {
 					sl.status = "queued"
@@ -3031,7 +3096,9 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				ItemID string `json:"item_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
-				dp := ensureDeploy(ensureItem(p.ItemID), ev.Seq)
+				it := ensureItem(p.ItemID)
+				touchItem(it)
+				dp := ensureDeploy(it, ev.Seq)
 				dp.started = true
 				dp.recordedDone = false
 			}
@@ -3052,6 +3119,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			for _, id := range targets {
 				it := ensureItem(id)
+				touchItem(it)
 				closeRun(it.lastRunID, runs)
 				dp := ensureDeploy(it, ev.Seq)
 				v := strings.ToLower(trimBlank(p.Result.Verdict))
@@ -3068,6 +3136,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				touchItem(it)
 				closeRun(it.lastRunID, runs)
 				if it.deploy != nil {
 					it.deploy.started = false
@@ -3091,6 +3160,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				touchItem(it)
 				closeRun(it.lastRunID, runs)
 				if it.deploy != nil {
 					it.deploy.started = false
@@ -3182,6 +3252,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				if ev.Type == "planned_release_signed_off" {
 					for _, fin := range cleanList(p.Finished) {
 						it := ensureItem(fin)
+						touchItem(it)
 						it.done = true
 						it.terminalAtSeq = ev.Seq
 						closeRun(it.lastRunID, runs)
@@ -3479,6 +3550,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				touchItem(it)
 				it.done = false
 				closeRun(it.lastRunID, runs)
 				dp := ensureDeploy(it, ev.Seq)
@@ -3500,6 +3572,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				touchItem(it)
 				it.done = false
 				closeRun(it.lastRunID, runs)
 				if ev.Type == "deploy_fix_forward" {
@@ -3526,6 +3599,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
 				it := ensureItem(p.ItemID)
+				touchItem(it)
 				closeRun(it.lastRunID, runs)
 				if ev.Type == "release_done" {
 					it.done = true
