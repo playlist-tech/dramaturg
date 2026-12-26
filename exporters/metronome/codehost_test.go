@@ -903,3 +903,283 @@ func TestCodeHostOmitsAmbiguousSecondsOnlyUntilTheNextQuestion(t *testing.T) {
 		}
 	}
 }
+
+func TestCodeHostRepoAliasesResolveRenamedLookupsWithoutFollowingRedirectsOrMutatingTrackerFields(t *testing.T) {
+	const mergeSHA = "abcdef1234567890"
+	const releaseSHA = "fedcba6543210987"
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "A1", Type: "item_added", At: ts("2026-04-10T10:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme",
+				"item_id":    "I81",
+				"ref":        "https://github.com/acme/old-service/issues/81",
+				"prs":        []string{"acme/old-service#81", "acme/new-service#81"},
+				"title":      "Ship acme/old-service#81 migration",
+				"intent":     "Preserve historical event log references.",
+				"owner":      "pat@example.com",
+			}),
+		},
+		{
+			Seq: 2, ID: "A2", Type: "plan_proposed", At: ts("2026-04-10T10:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I81",
+				"slices":  []map[string]any{{"title": "Cut over", "repo": "acme/old-service"}},
+			}),
+		},
+		{
+			Seq: 3, ID: "A3", Type: "plan_approved", At: ts("2026-04-10T10:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I81", "revision": 2, "confirmed_tier": 1, "slice_ids": []string{"I81.1"},
+			}),
+		},
+		{
+			Seq: 4, ID: "A4", Type: "pr_opened", At: ts("2026-04-10T10:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I81.1", "repo": "acme/old-service", "number": 81, "head_sha": mergeSHA,
+			}),
+		},
+		{
+			Seq: 5, ID: "A5", Type: "pr_merged", At: ts("2026-04-10T10:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I81.1", "merge_commit": mergeSHA,
+			}),
+		},
+		{
+			Seq: 6, ID: "A6", Type: "release_reported", At: ts("2026-04-10T10:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id":  "I81",
+				"slice_id": "I81.1",
+				"outcome":  "deployed",
+				"summary":  "Deployed main-" + releaseSHA,
+				"evidence": "https://github.com/acme/old-service/compare/1111111..." + releaseSHA,
+			}),
+		},
+		{
+			Seq: 7, ID: "A7", Type: "flag_raised", At: ts("2026-04-10T10:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id":  "F81",
+				"subject":  map[string]any{"kind": "item", "id": "I81"},
+				"ask":      "verify",
+				"question": "Sign off release of acme/old-service#81 (PR #81)?",
+				"owner":    "pat@example.com",
+			}),
+		},
+		{
+			Seq: 8, ID: "A8", Type: "flag_resolved", At: ts("2026-04-10T10:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F81", "answer": "Signed off acme/old-service#81", "resolution": "answered",
+			}),
+		},
+	}
+
+	var requestedPaths []string
+	redirectDest := false
+	client := &http.Client{
+		Transport: recordedTransport(func(r *http.Request) (*http.Response, error) {
+			requestedPaths = append(requestedPaths, r.URL.Path)
+			if strings.HasPrefix(r.URL.Path, "/repos/acme/old-service/") {
+				rec := httptest.NewRecorder()
+				rec.Header().Set("Location", "https://codehost.example.com"+strings.Replace(r.URL.Path, "/acme/old-service/", "/acme/new-service/", 1))
+				rec.WriteHeader(http.StatusMovedPermanently)
+				return rec.Result(), nil
+			}
+			if redirectDest {
+				rec := httptest.NewRecorder()
+				rec.Header().Set("Location", "https://evil.example.com"+r.URL.Path)
+				rec.WriteHeader(http.StatusMovedPermanently)
+				return rec.Result(), nil
+			}
+			switch r.URL.Path {
+			case "/repos/acme/new-service/pulls/81":
+				return jsonResponse(t, http.StatusOK, map[string]any{
+					"number": 81, "merged": true, "merged_at": "2026-04-10T10:04:00Z", "merge_commit_sha": mergeSHA,
+				}), nil
+			case "/repos/acme/new-service/issues/81/comments":
+				return jsonResponse(t, http.StatusOK, []map[string]any{
+					{"id": 501, "body": "RENAMED_PRE_QUESTION_COMMENT", "created_at": "2026-04-10T10:03:30Z", "updated_at": "2026-04-10T10:03:30Z"},
+					{"id": 502, "body": "LATE_EDITED_COMMENT", "created_at": "2026-04-10T10:03:30Z", "updated_at": "2026-04-10T10:08:00Z"},
+				}), nil
+			case "/repos/acme/new-service/pulls/81/reviews":
+				return jsonResponse(t, http.StatusOK, []map[string]any{
+					{"id": 601, "state": "APPROVED", "submitted_at": "2026-04-10T10:03:45Z", "updated_at": "2026-04-10T10:03:45Z", "body": "LGTM_ON_RENAMED_REPO"},
+				}), nil
+			case "/repos/acme/new-service/pulls/81/comments":
+				return jsonResponse(t, http.StatusOK, []any{}), nil
+			case "/repos/acme/new-service/compare/" + mergeSHA + "..." + releaseSHA,
+				"/repos/acme/new-service/compare/1111111..." + releaseSHA:
+				return jsonResponse(t, http.StatusOK, map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0}), nil
+			default:
+				return jsonResponse(t, http.StatusNotFound, map[string]string{"message": "Not Found"}), nil
+			}
+		}),
+	}
+
+	withoutAliasDir := t.TempDir()
+	withoutSum, err := metronome.ExportEvents(events, metronome.Options{
+		CodeHost: metronome.CodeHostOptions{
+			Enabled:      true,
+			BaseURL:      "https://codehost.example.com",
+			Token:        "tok",
+			AllowedRepos: []string{"acme/old-service", "acme/new-service"},
+			Client:       client,
+		},
+	}, filepath.Join(withoutAliasDir, "cases"), filepath.Join(withoutAliasDir, "decisions.json"))
+	if err != nil {
+		t.Fatalf("without alias export failed: %v", err)
+	}
+	if withoutSum.CodeHostUnavailable == 0 {
+		t.Fatalf("expected 301 on old slug without alias to record unavailable gaps, got %+v", withoutSum)
+	}
+
+	requestedPaths = nil
+	withAliasDir := t.TempDir()
+	withSum, err := metronome.ExportEvents(events, metronome.Options{
+		CodeHost: metronome.CodeHostOptions{
+			Enabled:      true,
+			BaseURL:      "https://codehost.example.com",
+			Token:        "tok",
+			AllowedRepos: []string{"acme/old-service", "acme/new-service"},
+			RepoAliases:  []string{"ACME/OLD-SERVICE=acme/new-service"},
+			Client:       client,
+		},
+	}, filepath.Join(withAliasDir, "cases"), filepath.Join(withAliasDir, "decisions.json"))
+	if err != nil {
+		t.Fatalf("with alias export failed: %v", err)
+	}
+	if withSum.CodeHostUnavailable != 0 || withSum.CodeHostOutOfScope != 0 || withSum.CodeHostNotFound != 0 {
+		t.Fatalf("expected zero code-host gaps with alias, got %+v", withSum)
+	}
+	callCounts := map[string]int{}
+	for _, p := range requestedPaths {
+		if strings.Contains(p, "old-service") {
+			t.Fatalf("exporter queried old repository path %q despite alias", p)
+		}
+		callCounts[p]++
+		if callCounts[p] > 1 {
+			t.Fatalf("duplicate request for %q (%d times) on mixed old/new references", p, callCounts[p])
+		}
+	}
+
+	verifyCase, err := format.ReadCaseFile(filepath.Join(withAliasDir, "cases", "ask-F81-seq-7.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verifyCase.ID != "ask-F81" || verifyCase.Revision != "seq-7" || !strings.Contains(verifyCase.Question, "acme/old-service#81") {
+		t.Fatalf("tracker case identity or question mutated by alias: %+v", verifyCase)
+	}
+	roles := evidenceByID(verifyCase)
+	if !strings.Contains(roles[metronome.EvidenceItem].Summary, "acme/old-service") {
+		t.Fatalf("expected tracker item role to preserve historical slug:\n%s", roles[metronome.EvidenceItem].Summary)
+	}
+	chSummary := roles[metronome.EvidenceCodeHost].Summary
+	for _, want := range []string{
+		"RENAMED_PRE_QUESTION_COMMENT",
+		"LGTM_ON_RENAMED_REPO",
+		releaseSHA + " contains " + mergeSHA,
+	} {
+		if !strings.Contains(chSummary, want) {
+			t.Errorf("code-host summary missing %q:\n%s", want, chSummary)
+		}
+	}
+	if strings.Contains(chSummary, "LATE_EDITED_COMMENT") {
+		t.Errorf("code-host summary leaked post-ask edit:\n%s", chSummary)
+	}
+
+	decBytes, err := os.ReadFile(filepath.Join(withAliasDir, "decisions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(decBytes), "Signed off acme/old-service#81") {
+		t.Fatalf("decision answer was mutated by repo alias:\n%s", decBytes)
+	}
+
+	redactedDir := t.TempDir()
+	if _, err := metronome.ExportEvents(events, metronome.Options{
+		Redact: true,
+		CodeHost: metronome.CodeHostOptions{
+			Enabled:      true,
+			BaseURL:      "https://codehost.example.com",
+			Token:        "tok",
+			AllowedRepos: []string{"acme/new-service"},
+			RepoAliases:  []string{"acme/old-service=acme/new-service"},
+			Client:       client,
+		},
+	}, filepath.Join(redactedDir, "cases"), filepath.Join(redactedDir, "decisions.json")); err != nil {
+		t.Fatalf("redacted alias export failed: %v", err)
+	}
+	redactedCaseRaw, err := os.ReadFile(filepath.Join(redactedDir, "cases", func() string {
+		entries, _ := os.ReadDir(filepath.Join(redactedDir, "cases"))
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "ask-") {
+				return e.Name()
+			}
+		}
+		return ""
+	}()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"old-service", "new-service", "acme", "RENAMED_PRE_QUESTION_COMMENT"} {
+		if strings.Contains(string(redactedCaseRaw), secret) {
+			t.Errorf("redacted case leaked %q", secret)
+		}
+	}
+
+	requestedPaths = nil
+	redirectDest = true
+	destRedirectDir := t.TempDir()
+	destSum, err := metronome.ExportEvents(events, metronome.Options{
+		CodeHost: metronome.CodeHostOptions{
+			Enabled:      true,
+			BaseURL:      "https://codehost.example.com",
+			Token:        "tok",
+			AllowedRepos: []string{"acme/new-service"},
+			RepoAliases:  []string{"acme/old-service=acme/new-service"},
+			Client:       client,
+		},
+	}, filepath.Join(destRedirectDir, "cases"), filepath.Join(destRedirectDir, "decisions.json"))
+	if err != nil {
+		t.Fatalf("destination redirect export failed: %v", err)
+	}
+	if destSum.CodeHostUnavailable == 0 {
+		t.Fatalf("expected redirect on mapped destination to be refused and counted unavailable, got %+v", destSum)
+	}
+
+	for _, badAliases := range [][]string{
+		{"missing-equals"},
+		{"acme/old=acme/new=extra"},
+		{"bad slug/x=acme/new-service"},
+		{"acme/old-service=acme/old-service"},
+		{"acme/old-service=other/unlisted"},
+		{"acme/old-service=acme/new-service", "ACME/OLD-SERVICE=acme/new-service"},
+		{"acme/a=acme/b", "acme/b=acme/new-service"},
+		{"acme/a=acme/b", "acme/b=acme/a"},
+	} {
+		err := metronome.ValidateRepoAliases(badAliases, []string{"acme/new-service", "acme/b", "acme/a"})
+		if slicesEqual(badAliases, []string{"acme/old-service=other/unlisted"}) {
+			err = metronome.ValidateRepoAliases(badAliases, []string{"acme/new-service"})
+		}
+		if err == nil {
+			t.Errorf("expected ValidateRepoAliases(%q) to fail", badAliases)
+			continue
+		}
+		for _, slug := range []string{"old-service", "new-service", "other/unlisted", "acme/a", "acme/b"} {
+			if strings.Contains(err.Error(), slug) {
+				t.Errorf("error %q disclosed repository slug %q", err.Error(), slug)
+			}
+		}
+	}
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
