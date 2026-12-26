@@ -33,6 +33,7 @@ type Result struct {
 	HumanWait      string         `json:"human_wait,omitempty"`
 	Holds          []Hold         `json:"holds,omitempty"`
 	ChosenOption   string         `json:"chosen_option,omitempty"`
+	OptionCount    *int           `json:"option_count,omitempty"`
 	Outcome        string         `json:"outcome"`
 	Status         string         `json:"status"`
 	Agreed         *bool          `json:"agreed,omitempty"`

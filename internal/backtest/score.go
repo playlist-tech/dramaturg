@@ -28,9 +28,10 @@ func comparison(candidate, reference string) format.Case {
 }
 
 func initialResult(c format.Case, d decisions.Decision, err error) Result {
+	options := len(c.Options)
 	r := Result{
 		SchemaVersion: format.SchemaVersionV1, CaseID: c.ID, CaseRevision: c.Revision, Scope: c.Scope, DecisionKind: c.DecisionKind, BlockerKey: c.BlockerKey,
-		Outcome: "unknown", Status: StatusNotScored,
+		Outcome: "unknown", Status: StatusNotScored, OptionCount: &options,
 	}
 	if errors.Is(err, decisions.ErrNotFound) {
 		return r
@@ -92,6 +93,7 @@ func (it item) matches(r Result) bool {
 		r.DecisionKind != want.DecisionKind || r.BlockerKey != want.BlockerKey ||
 		r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||
 		!slices.Equal(r.Holds, want.Holds) ||
+		(r.OptionCount != nil && (want.OptionCount == nil || *r.OptionCount != *want.OptionCount)) ||
 		r.ChosenOption != want.ChosenOption || r.Counterfactual != want.Counterfactual ||
 		r.RecordedAdvice != want.RecordedAdvice || r.AdviceLead != want.AdviceLead ||
 		r.PlaybookDigest != want.PlaybookDigest || !slices.Equal(r.PlaybookIDs, want.PlaybookIDs) ||
