@@ -312,6 +312,58 @@ func TestReadResultsReturnsEveryResultFileSortedByCase(t *testing.T) {
 	}
 }
 
+func recommending(option string) map[string]any {
+	return map[string]any{
+		"schema_version": "v1", "case_id": "case", "case_revision": "r1", "verdict": "recommend",
+		"recommended_option": option, "reason": "The criteria are met.", "confidence": "medium",
+	}
+}
+
+func TestReadResultsRejectsAFixedOptionResultThatContradictsItself(t *testing.T) {
+	withoutOption := recommending("")
+	delete(withoutOption, "recommended_option")
+	for name, value := range map[string]any{
+		"no advice":                 map[string]any{"status": "exact", "agreed": true, "chosen_option": "approve"},
+		"no recommended option":     map[string]any{"status": "exact", "agreed": false, "chosen_option": "approve", "advice": withoutOption},
+		"agreed but options differ": map[string]any{"status": "exact", "agreed": true, "chosen_option": "approve", "advice": recommending("hold")},
+		"disagreed but same option": map[string]any{"status": "exact", "agreed": false, "chosen_option": "approve", "advice": recommending("approve")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeResult(t, dir, "bad.result.json", value)
+			_, err := ReadResults(dir)
+			if err == nil || !strings.Contains(err.Error(), "bad.result.json") {
+				t.Fatalf("error %v, want one naming the file", err)
+			}
+			if strings.Contains(err.Error(), "approve") || strings.Contains(err.Error(), "hold") {
+				t.Errorf("error %q carries an option id", err)
+			}
+		})
+	}
+}
+
+func TestReadResultsAcceptsConsistentResultsOfEveryStatus(t *testing.T) {
+	dir := t.TempDir()
+	for name, value := range map[string]any{
+		"matched":            map[string]any{"status": "exact", "agreed": true, "chosen_option": "approve", "advice": recommending("approve")},
+		"differed":           map[string]any{"status": "exact", "agreed": false, "chosen_option": "approve", "advice": recommending("hold")},
+		"before-the-choice":  map[string]any{"status": "exact", "agreed": true},
+		"judged":             map[string]any{"status": "judged", "agreed": false, "judge_run_id": "run-judge"},
+		"abstained":          map[string]any{"status": "abstained", "chosen_option": "approve"},
+		"failed":             map[string]any{"status": "failed", "failure": "timeout", "chosen_option": "approve"},
+		"automatic":          map[string]any{"status": "not_scored", "source": "automatic", "chosen_option": "approve"},
+		"without-a-decision": map[string]any{"status": "not_scored"},
+	} {
+		writeResult(t, dir, name+".result.json", value)
+	}
+
+	results, err := ReadResults(dir)
+
+	if err != nil || len(results) != 8 {
+		t.Fatalf("read %d results, error %v", len(results), err)
+	}
+}
+
 func TestReadResultsRejectsResultsItCannotScore(t *testing.T) {
 	cases := map[string]any{
 		"unknown status":         map[string]any{"status": "probably"},

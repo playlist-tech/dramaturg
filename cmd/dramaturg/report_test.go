@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
+	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
@@ -149,7 +150,8 @@ func TestReportCountsDecisionsFasterThanTheMinimumWaitApart(t *testing.T) {
 	dir := t.TempDir()
 	agreed := true
 	for id, wait := range map[string]string{"considered": "1s", "rapid": "20ms"} {
-		result := backtest.Result{SchemaVersion: "v1", CaseID: id, DecisionKind: "plan_approval", Source: "human", HumanWait: wait, ChosenOption: "approve", Outcome: "clean", Status: backtest.StatusExact, Agreed: &agreed, RunID: "run-" + id}
+		result := backtest.Result{SchemaVersion: "v1", CaseID: id, DecisionKind: "plan_approval", Source: "human", HumanWait: wait, ChosenOption: "approve", Outcome: "clean", Status: backtest.StatusExact, Agreed: &agreed, RunID: "run-" + id,
+			Advice: &format.Advice{SchemaVersion: "v1", CaseID: id, CaseRevision: "r1", Verdict: format.VerdictRecommend, RecommendedOption: "approve", Reason: "The criteria are met.", Confidence: "medium"}}
 		data, err := json.Marshal(result)
 		if err != nil {
 			t.Fatal(err)
