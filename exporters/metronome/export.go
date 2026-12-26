@@ -50,6 +50,7 @@ type Options struct {
 	Workstream   string
 	AskedSince   string
 	DecidedSince string
+	RelatedItems bool
 	Redact       bool
 	Key          []byte
 	CodeHost     CodeHostOptions
@@ -617,7 +618,7 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 	if fetcher != nil {
 		chScope = fetcher.scope
 	}
-	outcome, err := replayHistoryWithPending(ordered, opts.Redact, chScope, dig)
+	outcome, err := replayHistoryWithPending(ordered, opts.Redact, opts.RelatedItems, chScope, dig)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -790,7 +791,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if fetcher != nil {
 		chScope = fetcher.scope
 	}
-	records, err := replayHistory(ordered, opts.Redact, chScope, dig)
+	records, err := replayHistory(ordered, opts.Redact, opts.RelatedItems, chScope, dig)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -1255,6 +1256,8 @@ type itemState struct {
 	pendingPlan         *pendingProposal
 	pendingAmend        *pendingProposal
 	waits               []trackedWaitInterval
+	lastSeq             int64
+	done                bool
 	terminalAtSeq       int64
 	lastApprovedPlanIdx int
 	decisionIndices     []int
@@ -1267,6 +1270,7 @@ type sliceState struct {
 	repo          string
 	notes         string
 	criteria      []string
+	afterItems    []string
 	status        string
 	branch        string
 	lastRunID     string
@@ -1326,15 +1330,15 @@ type replayOutcome struct {
 	pending  []pendingExportedRecord
 }
 
-func replayHistory(events []Event, redact bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
-	outcome, err := replayHistoryWithPending(events, redact, chScope, dig)
+func replayHistory(events []Event, redact, includeRelated bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
+	outcome, err := replayHistoryWithPending(events, redact, includeRelated, chScope, dig)
 	if err != nil {
 		return nil, err
 	}
 	return outcome.resolved, nil
 }
 
-func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope, dig digester) (*replayOutcome, error) {
+func replayHistoryWithPending(events []Event, redact, includeRelated bool, chScope codeHostScope, dig digester) (*replayOutcome, error) {
 	collectCodeHost := chScope.enabled()
 	workstreams := map[string]*workstreamState{}
 	items := map[string]*itemState{}
@@ -1347,6 +1351,13 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 	autoNoticeFlags := map[string]bool{}
 	resolvedAskIdx := map[string]int{}
 	var records []exportedRecord
+	var currentSeq int64
+
+	touchItem := func(it *itemState) {
+		if it != nil && currentSeq > it.lastSeq {
+			it.lastSeq = currentSeq
+		}
+	}
 
 	ensureWorkstream := func(name string) *workstreamState {
 		wsName := trimBlank(name)
@@ -1370,6 +1381,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 			items[id] = it
 		}
+		touchItem(it)
 		return it
 	}
 
@@ -1389,6 +1401,9 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			slicesByID[sliceID] = sl
 		} else if sl.itemID == "" && trimBlank(itemID) != "" {
 			sl.itemID = itemID
+		}
+		if sl.itemID != "" {
+			touchItem(items[sl.itemID])
 		}
 		return sl
 	}
@@ -1574,6 +1589,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 	}
 
 	for _, ev := range events {
+		currentSeq = ev.Seq
 		switch ev.Type {
 		case "workstream_created":
 			var p struct {
@@ -1759,6 +1775,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			it.rollout = p.Rollout
 			it.owner = p.Owner
 			it.status = "ready"
+			it.done = false
 			it.terminalAtSeq = 0
 			it.predictedTier = p.PredictedTier
 			it.tierDefaulted = p.TierDefaulted
@@ -1804,6 +1821,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 			if ev.Type == "item_restored" {
 				it.status = "ready"
+				it.done = false
 				it.terminalAtSeq = 0
 			}
 
@@ -1928,6 +1946,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
 				it.status = "shelved"
+				it.done = false
 				it.terminalAtSeq = ev.Seq
 			}
 
@@ -2173,6 +2192,8 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			if it == nil || !it.workstreamKnown {
 				return nil, fmt.Errorf("event seq %d (%s): missing item context for %q; export full /v1/events history", ev.Seq, ev.Type, p.ItemID)
 			}
+			touchItem(it)
+			it.done = false
 			kind := "plan"
 			questionPrefix := "Approve the proposed plan"
 			if ev.Type == "amend_proposed" {
@@ -2188,12 +2209,12 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			if askedOwner == "" {
 				askedOwner = trimBlank(it.owner)
 			}
-			evidence := buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, redact, dig)
+			evidence := buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, includeRelated, redact, dig)
 			var targets codeHostTargets
 			if collectCodeHost {
 				unredacted := evidence
 				if redact {
-					unredacted = buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, false, dig)
+					unredacted = buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, includeRelated, false, dig)
 				}
 				var targetItem *itemState
 				if kind == "amend" {
@@ -2244,6 +2265,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			if p.Revision != 0 && p.Revision != it.pendingPlan.seq {
 				continue
 			}
+			touchItem(it)
 			approvedSpecs := it.pendingPlan.slices
 			approvedDecs := applyDecisionOverrides(it.pendingPlan.decisions, p.Overrides)
 			idx, err := finalizeProposal(it, it.pendingPlan, "approve", ev.Seq, ev.At)
@@ -2283,6 +2305,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					sl.repo = approvedSpecs[i].Repo
 					sl.notes = approvedSpecs[i].Notes
 					sl.criteria = cleanList(approvedSpecs[i].Criteria)
+					sl.afterItems = cleanList(approvedSpecs[i].AfterItems)
 				}
 				slicesByID[sid] = sl
 			}
@@ -2295,6 +2318,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				if it := items[p.ItemID]; it != nil && len(it.approvedDecisions) > 0 {
+					touchItem(it)
 					for _, ov := range p.Overrides {
 						if ov.Decision >= 1 && ov.Decision <= len(it.approvedDecisions) && trimBlank(ov.Answer) != "" {
 							ans := trimBlank(ov.Answer)
@@ -2411,6 +2435,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			} else {
 				it.status = "planning"
 			}
+			it.done = false
 			if reason := trimBlank(p.Reason); reason != "" {
 				it.priorSendBacks = append(it.priorSendBacks, priorSendBack{
 					seq:    ev.Seq,
@@ -2435,6 +2460,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			if p.Revision != 0 && p.Revision != it.pendingAmend.seq {
 				continue
 			}
+			touchItem(it)
 			patchSpecs := it.pendingAmend.slices
 			if _, err := finalizeProposal(it, it.pendingAmend, "approve", ev.Seq, ev.At); err != nil {
 				return nil, err
@@ -2466,26 +2492,33 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			for _, spec := range patchSpecs {
 				if spec.Replaces > 0 && spec.Replaces <= len(it.sliceIDs) {
 					sid := it.sliceIDs[spec.Replaces-1]
+					var existingWaits []trackedWaitInterval
+					if prev := slicesByID[sid]; prev != nil {
+						existingWaits = prev.waits
+					}
 					slicesByID[sid] = &sliceState{
-						id:       sid,
-						itemID:   it.id,
-						status:   "queued",
-						title:    spec.Title,
-						repo:     spec.Repo,
-						notes:    spec.Notes,
-						criteria: cleanList(spec.Criteria),
+						id:         sid,
+						itemID:     it.id,
+						status:     "queued",
+						title:      spec.Title,
+						repo:       spec.Repo,
+						notes:      spec.Notes,
+						criteria:   cleanList(spec.Criteria),
+						afterItems: cleanList(spec.AfterItems),
+						waits:      existingWaits,
 					}
 				} else if spec.Replaces == 0 && appendedIdx < len(it.sliceIDs) {
 					sid := it.sliceIDs[appendedIdx]
 					appendedIdx++
 					slicesByID[sid] = &sliceState{
-						id:       sid,
-						itemID:   it.id,
-						status:   "queued",
-						title:    spec.Title,
-						repo:     spec.Repo,
-						notes:    spec.Notes,
-						criteria: cleanList(spec.Criteria),
+						id:         sid,
+						itemID:     it.id,
+						status:     "queued",
+						title:      spec.Title,
+						repo:       spec.Repo,
+						notes:      spec.Notes,
+						criteria:   cleanList(spec.Criteria),
+						afterItems: cleanList(spec.AfterItems),
 					}
 				}
 			}
@@ -2532,6 +2565,8 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					it.activePlanRunID = ""
 					it.activeRefineRunID = ""
 					it.pendingPlan = nil
+					touchItem(it)
+					it.done = false
 					if ev.Type == "plan_dropped" {
 						it.status = "dropped"
 						it.terminalAtSeq = ev.Seq
@@ -2548,6 +2583,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
 				if it := items[p.ItemID]; it != nil {
+					touchItem(it)
 					closeRun(it.lastRunID, runs)
 					closeRun(it.activePlanRunID, runs)
 					it.activePlanRunID = ""
@@ -3150,6 +3186,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 				if ev.Type == "planned_release_signed_off" {
 					for _, fin := range cleanList(p.Finished) {
 						it := ensureItem(fin)
+						it.done = true
 						it.terminalAtSeq = ev.Seq
 						closeRun(it.lastRunID, runs)
 						rel := ensureRelease(it, ev.Seq)
@@ -3264,12 +3301,12 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 
 			isRefine := it != nil && it.refinement != nil && it.refinement.flagID != "" && it.refinement.flagID == p.FlagID
 			stage := determineAskStage(it, sl, slicesByID, runs, askKind, isRefine)
-			askEvidence := buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, slicesByID, runs, p.Subject, ev.Seq, stage, redact, dig)
+			askEvidence := buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, items, slicesByID, runs, p.Subject, ev.Seq, stage, includeRelated, redact, dig)
 			var askTargets codeHostTargets
 			if collectCodeHost {
 				unredacted := askEvidence
 				if redact {
-					unredacted = buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, slicesByID, runs, p.Subject, ev.Seq, stage, false, dig)
+					unredacted = buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, items, slicesByID, runs, p.Subject, ev.Seq, stage, includeRelated, false, dig)
 				}
 				askTargets = snapshotCodeHostTargets(chScope, it, sl, slicesByID, nil, rawQuestion, unredacted)
 			}
@@ -3396,7 +3433,9 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				if it := items[p.ItemID]; it != nil {
+					touchItem(it)
 					it.status = "dropped"
+					it.done = false
 					it.terminalAtSeq = ev.Seq
 					closeRun(it.lastRunID, runs)
 					closeRun(it.activePlanRunID, runs)
@@ -3418,6 +3457,8 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					sl.status = "pr_open"
 					ensureSliceReview(sl, ev.Seq).status = "reopened"
 					if it := items[sl.itemID]; it != nil {
+						touchItem(it)
+						it.done = false
 						closeRun(it.lastRunID, runs)
 						if it.deploy != nil {
 							it.deploy.started = false
@@ -3442,6 +3483,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				it.done = false
 				closeRun(it.lastRunID, runs)
 				dp := ensureDeploy(it, ev.Seq)
 				dp.reverts++
@@ -3462,6 +3504,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				it.done = false
 				closeRun(it.lastRunID, runs)
 				if ev.Type == "deploy_fix_forward" {
 					dp := ensureDeploy(it, ev.Seq)
@@ -3500,6 +3543,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					dp.recordedDone = true
 					dp.started = false
 				} else if ev.Type == "item_done" {
+					it.done = true
 					it.terminalAtSeq = ev.Seq
 					if it.deploy != nil {
 						it.deploy.started = false
@@ -3581,12 +3625,12 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			if it.terminalAtSeq > 0 && prop.seq <= it.terminalAtSeq {
 				continue
 			}
-			evidence := buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, redact, dig)
+			evidence := buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, includeRelated, redact, dig)
 			var targets codeHostTargets
 			if collectCodeHost {
 				unredacted := evidence
 				if redact {
-					unredacted = buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, false, dig)
+					unredacted = buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, includeRelated, false, dig)
 				}
 				var targetItem *itemState
 				if prop.kind == "amend" {
@@ -3667,12 +3711,12 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 		}
 		stage := determineAskStage(it, sl, slicesByID, runs, open.askKind, open.isRefineFlag)
-		askEvidence := buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, slicesByID, runs, open.subject, open.seq, stage, redact, dig)
+		askEvidence := buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, items, slicesByID, runs, open.subject, open.seq, stage, includeRelated, redact, dig)
 		var askTargets codeHostTargets
 		if collectCodeHost {
 			unredacted := askEvidence
 			if redact {
-				unredacted = buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, slicesByID, runs, open.subject, open.seq, stage, false, dig)
+				unredacted = buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, items, slicesByID, runs, open.subject, open.seq, stage, includeRelated, false, dig)
 			}
 			askTargets = snapshotCodeHostTargets(chScope, it, sl, slicesByID, nil, open.rawQuestion, unredacted)
 		}
@@ -3720,7 +3764,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 	}, nil
 }
 
-func buildProposalEvidence(ws *workstreamState, it *itemState, slicesByID map[string]*sliceState, runs map[string]*runState, kind string, seq int64, specs []sliceSpecPayload, planDecisions []planDecisionPayload, redact bool, dig digester) []format.Evidence {
+func buildProposalEvidence(ws *workstreamState, it *itemState, items map[string]*itemState, slicesByID map[string]*sliceState, runs map[string]*runState, kind string, seq int64, specs []sliceSpecPayload, planDecisions []planDecisionPayload, includeRelated, redact bool, dig digester) []format.Evidence {
 	var evidence []format.Evidence
 	if ev, ok := buildItemRole(it, true, runs, redact, dig); ok {
 		evidence = append(evidence, ev)
@@ -3756,6 +3800,11 @@ func buildProposalEvidence(ws *workstreamState, it *itemState, slicesByID map[st
 	}
 	if ev, ok := buildHistoryRole(it, redact, dig); ok {
 		evidence = append(evidence, ev)
+	}
+	if includeRelated {
+		if ev, ok := buildRelatedItemsRole(it, nil, specs, items, slicesByID, seq, redact, dig); ok {
+			evidence = append(evidence, ev)
+		}
 	}
 	return evidence
 }
@@ -3889,7 +3938,7 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 	return stagePlan
 }
 
-func buildAskEvidence(ws *workstreamState, rawWorkstream string, it *itemState, sl *sliceState, slicesByID map[string]*sliceState, runs map[string]*runState, subject subjectPayload, seq int64, stage questionStage, redact bool, dig digester) []format.Evidence {
+func buildAskEvidence(ws *workstreamState, rawWorkstream string, it *itemState, sl *sliceState, items map[string]*itemState, slicesByID map[string]*sliceState, runs map[string]*runState, subject subjectPayload, seq int64, stage questionStage, includeRelated, redact bool, dig digester) []format.Evidence {
 	var evidence []format.Evidence
 	if ev, ok := buildItemRole(it, sl == nil, runs, redact, dig); ok {
 		evidence = append(evidence, ev)
@@ -3930,6 +3979,11 @@ func buildAskEvidence(ws *workstreamState, rawWorkstream string, it *itemState, 
 	}
 	if ev, ok := buildHistoryRole(it, redact, dig); ok {
 		evidence = append(evidence, ev)
+	}
+	if includeRelated {
+		if ev, ok := buildRelatedItemsRole(it, sl, nil, items, slicesByID, seq, redact, dig); ok {
+			evidence = append(evidence, ev)
+		}
 	}
 	if len(evidence) == 0 {
 		ref := fmt.Sprintf("urn:metronome:event:%d", seq)

@@ -509,6 +509,9 @@ func snapshotCodeHostTargets(scope codeHostScope, it *itemState, sl *sliceState,
 		freeTexts = append(freeTexts, rawQuestion)
 	}
 	for _, ev := range unredactedEvidence {
+		if ev.ID == EvidenceRelatedItems {
+			continue
+		}
 		freeTexts = append(freeTexts, ev.Ref, ev.Summary)
 	}
 	for _, txt := range freeTexts {
