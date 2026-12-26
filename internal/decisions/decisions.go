@@ -116,21 +116,15 @@ func (s Set) Lookup(c format.Case) (Decision, error) {
 		return Decision{}, ErrNotFound
 	}
 	if c.AskedAt != "" {
-		var elapsed time.Duration
-		if d.rawDecidedAt != "" {
-			var err error
-			elapsed, err = format.RFC3339Elapsed(c.AskedAt, d.rawDecidedAt)
-			if err != nil || elapsed < 0 {
-				return Decision{}, errors.New("decided_at must be at or after a valid asked_at")
-			}
-		} else {
-			asked, err := format.ParseRFC3339DateTime(c.AskedAt)
-			if err != nil || d.DecidedAt.Before(asked) {
-				return Decision{}, errors.New("decided_at must be at or after a valid asked_at")
-			}
-			elapsed = d.DecidedAt.Sub(asked)
+		order, err := format.CompareRFC3339(c.AskedAt, d.rawDecidedAt)
+		if err != nil || order > 0 {
+			return Decision{}, errors.New("decided_at must be at or after a valid asked_at")
 		}
 		if d.HumanWait != "" {
+			elapsed, err := format.RFC3339Elapsed(c.AskedAt, d.rawDecidedAt)
+			if err != nil {
+				return Decision{}, err
+			}
 			wait, err := time.ParseDuration(d.HumanWait)
 			if err != nil || wait > elapsed {
 				return Decision{}, errors.New("human_wait exceeds time from asked_at to decided_at")

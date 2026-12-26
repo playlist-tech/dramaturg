@@ -266,6 +266,8 @@ func TestDecisionsEnforceStrictRFC3339DateTimeOnDecidedAtAndAskedAt(t *testing.T
 	}
 
 	for _, invalidDecided := range []string{
+		"2026-03-14T23:59:60Z",
+		"2026-03-15T08:59:60+09:00",
 		"2026-03-14T16:25:00,5Z",
 		"2026-03-14T6:25:00Z",
 		"1990-12-31T23:58:60Z",
@@ -274,6 +276,37 @@ func TestDecisionsEnforceStrictRFC3339DateTimeOnDecidedAtAndAskedAt(t *testing.T
 		doc := []byte(`{"schema_version":"v1","decisions":[{"case_id":"c1","case_revision":"r1","source":"human","decided_at":"` + invalidDecided + `","answer":"ok"}]}`)
 		if _, err := decisions.Parse(doc); err == nil || !strings.Contains(err.Error(), "decided_at") {
 			t.Errorf("expected invalid RFC 3339 decided_at %q to fail on decided_at, got %v", invalidDecided, err)
+		}
+	}
+}
+
+func TestLookupChecksExactOrderAndWholeNanosecondsAvailableToWait(t *testing.T) {
+	for _, tt := range []struct {
+		asked, decided, wait, problem string
+	}{
+		{"2026-03-14T16:25:00.1234567899Z", "2026-03-14T16:25:00.1234567891Z", "0s", "decided_at"},
+		{"2026-03-14T16:25:00.1234567891Z", "2026-03-14T16:25:00.1234567899Z", "0s", ""},
+		{"2026-03-14T16:25:00.1234567891Z", "2026-03-14T17:25:00.12345678910+01:00", "0s", ""},
+		{"2026-03-14T16:25:00.9999999999Z", "2026-03-14T16:25:01Z", "1ns", "human_wait"},
+		{"2026-03-14T16:25:00.999999999Z", "2026-03-14T16:25:01Z", "1ns", ""},
+		{"2400-01-01T00:00:00Z", "1990-12-31T23:59:60Z", "0s", "decided_at"},
+		{"1990-12-31T23:59:60Z", "2400-01-01T00:00:00Z", "1s", ""},
+		{"1990-12-31T23:59:59Z", "1991-01-01T00:00:00Z", "2s", ""},
+		{"1990-12-31T23:59:59Z", "1991-01-01T00:00:00Z", "2001ms", "human_wait"},
+		{"1991-01-01T08:59:60+09:00", "1991-01-01T00:00:00Z", "1s", ""},
+		{"1991-01-01T00:00:00Z", "1990-12-31T23:59:59Z", "0s", "decided_at"},
+		{"1991-12-31T23:59:59Z", "1992-01-01T00:00:00Z", "2s", "human_wait"},
+	} {
+		record := strings.NewReplacer("2026-01-15T12:01:00Z", tt.decided, "1m", tt.wait).Replace(choice)
+		set, err := decisions.Parse(document(record))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := fixedCase()
+		c.AskedAt = tt.asked
+		_, err = set.Lookup(c)
+		if (err == nil) != (tt.problem == "") || (err != nil && !strings.Contains(err.Error(), tt.problem)) {
+			t.Errorf("ask %s, decision %s, wait %s: got %v, wanted error field %q", tt.asked, tt.decided, tt.wait, err, tt.problem)
 		}
 	}
 }

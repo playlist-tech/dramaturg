@@ -2,17 +2,23 @@ package format
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
 
 var errInvalidRFC3339 = errors.New("must be an RFC 3339 timestamp")
 
+var leapSecondDays = []int{
+	19720630, 19721231, 19731231, 19741231, 19751231, 19761231, 19771231, 19781231, 19791231,
+	19810630, 19820630, 19830630, 19850630, 19871231, 19891231, 19901231, 19920630, 19930630,
+	19940630, 19951231, 19970630, 19981231, 20051231, 20081231, 20120630, 20150630, 20161231,
+}
+
 type parsedInstant struct {
 	posix      time.Time
-	baseMinute time.Time
-	inLeapSec  bool
-	leapNanos  int
+	continuous time.Time
+	subnano    string
 }
 
 func ParseRFC3339DateTime(s string) (time.Time, error) {
@@ -32,32 +38,12 @@ func RFC3339Elapsed(start, end string) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	return elapsedBetween(a, b), nil
-}
-
-func elapsedBetween(a, b parsedInstant) time.Duration {
-	switch {
-	case !a.inLeapSec && !b.inLeapSec:
-		return b.posix.Sub(a.posix)
-	case !a.inLeapSec && b.inLeapSec:
-		nextMinute := b.baseMinute.Add(time.Minute)
-		if a.posix.Before(nextMinute) {
-			return nextMinute.Sub(a.posix) + time.Duration(b.leapNanos)
-		}
-		return -(a.posix.Sub(nextMinute) + (time.Second - time.Duration(b.leapNanos)))
-	case a.inLeapSec && !b.inLeapSec:
-		return -elapsedBetween(b, a)
-	default:
-		if a.baseMinute.Equal(b.baseMinute) {
-			return time.Duration(b.leapNanos - a.leapNanos)
-		}
-		if a.baseMinute.Before(b.baseMinute) {
-			nextA := a.baseMinute.Add(time.Minute)
-			nextB := b.baseMinute.Add(time.Minute)
-			return (time.Second - time.Duration(a.leapNanos)) + nextB.Sub(nextA) + time.Duration(b.leapNanos)
-		}
-		return -elapsedBetween(b, a)
+	if a.continuous.Before(b.continuous) && a.subnano > b.subnano {
+		a.continuous = a.continuous.Add(time.Nanosecond)
+	} else if b.continuous.Before(a.continuous) && b.subnano > a.subnano {
+		b.continuous = b.continuous.Add(time.Nanosecond)
 	}
+	return b.continuous.Sub(a.continuous), nil
 }
 
 func parseRFC3339Instant(s string) (parsedInstant, error) {
@@ -94,6 +80,7 @@ func parseRFC3339Instant(s string) (parsedInstant, error) {
 
 	pos := 19
 	nanos := 0
+	var subnano string
 	if pos < len(s) && s[pos] == '.' {
 		pos++
 		fracStart := pos
@@ -107,6 +94,9 @@ func parseRFC3339Instant(s string) (parsedInstant, error) {
 		}
 		if pos == fracStart {
 			return parsedInstant{}, errInvalidRFC3339
+		}
+		if pos-fracStart > 9 {
+			subnano = strings.TrimRight(s[fracStart+9:pos], "0")
 		}
 	}
 
@@ -134,23 +124,23 @@ func parseRFC3339Instant(s string) (parsedInstant, error) {
 		return parsedInstant{}, errInvalidRFC3339
 	}
 
-	baseMin := time.Date(year, time.Month(month), day, hour, minute, 0, 0, loc).UTC()
+	baseMin := time.Date(year, time.Month(month), day, hour, minute, 0, 0, loc)
+	utc := baseMin.UTC()
+	y, m, d := utc.Date()
+	prior, insertion := slices.BinarySearch(leapSecondDays, y*10000+int(m)*100+d)
+	instant := baseMin.Add(time.Duration(second)*time.Second + time.Duration(nanos))
+	parsed := parsedInstant{
+		posix:      instant,
+		continuous: instant.Add(time.Duration(prior) * time.Second),
+		subnano:    subnano,
+	}
 	if second == 60 {
-		if baseMin.Hour() != 23 || baseMin.Minute() != 59 {
+		if !insertion || utc.Hour() != 23 || utc.Minute() != 59 {
 			return parsedInstant{}, errInvalidRFC3339
 		}
-		return parsedInstant{
-			posix:      time.Date(year, time.Month(month), day, hour, minute, 59, 999999999, loc),
-			baseMinute: baseMin,
-			inLeapSec:  true,
-			leapNanos:  nanos,
-		}, nil
+		parsed.posix = baseMin.Add(time.Minute - time.Nanosecond)
 	}
-
-	return parsedInstant{
-		posix:      time.Date(year, time.Month(month), day, hour, minute, second, nanos, loc),
-		baseMinute: baseMin,
-	}, nil
+	return parsed, nil
 }
 
 func parseFixedDigits(s string) (int, bool) {
@@ -190,17 +180,8 @@ func CompareRFC3339(a, b string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if order := first.baseMinute.Compare(second.baseMinute); order != 0 {
+	if order := first.continuous.Compare(second.continuous); order != 0 {
 		return order, nil
 	}
-	return strings.Compare(secondWithinMinute(a), secondWithinMinute(b)), nil
-}
-
-func secondWithinMinute(s string) string {
-	part := s[17:]
-	part = part[:strings.IndexAny(part, "Zz+-")]
-	if whole, fraction, ok := strings.Cut(part, "."); ok {
-		return whole + strings.TrimRight(fraction, "0")
-	}
-	return part
+	return strings.Compare(first.subnano, second.subnano), nil
 }

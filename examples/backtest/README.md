@@ -134,6 +134,21 @@ The [schema](../../schemas/decisions.schema.json) describes one JSON object with
 - The optional `outcome` is `clean`, `reopened`, `reverted`, `rolled_back` or `unknown`.
   An omitted outcome means `unknown`.
 
+Replay compares instants using every fractional digit, after accounting for the UTC offset.
+A decision even a fraction of a nanosecond before the question is invalid. The available
+wait is the number of whole nanoseconds in the interval. Longer intervals saturate at
+the largest Go duration, so overflow cannot reverse their order.
+
+An interval from `1990-12-31T23:59:59Z` to `1991-01-01T00:00:00Z` allows a two-second
+wait. The extra second can also be written as `1991-01-01T08:59:60+09:00`. Replay accepts
+`:60` only in a recorded UTC insertion minute. Validation and elapsed time use the same
+offline table in [datetime.go](../../internal/format/datetime.go).
+
+To update the table, check the [IERS leap-second history](https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat).
+For each new one-second increase, append the preceding UTC date as `YYYYMMDD` in ascending
+order to `leapSecondDays`. Add a test spanning that midnight and an offset timestamp
+inside the insertion. The first row of the IERS table establishes the starting offset.
+
 Keep the decision file, scorer and later evidence outside the runner's working directory
 and access scope. A directory layout alone cannot restrict a process. Real decisions
 may contain private text. Keep them out of source control, prompts and telemetry.
