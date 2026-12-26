@@ -192,6 +192,10 @@ on its own, or with a `--results` directory that exists and holds no result file
 only the open questions and says that it has no agreement, wait or outcome figures. Without
 `--open`, an empty results directory is still an error.
 
+`pending` must be present, and may be an empty list: a snapshot without it is refused, so
+a missing list is never reported as nothing open. A decision kind that is not a plain token
+is shown as a digest, as it is for results.
+
 A question with no `asked_at` is counted in its group with its age not known. A question in
 the snapshot that already has a decision in the results is counted apart and left out. An
 open question is neither agreement nor disagreement, and its age is not time saved.

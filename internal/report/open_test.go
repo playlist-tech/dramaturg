@@ -117,6 +117,8 @@ func TestReadSnapshotIgnoresHostFieldsAndRefusesWhatItCannotCount(t *testing.T) 
 	bad := map[string]string{
 		"not JSON":               `{"as_of":`,
 		"no as_of":               `{"pending":[]}`,
+		"no pending list":        `{"as_of":"2026-04-10T12:00:00Z"}`,
+		"pending is null":        `{"as_of":"2026-04-10T12:00:00Z","pending":null}`,
 		"as_of is not a time":    `{"as_of":"today","pending":[]}`,
 		"no case identity":       `{"as_of":"2026-04-10T12:00:00Z","pending":[{"decision_kind":"plan_approval"}]}`,
 		"no decision kind":       `{"as_of":"2026-04-10T12:00:00Z","pending":[{"case_id":"c1","case_revision":"r1"}]}`,
@@ -133,7 +135,34 @@ func TestReadSnapshotIgnoresHostFieldsAndRefusesWhatItCannotCount(t *testing.T) 
 			}
 		})
 	}
+	empty, err := ReadSnapshot(write(t, `{"as_of":"2026-04-10T12:00:00Z","pending":[]}`))
+	if err != nil || len(empty.Pending) != 0 {
+		t.Errorf("an empty pending list: %+v, %v", empty, err)
+	}
 	if _, err := ReadSnapshot(filepath.Join(t.TempDir(), "absent.json")); err == nil {
 		t.Error("a missing snapshot was accepted")
+	}
+}
+
+func TestADecisionKindThatIsNotAPlainTokenIsShownAsADigest(t *testing.T) {
+	hostile := "plan` |\n| injected | 9 | 9 |\n\n# Heading"
+	snapshot := Snapshot{AsOf: "2026-04-10T12:00:00Z", Pending: []OpenQuestion{
+		openQuestion("c1", hostile, "2026-04-10T08:00:00Z", nil),
+		openQuestion("c2", hostile, "2026-04-10T09:00:00Z", nil),
+		openQuestion("c3", "plan_approval", "2026-04-10T09:00:00Z", nil),
+	}}
+
+	report := BuildWith(nil, nil, Options{MinCases: 1, Open: &snapshot})
+
+	kinds := report.Open.Kinds
+	if len(kinds) != 2 || kinds[0].DecisionKind != "plan_approval" || !strings.HasPrefix(kinds[1].DecisionKind, "sha256:") || kinds[1].NotHeld != 2 {
+		t.Fatalf("kinds %+v", kinds)
+	}
+	markdown := string(Markdown(report))
+	if strings.Contains(markdown, "injected") || strings.Contains(markdown, "# Heading") {
+		t.Errorf("the host's text reached the report:\n%s", markdown)
+	}
+	if !strings.Contains(markdown, "| `"+kinds[1].DecisionKind+"` | 0 | 2 |") {
+		t.Errorf("no row for the digest:\n%s", markdown)
 	}
 }

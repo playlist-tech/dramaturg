@@ -12,6 +12,7 @@ import (
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
 	"github.com/playlist-tech/dramaturg/internal/format"
+	"github.com/playlist-tech/dramaturg/internal/record"
 )
 
 type Snapshot struct {
@@ -79,6 +80,9 @@ func (s Snapshot) check() error {
 	if _, err := format.ParseRFC3339DateTime(s.AsOf); err != nil {
 		return errors.New("open questions snapshot: as_of is not an RFC 3339 time")
 	}
+	if s.Pending == nil {
+		return errors.New("open questions snapshot: pending must be a list, which may be empty")
+	}
 	seen := map[[3]string]bool{}
 	for i, q := range s.Pending {
 		if strings.TrimSpace(q.CaseID) == "" || strings.TrimSpace(q.CaseRevision) == "" || strings.TrimSpace(q.DecisionKind) == "" {
@@ -128,10 +132,11 @@ func openQuestions(snapshot Snapshot, results []backtest.Result) *Open {
 			continue
 		}
 		open.Total++
-		kind := kinds[q.DecisionKind]
+		name := record.Token(q.DecisionKind)
+		kind := kinds[name]
 		if kind == nil {
-			kind = &OpenKind{DecisionKind: q.DecisionKind}
-			kinds[q.DecisionKind] = kind
+			kind = &OpenKind{DecisionKind: name}
+			kinds[name] = kind
 		}
 		group, ages, count := &open.NotHeld, &otherAges, &kind.NotHeld
 		if q.held(snapshot.AsOf) {
