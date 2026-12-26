@@ -183,7 +183,11 @@ go run ./cmd/dramaturg-metronome-export \
   to catch a change of owner even if no second assessment ran.
 - Pass `--asked-since RFC3339` (`Options.AskedSince`) on both `--pending` polls and later
   resolved (`--decisions-out`) exports to bound the cohort to questions asked at or after the
-  pilot start timestamp (`asked_at >= asked_since`). The exporter still replays full tracker
-  history from `seq 1` so pre-pilot item context, workstream settings, approved plans, prior
-  history and post-decision outcomes remain intact on in-cohort cases while excluding pre-pilot
-  decisions from the scoring denominator and skipping pre-pilot code-host HTTP requests.
+  pilot start timestamp (`asked_at >= asked_since`), or pass `--decided-since RFC3339`
+  (`Options.DecidedSince`) on resolved (`--decisions-out`) exports when a pilot begins with
+  already-open questions so the scored cohort includes every decision made at or after the pilot
+  start (`decided_at >= decided_since`). Both flags compose when set together, and both still
+  replay full tracker history from `seq 1` so pre-pilot item context, workstream settings,
+  approved plans, prior history and post-decision outcomes remain intact on in-cohort cases while
+  excluding pre-pilot decisions from the scoring denominator and skipping pre-pilot code-host
+  HTTP requests.

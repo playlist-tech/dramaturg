@@ -47,11 +47,12 @@ type Event struct {
 }
 
 type Options struct {
-	Workstream string
-	AskedSince string
-	Redact     bool
-	Key        []byte
-	CodeHost   CodeHostOptions
+	Workstream   string
+	AskedSince   string
+	DecidedSince string
+	Redact       bool
+	Key          []byte
+	CodeHost     CodeHostOptions
 }
 
 type HTTPRequest struct {
@@ -152,6 +153,28 @@ func matchesAskedSince(askedAt, askedSince string) (bool, error) {
 	return cmp >= 0, nil
 }
 
+func ValidateDecidedSince(raw string) error {
+	trimmed := trimBlank(raw)
+	if trimmed == "" {
+		return errors.New("invalid --decided-since timestamp; expected RFC 3339 date-time")
+	}
+	if _, err := format.ParseRFC3339DateTime(trimmed); err != nil {
+		return errors.New("invalid --decided-since timestamp; expected RFC 3339 date-time")
+	}
+	return nil
+}
+
+func matchesDecidedSince(decidedAt time.Time, decidedSince string) (bool, error) {
+	if decidedSince == "" {
+		return true, nil
+	}
+	cmp, err := format.CompareRFC3339(decidedAt.UTC().Format(time.RFC3339Nano), decidedSince)
+	if err != nil {
+		return false, fmt.Errorf("compare decided_at against --decided-since: %w", err)
+	}
+	return cmp >= 0, nil
+}
+
 type Summary struct {
 	EventsRead            int `json:"events_read"`
 	CasesWritten          int `json:"cases_written"`
@@ -169,6 +192,11 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 	}
 	if trimBlank(req.Options.AskedSince) != "" {
 		if err := ValidateAskedSince(req.Options.AskedSince); err != nil {
+			return Summary{}, err
+		}
+	}
+	if trimBlank(req.Options.DecidedSince) != "" {
+		if err := ValidateDecidedSince(req.Options.DecidedSince); err != nil {
 			return Summary{}, err
 		}
 	}
@@ -196,6 +224,9 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, manifestPath string) (Summary, error) {
 	if err := checkPendingOutputPaths(casesDir, manifestPath); err != nil {
 		return Summary{}, err
+	}
+	if trimBlank(req.Options.DecidedSince) != "" {
+		return Summary{}, errors.New("--decided-since cannot be combined with --pending")
 	}
 	if trimBlank(req.Options.AsOf) != "" {
 		if err := ValidatePendingAsOf(req.Options.AsOf); err != nil {
@@ -494,6 +525,11 @@ func ExportEventsContext(ctx context.Context, events []Event, opts Options, case
 			return Summary{}, err
 		}
 	}
+	if trimBlank(opts.DecidedSince) != "" {
+		if err := ValidateDecidedSince(opts.DecidedSince); err != nil {
+			return Summary{}, err
+		}
+	}
 	var fetcher *codeHostFetcher
 	if opts.CodeHost.Enabled {
 		var err error
@@ -512,6 +548,9 @@ func ExportPendingEvents(events []Event, opts PendingOptions, casesDir, manifest
 func ExportPendingEventsContext(ctx context.Context, events []Event, opts PendingOptions, casesDir, manifestPath string) (Summary, error) {
 	if err := checkPendingOutputPaths(casesDir, manifestPath); err != nil {
 		return Summary{}, err
+	}
+	if trimBlank(opts.DecidedSince) != "" {
+		return Summary{}, errors.New("--decided-since cannot be combined with --pending")
 	}
 	if trimBlank(opts.AsOf) != "" {
 		if err := ValidatePendingAsOf(opts.AsOf); err != nil {
@@ -533,6 +572,9 @@ func ExportPendingEventsContext(ctx context.Context, events []Event, opts Pendin
 }
 
 func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts PendingOptions, fetcher *codeHostFetcher, casesDir, manifestPath string) (Summary, error) {
+	if trimBlank(opts.DecidedSince) != "" {
+		return Summary{}, errors.New("--decided-since cannot be combined with --pending")
+	}
 	ordered, err := normalizeEvents(events)
 	if err != nil {
 		return Summary{}, err
@@ -746,6 +788,12 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 			return Summary{}, err
 		}
 	}
+	decidedSince := trimBlank(opts.DecidedSince)
+	if decidedSince != "" {
+		if err := ValidateDecidedSince(decidedSince); err != nil {
+			return Summary{}, err
+		}
+	}
 
 	filterWorkstream := trimBlank(opts.Workstream)
 	var selected []exportedRecord
@@ -754,11 +802,18 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		if filterWorkstream != "" && rec.rawWorkstream != filterWorkstream {
 			continue
 		}
-		keep, err := matchesAskedSince(rec.caseDoc.AskedAt, askedSince)
+		keepAsked, err := matchesAskedSince(rec.caseDoc.AskedAt, askedSince)
 		if err != nil {
 			return Summary{}, err
 		}
-		if !keep {
+		if !keepAsked {
+			continue
+		}
+		keepDecided, err := matchesDecidedSince(rec.decision.DecidedAt, decidedSince)
+		if err != nil {
+			return Summary{}, err
+		}
+		if !keepDecided {
 			continue
 		}
 		if fetcher != nil {
