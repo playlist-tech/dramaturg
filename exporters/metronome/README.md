@@ -58,6 +58,7 @@ built-in default when unoverridden, and oversized summaries end with an explicit
 | `deploy` | Latest deploy verdict, build, summary, adapter ask, failure repeat count, evidence links and suggested follow-ups |
 | `release` | Latest release report outcome, summary, failure reason, evidence link and planned-release status |
 | `history` | Prior plan/amend/refine send-backs and prior answered asks recorded strictly before the ask |
+| `related-items` | Opt-in (`--related-items`): bounded same-workstream sibling items linked by explicit structured edges (`after`, `slice_after`, `depended_on_by`, `shared_pr`, `shared_ref`, `shared_label`, `shared_repo`) as of the question cutoff, with link-source attribution and explicit gaps |
 | `code-host` | Opt-in (`--github` / `--github-api`): referenced issue/PR comments and reviews created and unedited as of `asked_at`, pre-question PR merge commits, and commit-containment (`compare`) results |
 
 ## Opt-in as-of code-host evidence
@@ -195,3 +196,11 @@ go run ./cmd/dramaturg-metronome-export \
   approved plans, prior history and post-decision outcomes remain intact on in-cohort cases while
   excluding pre-pilot decisions from the scoring denominator and skipping pre-pilot code-host
   HTTP requests.
+- Pass `--related-items` (`Options.RelatedItems`, default off so existing exports and recorded
+  attachment `case_digest` values remain unchanged unless enabled) to include a bounded
+  `related-items` evidence role summarizing up to 5 same-workstream sibling items connected via
+  explicit structured links (`after`, `slice_after`, `depended_on_by`, `shared_pr`,
+  `shared_ref`, `shared_label`, `shared_repo`) as of the question's cutoff — never from fuzzy
+  title/text similarity, later events or other workstreams — along with each link's source and
+  any gaps (unresolved or cross-workstream dependencies, omitted lower-ranked candidates,
+  truncated summaries, or siblings without an approved plan yet).

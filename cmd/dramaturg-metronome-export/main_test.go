@@ -685,3 +685,53 @@ func TestCLIDecidedSinceValidatesBeforeNetworkAndCoversAlreadyOpenPilotQuestions
 		t.Fatalf("expected only ask-F_ALREADY_OPEN-seq-4.case.json, got %v (err=%v)", entries, err)
 	}
 }
+
+func TestCLIRelatedItemsFlagIsOptInDefaultOff(t *testing.T) {
+	eventsPath := filepath.Join(t.TempDir(), "events.json")
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "item_added", "at": "2026-02-15T08:00:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I_SIB", "ref": "acme/api#1", "title": "Upstream contract", "labels": []string{"wave-1"}, "owner": "pat@example.com",
+		}},
+		{"seq": 2, "id": "E2", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I_CUR", "ref": "acme/web#2", "title": "Web client", "after": []string{"acme/api#1"}, "labels": []string{"wave-1"}, "owner": "pat@example.com",
+		}},
+		{"seq": 3, "id": "E3", "type": "flag_raised", "at": "2026-02-15T08:05:00Z", "data": map[string]any{
+			"flag_id": "F_CUR", "subject": map[string]any{"kind": "item", "id": "I_CUR"},
+			"ask": "answer", "question": "Ready to proceed?", "owner": "pat@example.com",
+		}},
+	}
+	rawEvents, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, rawEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(string) (string, bool) { return "", false }
+
+	offCases := filepath.Join(t.TempDir(), "off-cases")
+	var out1, err1 bytes.Buffer
+	if code := run([]string{"--events", eventsPath, "--pending", "--cases-dir", offCases}, lookup, &out1, &err1); code != 0 {
+		t.Fatalf("default pending export failed: exit %d stderr=%q", code, err1.String())
+	}
+	offBytes, err := os.ReadFile(filepath.Join(offCases, "ask-F_CUR-seq-3.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(offBytes), `"related-items"`) {
+		t.Fatalf("expected related-items omitted by default:\n%s", string(offBytes))
+	}
+
+	onCases := filepath.Join(t.TempDir(), "on-cases")
+	var out2, err2 bytes.Buffer
+	if code := run([]string{"--events", eventsPath, "--pending", "--related-items", "--cases-dir", onCases}, lookup, &out2, &err2); code != 0 {
+		t.Fatalf("--related-items pending export failed: exit %d stderr=%q", code, err2.String())
+	}
+	onBytes, err := os.ReadFile(filepath.Join(onCases, "ask-F_CUR-seq-3.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(onBytes), `"related-items"`) || !strings.Contains(string(onBytes), "after:acme/api#1") {
+		t.Fatalf("expected related-items with explicit after link when --related-items is passed:\n%s", string(onBytes))
+	}
+}

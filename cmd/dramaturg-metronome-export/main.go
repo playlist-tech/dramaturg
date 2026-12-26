@@ -17,10 +17,10 @@ import (
 )
 
 const usageText = `usage:
-  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
-  dramaturg-metronome-export --url URL --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --url URL --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
 `
 
 const defaultExportTimeout = 2 * time.Minute
@@ -51,7 +51,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	var baseURL, eventsFile, casesDir, decisionsOut, pendingOut, asOf, askedSince, decidedSince, workstream, tokenEnv, keyEnv string
 	var githubAPI, githubTokenEnv string
 	var githubRepos, githubRepoAliases stringSliceFlag
-	var pending, githubEnabled, redact, allowInsecureHTTP bool
+	var pending, relatedItems, githubEnabled, redact, allowInsecureHTTP bool
 	var timeout, githubTimeout, githubTotalTimeout time.Duration
 	var pageSize int
 
@@ -64,6 +64,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.StringVar(&asOf, "as-of", "", "optional RFC 3339 snapshot cutoff timestamp when --pending is set")
 	fs.StringVar(&askedSince, "asked-since", "", "optional RFC 3339 lower bound on case asked_at timestamp")
 	fs.StringVar(&decidedSince, "decided-since", "", "optional RFC 3339 lower bound on resolved decision decided_at timestamp")
+	fs.BoolVar(&relatedItems, "related-items", false, "include bounded same-workstream sibling item evidence from explicit structured links")
 	fs.StringVar(&workstream, "workstream", "", "optional workstream name filter")
 	fs.StringVar(&tokenEnv, "token-env", metronome.DefaultTokenVariable, "environment variable holding the Metronome read token")
 	fs.BoolVar(&githubEnabled, "github", false, "read as-of pull request, issue and commit-ancestry evidence from the code host (requires --github-repo)")
@@ -221,6 +222,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		Workstream:   strings.TrimSpace(workstream),
 		AskedSince:   strings.TrimSpace(askedSince),
 		DecidedSince: strings.TrimSpace(decidedSince),
+		RelatedItems: relatedItems,
 		Redact:       redact,
 		Key:          hmacKey,
 		CodeHost:     codeHostOpts,

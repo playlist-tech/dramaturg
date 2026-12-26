@@ -12,16 +12,17 @@ import (
 )
 
 const (
-	EvidenceItem       = "item"
-	EvidenceTierPolicy = "tier-policy"
-	EvidenceRefinement = "refinement"
-	EvidenceProposal   = "proposal"
-	EvidencePlan       = "plan"
-	EvidenceSlice      = "slice"
-	EvidenceReview     = "review"
-	EvidenceDeploy     = "deploy"
-	EvidenceRelease    = "release"
-	EvidenceHistory    = "history"
+	EvidenceItem         = "item"
+	EvidenceTierPolicy   = "tier-policy"
+	EvidenceRefinement   = "refinement"
+	EvidenceProposal     = "proposal"
+	EvidencePlan         = "plan"
+	EvidenceSlice        = "slice"
+	EvidenceReview       = "review"
+	EvidenceDeploy       = "deploy"
+	EvidenceRelease      = "release"
+	EvidenceHistory      = "history"
+	EvidenceRelatedItems = "related-items"
 
 	maxEvidenceSummaryBytes = 64 << 10
 )
