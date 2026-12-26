@@ -113,13 +113,14 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "rule"],
+        "required": ["id", "rule", "scope"],
         "properties": {
           "id": {
             "type": "string",
             "minLength": 1,
             "pattern": "\\S"
           },
+          "approved_at": {"type": "string", "format": "date-time"},
           "rule": {
             "type": "string",
             "minLength": 1,

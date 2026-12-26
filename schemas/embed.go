@@ -10,3 +10,6 @@ var AdviceSchemaJSON []byte
 
 //go:embed decisions.schema.json
 var DecisionsSchemaJSON []byte
+
+//go:embed playbook.schema.json
+var PlaybookSchemaJSON []byte

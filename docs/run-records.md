@@ -49,6 +49,8 @@ always stores a digest of that id.
 | `case_schema_version` | Format version of the case. |
 | `advice_schema_version` | Format version of the advice. |
 | `contract_digest` | Digest of the instructions and advice schema sent to the runner. It changes when the prompt contract changes. |
+| `counterfactual` | True for every call in a policy simulation, including comparisons. |
+| `playbook_ids` | Applied rule IDs in prompt order, sanitized like case IDs. Omitted if the list would push the record over the 1 MiB reader limit. |
 | `playbook_digest` | Digest of the playbook entries in the case. Absent when the case has none. |
 | `runner_label` | The name you gave the runner with `--runner-label`. |
 | `runner_invoked` | Whether the runner was started. |

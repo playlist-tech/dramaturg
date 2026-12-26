@@ -115,6 +115,9 @@ func TestRecordHoldsOnlyTheDocumentedFields(t *testing.T) {
 		if !strings.Contains(string(documented), "`"+name+"`") {
 			t.Errorf("field %s is not described in docs/run-records.md", name)
 		}
+		if name == "playbook_ids" && field.Type == reflect.TypeOf([]string{}) {
+			continue
+		}
 		if !slices.Contains(kinds, field.Type.Kind()) {
 			t.Errorf("field %s has kind %s; a record holds only identifiers, categories, flags and numbers", name, field.Type.Kind())
 		}
@@ -221,5 +224,30 @@ func TestAdviceIDIsNeverStoredAsWritten(t *testing.T) {
 		if !strings.HasPrefix(written, "sha256:") || len(written) != len("sha256:")+32 || strings.Contains(written, "approve") {
 			t.Errorf("advice_id stored as %q", written)
 		}
+	}
+}
+
+func TestPlaybookIDsAreSanitizedAndKeepRunLinesReadable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs.jsonl")
+	ids := []string{"team-rule", "owner@example.com"}
+	if err := Append(path, Run{PlaybookIDs: ids}); err != nil {
+		t.Fatal(err)
+	}
+	if ids[1] != "owner@example.com" {
+		t.Fatal("modified caller's ids")
+	}
+	many := make([]string, 10000)
+	for i := range many {
+		many[i] = strings.Repeat("x", 120)
+	}
+	if err := Append(path, Run{PlaybookIDs: many, PlaybookDigest: "digest"}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := Read(path)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("read: %v", err)
+	}
+	if !slices.Equal(runs[0].PlaybookIDs, []string{"team-rule", Opaque(ids[1])}) || runs[1].PlaybookDigest != "digest" || len(runs[1].PlaybookIDs) > 0 {
+		t.Fatal("incorrect playbook identity")
 	}
 }

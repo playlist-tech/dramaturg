@@ -44,9 +44,10 @@ type Evidence struct {
 }
 
 type PlaybookEntry struct {
-	ID    string `json:"id"`
-	Rule  string `json:"rule"`
-	Scope string `json:"scope,omitempty"`
+	ApprovedAt string `json:"approved_at,omitempty"`
+	ID         string `json:"id"`
+	Rule       string `json:"rule"`
+	Scope      string `json:"scope"`
 }
 
 type Advice struct {

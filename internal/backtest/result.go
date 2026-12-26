@@ -13,22 +13,25 @@ const (
 )
 
 type Result struct {
-	SchemaVersion string         `json:"schema_version"`
-	InputDigest   string         `json:"input_digest"`
-	CaseID        string         `json:"case_id,omitempty"`
-	CaseRevision  string         `json:"case_revision,omitempty"`
-	Scope         string         `json:"scope,omitempty"`
-	DecisionKind  string         `json:"decision_kind,omitempty"`
-	BlockerKey    string         `json:"blocker_key,omitempty"`
-	Source        string         `json:"source,omitempty"`
-	HumanWait     string         `json:"human_wait,omitempty"`
-	ChosenOption  string         `json:"chosen_option,omitempty"`
-	Outcome       string         `json:"outcome"`
-	Status        string         `json:"status"`
-	Agreed        *bool          `json:"agreed,omitempty"`
-	Failure       string         `json:"failure,omitempty"`
-	DurationMS    int64          `json:"duration_ms"`
-	RunID         string         `json:"run_id,omitempty"`
-	JudgeRunID    string         `json:"judge_run_id,omitempty"`
-	Advice        *format.Advice `json:"advice,omitempty"`
+	SchemaVersion  string         `json:"schema_version"`
+	Counterfactual bool           `json:"counterfactual,omitempty"`
+	PlaybookIDs    []string       `json:"playbook_ids,omitempty"`
+	PlaybookDigest string         `json:"playbook_digest,omitempty"`
+	InputDigest    string         `json:"input_digest"`
+	CaseID         string         `json:"case_id,omitempty"`
+	CaseRevision   string         `json:"case_revision,omitempty"`
+	Scope          string         `json:"scope,omitempty"`
+	DecisionKind   string         `json:"decision_kind,omitempty"`
+	BlockerKey     string         `json:"blocker_key,omitempty"`
+	Source         string         `json:"source,omitempty"`
+	HumanWait      string         `json:"human_wait,omitempty"`
+	ChosenOption   string         `json:"chosen_option,omitempty"`
+	Outcome        string         `json:"outcome"`
+	Status         string         `json:"status"`
+	Agreed         *bool          `json:"agreed,omitempty"`
+	Failure        string         `json:"failure,omitempty"`
+	DurationMS     int64          `json:"duration_ms"`
+	RunID          string         `json:"run_id,omitempty"`
+	JudgeRunID     string         `json:"judge_run_id,omitempty"`
+	Advice         *format.Advice `json:"advice,omitempty"`
 }

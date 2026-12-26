@@ -14,7 +14,11 @@ const (
 
 func Markdown(report Report) []byte {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Backtest report\n\n%s.\n\n", plural(report.Cases, "case"))
+	if report.Counterfactual {
+		fmt.Fprintf(&b, "# Counterfactual policy simulation\n\n%s. These comparisons simulate a new policy on past decisions. They cannot measure historical agreement.\n\n", plural(report.Cases, "case"))
+	} else {
+		fmt.Fprintf(&b, "# Backtest report\n\n%s.\n\n", plural(report.Cases, "case"))
+	}
 
 	b.WriteString("## Agreement by decision kind\n\n")
 	fmt.Fprintf(&b, "Every rate is a share of all the cases of that kind. A kind with fewer than %d cases is shown as not enough data.\n\n", report.MinCases)
