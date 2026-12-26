@@ -508,3 +508,153 @@ func TestExportPendingHTTPAndOpenAmendRefineAndSliceDropLifecycles(t *testing.T)
 		t.Fatalf("expected flag-level reassignment on F_AMEND to update AskedPersonID")
 	}
 }
+
+func TestPendingPreservesHistoricalPostDropAnswersAndIncludesReopenedPostDoneAsks(t *testing.T) {
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "E1", Type: "item_added", At: ts("2026-04-10T10:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I1", "title": "Completed then reopened", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 2, ID: "E2", Type: "plan_proposed", At: ts("2026-04-10T10:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "slices": []map[string]any{{"title": "S1", "repo": "acme/service"}, {"title": "S2", "repo": "acme/service"}},
+			}),
+		},
+		{
+			Seq: 3, ID: "E3", Type: "plan_approved", At: ts("2026-04-10T10:01:10Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "revision": 2, "confirmed_tier": 2, "slice_ids": []string{"I1.1", "I1.2"},
+			}),
+		},
+		{
+			Seq: 4, ID: "E4", Type: "flag_raised", At: ts("2026-04-10T10:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_SLICE_LATE_ANSWER", "subject": map[string]any{"kind": "slice", "id": "I1.2"},
+				"ask": "answer", "question": "Question before slice drop?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 5, ID: "E5", Type: "slice_dropped", At: ts("2026-04-10T10:02:30Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I1.2", "reason": "deferred"}),
+		},
+		{
+			Seq: 6, ID: "E6", Type: "flag_raised", At: ts("2026-04-10T10:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_PRE_DONE_LATE_ANSWER", "subject": map[string]any{"kind": "item", "id": "I1"},
+				"ask": "answer", "question": "Question before item_done?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 7, ID: "E7", Type: "item_done", At: ts("2026-04-10T10:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I1"}),
+		},
+		{
+			Seq: 8, ID: "E8", Type: "item_added", At: ts("2026-04-10T10:04:10Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I2", "title": "Dropped item with late answer", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 9, ID: "E9", Type: "flag_raised", At: ts("2026-04-10T10:04:20Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_DROPPED_LATE_ANSWER", "subject": map[string]any{"kind": "item", "id": "I2"},
+				"ask": "answer", "question": "Question before item_dropped?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 10, ID: "E10", Type: "item_dropped", At: ts("2026-04-10T10:04:30Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I2"}),
+		},
+	}
+
+	atTerminalDir := t.TempDir()
+	sumAtTerminal, err := metronome.ExportPendingEvents(events, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme"},
+	}, filepath.Join(atTerminalDir, "cases"), filepath.Join(atTerminalDir, "pending.json"))
+	if err != nil {
+		t.Fatalf("pending export at terminal state failed: %v", err)
+	}
+	if sumAtTerminal.CasesWritten != 0 {
+		t.Fatalf("expected 0 pending asks immediately after slice_dropped/item_done/item_dropped, got %+v", sumAtTerminal)
+	}
+
+	afterLateAnswersAndReopen := append(append([]metronome.Event{}, events...),
+		metronome.Event{
+			Seq: 11, ID: "E11", Type: "flag_resolved", At: ts("2026-04-10T10:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_SLICE_LATE_ANSWER", "answer": "Answered after slice drop", "resolution": "answered",
+			}),
+		},
+		metronome.Event{
+			Seq: 12, ID: "E12", Type: "flag_resolved", At: ts("2026-04-10T10:05:10Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_PRE_DONE_LATE_ANSWER", "answer": "Answered after item done", "resolution": "answered",
+			}),
+		},
+		metronome.Event{
+			Seq: 13, ID: "E13", Type: "flag_resolved", At: ts("2026-04-10T10:05:20Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_DROPPED_LATE_ANSWER", "answer": "Answered after item drop", "resolution": "answered",
+			}),
+		},
+		metronome.Event{
+			Seq: 14, ID: "E14", Type: "deploy_revert", At: ts("2026-04-10T10:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I1"}),
+		},
+		metronome.Event{
+			Seq: 15, ID: "E15", Type: "pr_reopened", At: ts("2026-04-10T10:06:10Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I1.1"}),
+		},
+		metronome.Event{
+			Seq: 16, ID: "E16", Type: "flag_raised", At: ts("2026-04-10T10:06:20Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_REOPENED_DECIDE", "subject": map[string]any{"kind": "item", "id": "I1"},
+				"ask": "decide", "question": "Revert or fix-forward reopened I1?", "owner": "pat@example.com",
+			}),
+		},
+		metronome.Event{
+			Seq: 17, ID: "E17", Type: "amend_proposed", At: ts("2026-04-10T10:06:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I1", "approver": "pat@example.com",
+				"slices": []map[string]any{{"title": "Hotfix slice", "repo": "acme/service"}},
+			}),
+		},
+	)
+
+	resolvedDir := t.TempDir()
+	resolvedSum, err := metronome.ExportEvents(afterLateAnswersAndReopen, metronome.Options{
+		Workstream: "acme",
+	}, filepath.Join(resolvedDir, "cases"), filepath.Join(resolvedDir, "decisions.json"))
+	if err != nil {
+		t.Fatalf("resolved export failed: %v", err)
+	}
+	if resolvedSum.DecisionsWritten != 4 {
+		t.Fatalf("expected all 4 answered decisions (1 plan + 3 post-drop/post-done answers) preserved in --decisions-out, got %+v", resolvedSum)
+	}
+
+	reopenedPendingDir := t.TempDir()
+	reopenedManifestPath := filepath.Join(reopenedPendingDir, "pending.json")
+	reopenedSum, err := metronome.ExportPendingEvents(afterLateAnswersAndReopen, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme"},
+	}, filepath.Join(reopenedPendingDir, "cases"), reopenedManifestPath)
+	if err != nil {
+		t.Fatalf("reopened pending export failed: %v", err)
+	}
+	if reopenedSum.CasesWritten != 2 {
+		t.Fatalf("expected both reopened flag and reopened amendment exported in --pending, got %+v", reopenedSum)
+	}
+	rawM, err := os.ReadFile(reopenedManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m metronome.PendingManifest
+	if err := json.Unmarshal(rawM, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Pending[0].CaseID != "ask-F_REOPENED_DECIDE" || m.Pending[1].CaseID != "amend-I1" {
+		t.Fatalf("unexpected reopened pending entries: %+v", m.Pending)
+	}
+}

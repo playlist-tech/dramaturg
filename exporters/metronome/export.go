@@ -970,6 +970,7 @@ type itemState struct {
 	priorAsks           []priorAnsweredAsk
 	pendingPlan         *pendingProposal
 	pendingAmend        *pendingProposal
+	terminalAtSeq       int64
 	lastApprovedPlanIdx int
 	decisionIndices     []int
 }
@@ -986,6 +987,7 @@ type sliceState struct {
 	lastRunID     string
 	parkedHeld    bool
 	droppedReason string
+	droppedAtSeq  int64
 	review        *sliceReviewState
 }
 
@@ -1444,6 +1446,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			it.rollout = p.Rollout
 			it.owner = p.Owner
 			it.status = "ready"
+			it.terminalAtSeq = 0
 			it.predictedTier = p.PredictedTier
 			it.tierDefaulted = p.TierDefaulted
 
@@ -1488,6 +1491,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			}
 			if ev.Type == "item_restored" {
 				it.status = "ready"
+				it.terminalAtSeq = 0
 			}
 
 		case "item_prs_observed":
@@ -1609,7 +1613,9 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 				ItemID string `json:"item_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
-				ensureItem(p.ItemID).status = "shelved"
+				it := ensureItem(p.ItemID)
+				it.status = "shelved"
+				it.terminalAtSeq = ev.Seq
 			}
 
 		case "refine_decided":
@@ -1688,6 +1694,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					}
 				case "no_go":
 					it.status = "dropped"
+					it.terminalAtSeq = ev.Seq
 				case "not_yet":
 					it.status = "ready"
 				}
@@ -2213,8 +2220,10 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					it.pendingPlan = nil
 					if ev.Type == "plan_dropped" {
 						it.status = "dropped"
+						it.terminalAtSeq = ev.Seq
 					} else {
 						it.status = "ready"
+						it.terminalAtSeq = 0
 					}
 				}
 			}
@@ -2368,11 +2377,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 				closeRun(sl.lastRunID, runs)
 				sl.status = "dropped"
 				sl.droppedReason = trimBlank(p.Reason)
-				for fid, open := range openFlags {
-					if open != nil && open.subject.Kind == "slice" && open.subject.ID == p.SliceID {
-						delete(openFlags, fid)
-					}
-				}
+				sl.droppedAtSeq = ev.Seq
 			}
 
 		case "pr_opened":
@@ -2831,6 +2836,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 				if ev.Type == "planned_release_signed_off" {
 					for _, fin := range cleanList(p.Finished) {
 						it := ensureItem(fin)
+						it.terminalAtSeq = ev.Seq
 						closeRun(it.lastRunID, runs)
 						rel := ensureRelease(it, ev.Seq)
 						rel.done = true
@@ -3076,6 +3082,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				if it := items[p.ItemID]; it != nil {
 					it.status = "dropped"
+					it.terminalAtSeq = ev.Seq
 					closeRun(it.lastRunID, runs)
 					closeRun(it.activePlanRunID, runs)
 					closeRun(it.activeRefineRunID, runs)
@@ -3084,11 +3091,6 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					it.pendingRefineAsk = nil
 					it.pendingPlan = nil
 					it.pendingAmend = nil
-				}
-				for fid, open := range openFlags {
-					if open != nil && (open.itemID == p.ItemID || (open.subject.Kind == "item" && open.subject.ID == p.ItemID)) {
-						delete(openFlags, fid)
-					}
 				}
 			}
 
@@ -3183,20 +3185,12 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 					dp.recordedDone = true
 					dp.started = false
 				} else if ev.Type == "item_done" {
-					it.status = "done"
-					it.pendingPlan = nil
-					it.pendingAmend = nil
-					it.pendingRefineAsk = nil
+					it.terminalAtSeq = ev.Seq
 					if it.deploy != nil {
 						it.deploy.started = false
 					}
 					if it.release != nil {
 						it.release.awaiting = false
-					}
-					for fid, open := range openFlags {
-						if open != nil && (open.itemID == p.ItemID || (open.subject.Kind == "item" && open.subject.ID == p.ItemID)) {
-							delete(openFlags, fid)
-						}
 					}
 				}
 				markItemOutcome(p.ItemID, ev.Seq, "", "clean", true)
@@ -3206,7 +3200,7 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 
 	var pending []pendingExportedRecord
 	for _, it := range items {
-		if it == nil || it.status == "dropped" || it.status == "done" || it.status == "shelved" {
+		if it == nil {
 			continue
 		}
 		for _, prop := range []*pendingProposal{it.pendingPlan, it.pendingAmend} {
@@ -3214,6 +3208,9 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 				continue
 			}
 			if prop.flagID != "" && closedFlags[prop.flagID] {
+				continue
+			}
+			if it.terminalAtSeq > 0 && prop.seq <= it.terminalAtSeq {
 				continue
 			}
 			evidence := buildProposalEvidence(workstreams[it.workstream], it, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, redact, dig)
@@ -3289,10 +3286,10 @@ func replayHistoryWithPending(events []Event, redact bool, chScope codeHostScope
 		if it == nil && trimBlank(open.itemID) != "" {
 			it = items[open.itemID]
 		}
-		if it != nil && (it.status == "dropped" || it.status == "done" || it.status == "shelved") {
+		if it != nil && it.terminalAtSeq > 0 && open.seq <= it.terminalAtSeq {
 			continue
 		}
-		if sl != nil && sl.status == "dropped" {
+		if open.subject.Kind == "slice" && sl != nil && sl.droppedAtSeq > 0 && open.seq <= sl.droppedAtSeq {
 			continue
 		}
 		if open.isRefineFlag {
