@@ -22,6 +22,17 @@ import this package and opens no network connections.
   `outcome` (`clean`, `reopened`, `reverted` or `unknown`) are written only to the separate
   `--decisions-out` file.
 
+## Refresh after a refinement is sent back
+
+`refine_sent_back` clears the refinement and leaves the item in `refining`. Once there
+is no active refinement run, pending refinement or open item flag, intake can refresh the
+title, intent, details, source criteria and labels. The next question sees the refreshed
+text and keeps the existing dependencies (`after`) and linked pull requests (`prs`).
+
+Metronome [omits both lists from this refresh](https://github.com/playlist-tech/metronome/blob/52689d212135b96014c244379c6fb5c88a1df1d6/internal/flow/commands.go#L534-L543).
+Even if a recorded `item_updated` supplies them, [replay stops before applying either list](https://github.com/playlist-tech/metronome/blob/52689d212135b96014c244379c6fb5c88a1df1d6/internal/flow/events.go#L861-L886).
+For a ready item, an update replaces both lists and omission clears them.
+
 ## Stable evidence roles
 
 Each exported case populates `evidence` using stable `id` values per role (present with a

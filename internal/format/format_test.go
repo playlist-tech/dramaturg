@@ -3,6 +3,7 @@ package format_test
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -621,6 +622,9 @@ func TestValidationEnforcesStrictRFC3339DateTimeGrammar(t *testing.T) {
 		"2026-03-14T24:00:00Z",
 		"2026-03-14T16:60:00Z",
 		"1990-12-31T23:59:61Z",
+		"2026-03-14T23:59:60Z",
+		"2026-03-15T08:59:60+09:00",
+		"2017-12-31T23:59:60Z",
 		"1990-12-31T23:58:60Z",
 		"1990-12-31T15:59:60-07:00",
 		"2026-03-14T16:20:00+24:00",
@@ -657,6 +661,42 @@ func TestValidationEnforcesStrictRFC3339DateTimeGrammar(t *testing.T) {
 			if i < j && ab <= 0 {
 				t.Fatalf("expected positive elapsed(%q, %q), got %s", ordered[i], ordered[j], ab)
 			}
+		}
+	}
+}
+
+func TestTimestampOrderAndElapsedAcrossInsertionsAndPrecisionLimits(t *testing.T) {
+	for _, tt := range []struct {
+		start, end string
+		order      int
+		elapsed    time.Duration
+	}{
+		{"1990-12-31T23:59:59Z", "1991-01-01T00:00:00Z", -1, 2 * time.Second},
+		{"1991-01-01T08:59:60.5+09:00", "1991-01-01T00:00:00Z", -1, 500 * time.Millisecond},
+		{"2016-12-31T23:59:59.999999999Z", "2016-12-31T23:59:60Z", -1, 1},
+		{"2015-06-30T23:59:60Z", "2016-12-31T23:59:60Z", -1, 550*24*time.Hour + time.Second},
+		{"2017-12-31T23:59:59Z", "2018-01-01T00:00:00Z", -1, time.Second},
+		{"2026-03-14T16:25:00.1234567891Z", "2026-03-14T16:25:00.1234567899Z", -1, 0},
+		{"2026-03-14T16:25:00.1234567891Z", "2026-03-14T17:25:00.123456789100+01:00", 0, 0},
+		{"2026-03-14T16:25:00.9999999999Z", "2026-03-14T16:25:01.000000001Z", -1, 1},
+		{"1990-12-31T23:59:60Z", "2400-01-01T00:00:00Z", -1, math.MaxInt64},
+	} {
+		forward, err := format.RFC3339Elapsed(tt.start, tt.end)
+		if err != nil || forward != tt.elapsed {
+			t.Errorf("%s to %s: got %v, %v, want %v", tt.start, tt.end, forward, err, tt.elapsed)
+		}
+		wantReverse := -tt.elapsed
+		if tt.elapsed == math.MaxInt64 {
+			wantReverse = math.MinInt64
+		}
+		reverse, err := format.RFC3339Elapsed(tt.end, tt.start)
+		if err != nil || reverse != wantReverse {
+			t.Errorf("%s to %s: got %v, %v, want %v", tt.end, tt.start, reverse, err, wantReverse)
+		}
+		a, errA := format.CompareRFC3339(tt.start, tt.end)
+		b, errB := format.CompareRFC3339(tt.end, tt.start)
+		if errA != nil || errB != nil || a != tt.order || b != -tt.order {
+			t.Errorf("order for %s and %s: %d, %v and %d, %v", tt.start, tt.end, a, errA, b, errB)
 		}
 	}
 }
