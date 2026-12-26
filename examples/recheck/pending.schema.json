@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "as_of", "pending"],
+  "properties": {
+    "schema_version": {"const": "dramaturg.metronome.pending.v1"},
+    "as_of": {"type": "string", "format": "date-time"},
+    "pending": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scope", "case_id", "case_revision", "decision_kind", "asked_at", "case_file"],
+        "properties": {
+          "scope": {"type": "string", "minLength": 1},
+          "case_id": {"type": "string", "minLength": 1},
+          "case_revision": {"type": "string", "minLength": 1},
+          "decision_kind": {"type": "string", "minLength": 1},
+          "case_file": {"type": "string", "pattern": "^[a-zA-Z0-9_.-]+[.]case[.]json$"},
+          "asked_at": {"type": "string", "format": "date-time"},
+          "asked_person_id": {"type": "string", "pattern": "^person-[0-9a-f]{16}$"},
+          "item_id": {"type": "string"},
+          "flag_id": {"type": "string"},
+          "hold": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["since", "revisit_at"],
+            "properties": {
+              "since": {"type": "string", "format": "date-time"},
+              "revisit_at": {"type": "string", "format": "date-time"}
+            }
+          }
+        }
+      }
+    }
+  }
+}
