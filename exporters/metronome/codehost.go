@@ -815,31 +815,28 @@ func (f *codeHostFetcher) loadCompare(ctx context.Context, c compareTarget) (cac
 	return data, nil
 }
 
-func isCreatedAsOf(createdAt, askedAt string) bool {
-	c := trimBlank(createdAt)
-	if c == "" {
-		return false
-	}
-	cmp, err := format.CompareRFC3339(c, askedAt)
-	return err == nil && cmp <= 0
+type codeHostCutoff struct {
+	askedAt     string
+	secondStart string
 }
 
-func isVerifiedUneditedAsOf(updatedAt, askedAt string) bool {
-	u := trimBlank(updatedAt)
-	if u == "" {
-		return false
-	}
-	cmp, err := format.CompareRFC3339(u, askedAt)
-	return err == nil && cmp <= 0
+func (c codeHostCutoff) includes(stamp string) bool {
+	return c.permits(stamp, true)
 }
 
-func isMergedBefore(mergedAt, askedAt string) bool {
-	m := trimBlank(mergedAt)
-	if m == "" {
-		return false
+func (c codeHostCutoff) permitsMerge(stamp string) bool {
+	return c.permits(stamp, false)
+}
+
+func (c codeHostCutoff) permits(stamp string, inclusive bool) bool {
+	stamp = trimBlank(stamp)
+	limit := c.askedAt
+	if c.secondStart != "" && !strings.Contains(stamp, ".") {
+		limit = c.secondStart
+		inclusive = false
 	}
-	cmp, err := format.CompareRFC3339(m, askedAt)
-	return err == nil && cmp < 0
+	cmp, err := format.CompareRFC3339(stamp, limit)
+	return err == nil && (cmp < 0 || inclusive && cmp == 0)
 }
 
 func truncateCodeHostBody(raw string) string {
@@ -898,6 +895,15 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 		return format.Evidence{}, stats, false, nil
 	}
 
+	asked, err := format.ParseRFC3339DateTime(askedAt)
+	if err != nil {
+		return format.Evidence{}, stats, false, fmt.Errorf("invalid code host cutoff: %w", err)
+	}
+	cutoff := codeHostCutoff{askedAt: askedAt}
+	if strings.Contains(askedAt, ".") {
+		cutoff.secondStart = asked.UTC().Format(time.RFC3339)
+	}
+
 	var gapLines []string
 	var proseSections []string
 	var firstRef string
@@ -945,7 +951,7 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 		}
 
 		var lines []string
-		if data.isPR && data.pr.Merged && isHexCommit(data.pr.MergeCommitSHA) && isMergedBefore(data.pr.MergedAt, askedAt) {
+		if data.isPR && data.pr.Merged && isHexCommit(data.pr.MergeCommitSHA) && cutoff.permitsMerge(data.pr.MergedAt) {
 			sha := trimBlank(data.pr.MergeCommitSHA)
 			lines = append(lines, fmt.Sprintf("Merge commit: %s (merged_at=%s)", sha, trimBlank(data.pr.MergedAt)))
 			preAskMerges = append(preAskMerges, eligibleMerge{repoID: ref.repoID, sha: sha})
@@ -953,7 +959,7 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 
 		for _, c := range data.issueComments {
 			body := truncateCodeHostBody(c.Body)
-			if body == "" || !isCreatedAsOf(c.CreatedAt, askedAt) || !isVerifiedUneditedAsOf(c.UpdatedAt, askedAt) {
+			if body == "" || !cutoff.includes(c.CreatedAt) || !cutoff.includes(c.UpdatedAt) {
 				continue
 			}
 			lines = append(lines, fmt.Sprintf("Comment [issuecomment-%d at %s]: %s", c.ID, trimBlank(c.CreatedAt), body))
@@ -963,7 +969,7 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 			reviewsByID := make(map[int64]ghPullReviewResponse, len(data.reviews))
 			for _, rv := range data.reviews {
 				reviewsByID[rv.ID] = rv
-				if !isCreatedAsOf(rv.SubmittedAt, askedAt) {
+				if !cutoff.includes(rv.SubmittedAt) {
 					continue
 				}
 				state := strings.ToUpper(trimBlank(rv.State))
@@ -972,7 +978,7 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 				}
 				rawBody := trimBlank(rv.Body)
 				hasEditTime := trimBlank(rv.UpdatedAt) != ""
-				if hasEditTime && !isVerifiedUneditedAsOf(rv.UpdatedAt, askedAt) {
+				if hasEditTime && !cutoff.includes(rv.UpdatedAt) {
 					continue
 				}
 				if state == "DISMISSED" && !hasEditTime {
@@ -1003,7 +1009,7 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 
 			for _, dc := range data.diffComments {
 				body := truncateCodeHostBody(dc.Body)
-				if body == "" || !isCreatedAsOf(dc.CreatedAt, askedAt) || !isVerifiedUneditedAsOf(dc.UpdatedAt, askedAt) {
+				if body == "" || !cutoff.includes(dc.CreatedAt) || !cutoff.includes(dc.UpdatedAt) {
 					continue
 				}
 				if dc.PullRequestReviewID != nil && *dc.PullRequestReviewID != 0 {
@@ -1012,7 +1018,7 @@ func (f *codeHostFetcher) buildRoleForCase(ctx context.Context, askedAt string, 
 						gapLines = append(gapLines, fmt.Sprintf("Code host gap: %s#%d inline comment discussion_r%d omitted (parent review submission time unverified)", ref.slug(), ref.number, dc.ID))
 						continue
 					}
-					if strings.ToUpper(trimBlank(parent.State)) == "PENDING" || !isCreatedAsOf(parent.SubmittedAt, askedAt) {
+					if strings.ToUpper(trimBlank(parent.State)) == "PENDING" || !cutoff.includes(parent.SubmittedAt) {
 						continue
 					}
 				}

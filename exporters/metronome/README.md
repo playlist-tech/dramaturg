@@ -76,6 +76,10 @@ responses from the code host as of each question's `asked_at` timestamp:
   summary prose is included only when a verified `updated_at <= asked_at` is present; when the
   code host omits review `updated_at`, review summary text is suppressed and marked omitted.
 - Pull request merge commits are included only when `merged_at < asked_at`.
+- When the question has fractional seconds, a code-host timestamp recorded only to
+  the second must be in an earlier UTC second. For a question at `10:04:00.5Z`,
+  `10:04:00Z` is ambiguous and omitted. A timestamp of `10:04:00.4Z` is precise enough
+  to include. Each later question evaluates the same evidence against its own time.
 - Immutable hex commit comparisons (`compare/<base>...<head>`) report whether `<head>`
   contains `<base>` at the top of the `code-host` role ahead of comment prose, and report
   `containment unknown` if the compare payload is incomplete or inconsistent.
