@@ -3066,6 +3066,65 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 			Seq: 60, ID: "S60", Type: "flag_resolved", At: ts("2026-04-09T11:07:00Z"),
 			Data: mustRawJSON(t, map[string]any{"flag_id": "F-SENT-BACK-READY", "answer": "Confirmed", "resolution": "answered"}),
 		},
+		{
+			Seq: 61, ID: "S61", Type: "plan_proposed", At: ts("2026-04-09T11:08:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I72", "approver": "pat@example.com",
+				"slices": []map[string]any{{"title": "Replanned slice", "repo": "acme/service"}},
+			}),
+		},
+		{
+			Seq: 62, ID: "S62", Type: "plan_approved", At: ts("2026-04-09T11:09:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I72", "revision": 61, "confirmed_tier": 2, "slice_ids": []string{"I72.1"},
+			}),
+		},
+		{
+			Seq: 63, ID: "S63", Type: "slice_claimed", At: ts("2026-04-09T11:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R-SL-72", "slice_id": "I72.1"}),
+		},
+		{
+			Seq: 64, ID: "S64", Type: "pr_opened", At: ts("2026-04-09T11:11:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I72.1", "repo": "acme/service", "number": 72, "head_sha": "7272aaaa",
+			}),
+		},
+		{
+			Seq: 65, ID: "S65", Type: "pr_ended", At: ts("2026-04-09T11:12:00Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I72.1"}),
+		},
+		{
+			Seq: 66, ID: "S66", Type: "flag_raised", At: ts("2026-04-09T11:13:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F-SLICE-CLOSED-PR", "subject": map[string]any{"kind": "slice", "id": "I72.1"},
+				"ask": "answer", "question": "Reopen or open replacement PR?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 67, ID: "S67", Type: "flag_resolved", At: ts("2026-04-09T11:14:00Z"),
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F-SLICE-CLOSED-PR", "answer": "Open replacement", "resolution": "answered"}),
+		},
+		{
+			Seq: 68, ID: "S68", Type: "pr_opened", At: ts("2026-04-09T11:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I72.1", "repo": "acme/service", "number": 73, "head_sha": "7373bbbb",
+			}),
+		},
+		{
+			Seq: 69, ID: "S69", Type: "pr_merged", At: ts("2026-04-09T11:16:00Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I72.1", "merge_commit": "7373cccc"}),
+		},
+		{
+			Seq: 70, ID: "S70", Type: "flag_raised", At: ts("2026-04-09T11:17:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F-SLICE-POST-MERGE", "subject": map[string]any{"kind": "slice", "id": "I72.1"},
+				"ask": "verify", "question": "Verify post-merge slice rollout?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 71, ID: "S71", Type: "flag_resolved", At: ts("2026-04-09T11:18:00Z"),
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F-SLICE-POST-MERGE", "answer": "Verified", "resolution": "answered"}),
+		},
 	}
 
 	dir := t.TempDir()
@@ -3173,5 +3232,20 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 	}
 	if _, hasRelease := sentBackRoles[metronome.EvidenceRelease]; hasRelease {
 		t.Errorf("plan_sent_back queued=true case retained withdrawn release state")
+	}
+
+	closedPRSliceTP := readCase("ask-F-SLICE-CLOSED-PR-seq-66.case.json")[metronome.EvidenceTierPolicy].Summary
+	if strings.Contains(closedPRSliceTP, "unknown (inherited from instance defaults)") {
+		t.Errorf("slice question after pr_ended leaked unset gate unknowns:\n%s", closedPRSliceTP)
+	}
+
+	postMergeSliceTP := readCase("ask-F-SLICE-POST-MERGE-seq-70.case.json")[metronome.EvidenceTierPolicy].Summary
+	if !strings.Contains(postMergeSliceTP, "Release claim tiers: unknown (inherited from instance defaults); deploy stage: unknown (inherited from instance defaults)") {
+		t.Errorf("slice question after pr_merged missing governing release/deploy unknowns:\n%s", postMergeSliceTP)
+	}
+	for _, forbidden := range []string{"Plan gate:", "Auto-merge tiers", "auto-merge tiers"} {
+		if strings.Contains(postMergeSliceTP, forbidden) {
+			t.Errorf("slice question after pr_merged leaked non-governing unset setting %q:\n%s", forbidden, postMergeSliceTP)
+		}
 	}
 }

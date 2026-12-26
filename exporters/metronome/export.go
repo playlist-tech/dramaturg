@@ -1798,6 +1798,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				sl.status = "running"
 				sl.parkedHeld = false
 				if trimBlank(p.RunID) != "" {
+					closeRun(sl.lastRunID, runs)
 					sl.lastRunID = p.RunID
 					runs[p.RunID] = &runState{id: p.RunID, stage: "execute", itemID: sl.itemID, sliceID: sl.id}
 				}
@@ -1894,6 +1895,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				closeRun(sl.lastRunID, runs)
 				sl.parkedHeld = true
 				sl.status = "flagged"
 			}
@@ -1917,6 +1919,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				closeRun(sl.lastRunID, runs)
 				sl.status = "dropped"
 				sl.droppedReason = trimBlank(p.Reason)
 			}
@@ -1930,6 +1933,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				closeRun(sl.lastRunID, runs)
 				sl.status = "pr_open"
 				if trimBlank(sl.repo) == "" {
 					sl.repo = p.Repo
@@ -2185,6 +2189,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				closeRun(sl.lastRunID, runs)
 				sl.status = "merged"
 				rv := ensureSliceReview(sl, ev.Seq)
 				rv.status = "merged"
@@ -2197,6 +2202,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				closeRun(sl.lastRunID, runs)
 				if ev.Type == "slice_release_pending" {
 					sl.status = "release_pending"
 				} else {
@@ -2210,6 +2216,10 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				closeRun(sl.lastRunID, runs)
+				if sl.status == "pr_open" || sl.status == "in_review" || sl.status == "approved" || sl.status == "stalled" {
+					sl.status = "queued"
+				}
 				rv := ensureSliceReview(sl, ev.Seq)
 				rv.status = "closed"
 			}
@@ -2783,12 +2793,25 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 			return stageDeploy
 		case "review":
 			return stageMerge
+		case "execute":
+			return stageExecute
 		}
 		if sl.status == "release_pending" {
 			return stageRelease
 		}
-		if sl.review != nil && sl.review.status != "" {
+		if sl.review != nil && sl.review.status != "" && sl.review.status != "merged" && sl.review.status != "closed" {
 			return stageMerge
+		}
+		if sl.status == "merged" || (sl.review != nil && sl.review.status == "merged") {
+			if it != nil {
+				itemOpen := activeRunStage(it.lastRunID, runs)
+				relNow := (it.release != nil && it.release.awaiting && !it.release.done) || itemOpen == "release"
+				dpNow := (it.deploy != nil && it.deploy.started && !it.deploy.recordedDone) || itemOpen == "deploy"
+				if dpNow && (!relNow || (it.release != nil && it.deploy != nil && it.release.lastSeq < it.deploy.lastSeq)) {
+					return stageDeploy
+				}
+			}
+			return stageRelease
 		}
 		return stageExecute
 	}
