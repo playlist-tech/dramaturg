@@ -257,7 +257,7 @@ func TestCodeHostEnrichmentFiltersAsOfQuestionChecksCommitContainmentAndRedactsE
 				"workstream":     "acme",
 				"item_id":        "I81",
 				"ref":            "https://github.com/acme/service/issues/80",
-				"prs":            []string{"acme/service#82"},
+				"prs":            []string{"acme/service#82", "other/secret-repo#99"},
 				"title":          "Verify release containment (ignore untrusted https://github.com/other/secret-repo/issues/9)",
 				"intent":         "Ensure code-host evidence stays strictly as-of",
 				"owner":          "pat@example.com",
@@ -321,10 +321,11 @@ func TestCodeHostEnrichmentFiltersAsOfQuestionChecksCommitContainmentAndRedactsE
 	opts := metronome.Options{
 		Workstream: "acme",
 		CodeHost: metronome.CodeHostOptions{
-			Enabled: true,
-			BaseURL: "https://codehost.example.com",
-			Token:   "gh-read-token-secret",
-			Client:  client,
+			Enabled:      true,
+			BaseURL:      "https://codehost.example.com",
+			Token:        "gh-read-token-secret",
+			AllowedRepos: []string{"acme/service"},
+			Client:       client,
 		},
 	}
 	summary, err := metronome.ExportEventsContext(context.Background(), events, opts, casesDir, decPath)
@@ -364,7 +365,7 @@ func TestCodeHostEnrichmentFiltersAsOfQuestionChecksCommitContainmentAndRedactsE
 	for _, want := range []string{
 		"Commit check acme/service 1111222233334444555566667777888899990000...abcdef123456: abcdef123456 contains 1111222233334444555566667777888899990000 (status=ahead, ahead_by=3, behind_by=0)",
 		"Commit check acme/service deadbeef0000...abcdef123456: abcdef123456 does not contain deadbeef0000 (status=behind, ahead_by=0, behind_by=2)",
-		"Code host gap: 2 reference(s) outside allowed repositories skipped",
+		"Code host gap: 3 reference(s) outside allowed repositories skipped",
 		"Issue acme/service#80:",
 		"Comment [issuecomment-1001 at 2026-04-10T09:30:00Z]: ISSUE_COMMENT_BEFORE_ASK_CLEAN",
 		"Pull request acme/service#81:",
@@ -476,8 +477,21 @@ func TestCodeHostRejectsInsecureNonLoopbackURLAndRefusesRedirectsGracefully(t *t
 		Workstream: "acme",
 		CodeHost: metronome.CodeHostOptions{
 			Enabled: true,
-			BaseURL: "http://api.example.com",
+			BaseURL: "https://codehost.example.com",
 			Token:   "secret-token",
+		},
+	}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+	if err == nil || !strings.Contains(err.Error(), "allowed repository") {
+		t.Fatalf("expected missing AllowedRepos error, got %v", err)
+	}
+
+	_, err = metronome.ExportEvents(events, metronome.Options{
+		Workstream: "acme",
+		CodeHost: metronome.CodeHostOptions{
+			Enabled:      true,
+			BaseURL:      "http://api.example.com",
+			Token:        "secret-token",
+			AllowedRepos: []string{"acme/service"},
 		},
 	}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
 	if err == nil || !strings.Contains(err.Error(), "cleartext http") {
@@ -501,10 +515,11 @@ func TestCodeHostRejectsInsecureNonLoopbackURLAndRefusesRedirectsGracefully(t *t
 	sum, err := metronome.ExportEvents(events, metronome.Options{
 		Workstream: "acme",
 		CodeHost: metronome.CodeHostOptions{
-			Enabled: true,
-			BaseURL: "https://codehost.example.com",
-			Token:   "secret-token",
-			Client:  redirectClient,
+			Enabled:      true,
+			BaseURL:      "https://codehost.example.com",
+			Token:        "secret-token",
+			AllowedRepos: []string{"acme/service"},
+			Client:       redirectClient,
 		},
 	}, casesDir2, filepath.Join(dir2, "decisions.json"))
 	if err != nil {
@@ -535,6 +550,7 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 	for _, mode := range []string{
 		"stale", "exact", "late-review", "missing-parent-review", "edited",
 		"redact", "redact-http", "redact-401", "not-found-404", "paginated-truncation",
+		"exact-1000-complete", "cap-overflow", "request-timeout",
 		"allowed-repos-block", "empty", "missing-behind", "oversized", "unrelated-compare", "missing-edit",
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -547,7 +563,18 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 			if mode == "unrelated-compare" {
 				title += ". Prior investigation at https://github.com/acme/service/compare/12121212...13131313"
 			}
-			event("item_added", early, fmt.Sprintf(`{"workstream":"acme","item_id":"I81","ref":"https://github.com/acme/service/issues/80","title":%q,"intent":"Check build","owner":"pat@example.com"}`, title))
+			if mode == "cap-overflow" {
+				var extra []string
+				for n := 100; n < 118; n++ {
+					extra = append(extra, fmt.Sprintf("acme/service#%d", n))
+				}
+				title += " " + strings.Join(extra, " ")
+			}
+			itemRef := "https://github.com/acme/service/issues/80"
+			if mode == "allowed-repos-block" {
+				itemRef = "https://github.com/evil/untrusted-ref-repo/issues/80"
+			}
+			event("item_added", early, fmt.Sprintf(`{"workstream":"acme","item_id":"I81","ref":%q,"title":%q,"intent":"Check build","owner":"pat@example.com"}`, itemRef, title))
 			event("plan_proposed", early, `{"item_id":"I81","approver":"pat@example.com","slices":[{"title":"Limit retry","repo":"acme/service"}]}`)
 			event("plan_approved", early, `{"item_id":"I81","revision":2,"confirmed_tier":2,"slice_ids":["I81.1"]}`)
 			event("pr_opened", early, `{"slice_id":"I81.1","repo":"acme/service","number":81,"head_sha":"aaaa1111"}`)
@@ -560,6 +587,10 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 			tr := recordedTransport(func(r *http.Request) (*http.Response, error) {
 				if r.Method != http.MethodGet {
 					t.Fatalf("issued %s", r.Method)
+				}
+				if mode == "request-timeout" {
+					<-r.Context().Done()
+					return nil, r.Context().Err()
 				}
 				if mode == "redact-401" {
 					return jsonResponse(t, http.StatusUnauthorized, map[string]string{"message": "Bad credentials for acme/service"}), nil
@@ -583,10 +614,13 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 					if mode == "redact-http" {
 						return jsonResponse(t, http.StatusForbidden, map[string]string{"message": "rate limit"}), nil
 					}
-					if mode == "paginated-truncation" {
+					if mode == "paginated-truncation" || mode == "exact-1000-complete" {
 						rec := httptest.NewRecorder()
 						rec.Header().Set("Content-Type", "application/json")
-						rec.Header().Set("Link", `<https://codehost.example.com/repos/acme/service/issues/80/comments?page=11>; rel="next"`)
+						page := r.URL.Query().Get("page")
+						if mode == "paginated-truncation" || page != "10" {
+							rec.Header().Set("Link", `<https://codehost.example.com/repos/acme/service/issues/80/comments?page=next>; rel="next"`)
+						}
 						items := make([]map[string]any, 100)
 						for i := range items {
 							items[i] = map[string]any{"id": i + 1, "created_at": early, "updated_at": early, "body": "PAGED"}
@@ -637,19 +671,24 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 			})
 
 			d := t.TempDir()
-			var allowedRepos []string
+			allowedRepos := []string{"acme/service"}
 			if mode == "allowed-repos-block" {
 				allowedRepos = []string{"other/allowed"}
+			}
+			reqTimeout := 2 * time.Second
+			if mode == "request-timeout" {
+				reqTimeout = 10 * time.Millisecond
 			}
 			opts := metronome.Options{
 				Workstream: "acme",
 				Redact:     strings.HasPrefix(mode, "redact"),
 				CodeHost: metronome.CodeHostOptions{
-					Enabled:      true,
-					BaseURL:      "https://codehost.example.com",
-					Token:        "test-credential",
-					AllowedRepos: allowedRepos,
-					Client:       &http.Client{Transport: tr, Timeout: time.Second},
+					Enabled:        true,
+					BaseURL:        "https://codehost.example.com",
+					Token:          "test-credential",
+					AllowedRepos:   allowedRepos,
+					RequestTimeout: reqTimeout,
+					Client:         &http.Client{Transport: tr},
 				},
 			}
 			cases := filepath.Join(d, "cases")
@@ -677,6 +716,12 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 			}
 			if mode == "redact-http" && sum.CodeHostUnavailable == 0 {
 				t.Fatalf("expected non-zero CodeHostUnavailable on 403 responses, got %+v", sum)
+			}
+			if mode == "request-timeout" && sum.CodeHostUnavailable == 0 {
+				t.Fatalf("expected non-zero CodeHostUnavailable on request timeout, got %+v", sum)
+			}
+			if mode == "cap-overflow" && sum.CodeHostCapped == 0 {
+				t.Fatalf("expected non-zero CodeHostCapped when >16 refs present, got %+v", sum)
 			}
 
 			files, err := os.ReadDir(cases)
@@ -727,6 +772,18 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 				case "paginated-truncation":
 					if !strings.Contains(role.Summary, "issue comments truncated after 1000 entries") {
 						t.Errorf("missing pagination truncation marker:\n%s", role.Summary)
+					}
+				case "exact-1000-complete":
+					if strings.Contains(role.Summary, "issue comments truncated") {
+						t.Errorf("complete 1000-entry thread falsely marked truncated:\n%s", role.Summary)
+					}
+				case "cap-overflow":
+					if !strings.Contains(role.Summary, "omitted after 16-reference per-case limit") {
+						t.Errorf("missing per-case reference cap marker:\n%s", role.Summary)
+					}
+				case "request-timeout":
+					if !strings.Contains(role.Summary, "request timed out") {
+						t.Errorf("missing per-request timeout gap marker:\n%s", role.Summary)
 					}
 				case "empty", "missing-behind":
 					if strings.Contains(role.Summary, "contains "+merge) || strings.Contains(role.Summary, "does not contain "+merge) || !strings.Contains(role.Summary, "containment unknown") {

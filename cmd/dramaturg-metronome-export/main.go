@@ -17,8 +17,8 @@ import (
 )
 
 const usageText = `usage:
-  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--github] [--github-api URL] [--github-token-env NAME] [--github-repo OWNER/REPO ...] [--redact] [--key-env NAME] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--github] [--github-api URL] [--github-token-env NAME] [--github-repo OWNER/REPO ...] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ...] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--github --github-repo OWNER/REPO ...] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
 `
 
 const defaultExportTimeout = 2 * time.Minute
@@ -50,7 +50,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	var githubAPI, githubTokenEnv string
 	var githubRepos stringSliceFlag
 	var githubEnabled, redact, allowInsecureHTTP bool
-	var timeout time.Duration
+	var timeout, githubTimeout time.Duration
 	var pageSize int
 
 	fs.StringVar(&baseURL, "url", "", "Metronome base URL")
@@ -59,14 +59,15 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.StringVar(&decisionsOut, "decisions-out", "", "path to write held-out decisions JSON file")
 	fs.StringVar(&workstream, "workstream", "", "optional workstream name filter")
 	fs.StringVar(&tokenEnv, "token-env", metronome.DefaultTokenVariable, "environment variable holding the Metronome read token")
-	fs.BoolVar(&githubEnabled, "github", false, "read as-of pull request, issue and commit-ancestry evidence from the code host")
+	fs.BoolVar(&githubEnabled, "github", false, "read as-of pull request, issue and commit-ancestry evidence from the code host (requires --github-repo)")
 	fs.StringVar(&githubAPI, "github-api", "", "optional GitHub REST API base URL (implies --github)")
 	fs.StringVar(&githubTokenEnv, "github-token-env", metronome.DefaultGitHubTokenVariable, "environment variable holding the GitHub read token when --github is enabled")
 	fs.Var(&githubRepos, "github-repo", "repeatable owner/repo allow-list when --github is enabled (implies --github)")
+	fs.DurationVar(&githubTimeout, "github-timeout", metronome.DefaultCodeHostRequestTimeout, "per-request timeout for code-host GET calls")
 	fs.StringVar(&keyEnv, "key-env", "", "optional environment variable holding an HMAC key for repeatable digests across runs")
 	fs.BoolVar(&redact, "redact", false, "redact free text and identifiers with HMAC-SHA256 placeholders (fresh random key per run unless --key-env is set)")
 	fs.BoolVar(&allowInsecureHTTP, "allow-insecure-http", false, "allow sending bearer token over cleartext HTTP")
-	fs.DurationVar(&timeout, "timeout", defaultExportTimeout, "overall HTTP export timeout")
+	fs.DurationVar(&timeout, "timeout", defaultExportTimeout, "HTTP timeout for fetching /v1/events from --url")
 	fs.IntVar(&pageSize, "page-size", metronome.DefaultPageSize, "events per HTTP page")
 
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
@@ -88,7 +89,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			explicitEmpty = true
 		}
 	}
-	if explicitEmpty || timeout <= 0 || pageSize <= 0 {
+	if explicitEmpty || timeout <= 0 || githubTimeout <= 0 || pageSize <= 0 {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
@@ -117,6 +118,10 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	useCodeHost := githubEnabled || strings.TrimSpace(githubAPI) != "" || len(githubRepos) > 0
 	var codeHostOpts metronome.CodeHostOptions
 	if useCodeHost {
+		if len(githubRepos) == 0 {
+			fmt.Fprintln(stderr, "dramaturg-metronome-export: at least one --github-repo OWNER/REPO is required when --github is enabled")
+			return 2
+		}
 		ghTokenVar := strings.TrimSpace(githubTokenEnv)
 		ghToken, ok := lookupEnv(ghTokenVar)
 		if !ok || strings.TrimSpace(ghToken) == "" {
@@ -128,6 +133,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			BaseURL:           strings.TrimSpace(githubAPI),
 			Token:             strings.TrimSpace(ghToken),
 			AllowedRepos:      []string(githubRepos),
+			RequestTimeout:    githubTimeout,
 			AllowInsecureHTTP: allowInsecureHTTP,
 			Client:            client,
 		}
@@ -140,10 +146,8 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		CodeHost:   codeHostOpts,
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
 	var summary metronome.Summary
 	var err error
@@ -151,7 +155,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		var events []metronome.Event
 		events, err = metronome.ReadEventsFile(eventsFile)
 		if err == nil {
-			summary, err = metronome.ExportEventsContext(ctx, events, opts, casesDir, decisionsOut)
+			summary, err = metronome.ExportEventsContext(sigCtx, events, opts, casesDir, decisionsOut)
 		}
 	} else {
 		tokenVar := strings.TrimSpace(tokenEnv)
@@ -161,27 +165,35 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			return 1
 		}
 
-		summary, err = metronome.ExportHTTP(ctx, metronome.HTTPRequest{
+		fetchCtx, cancel := context.WithTimeout(sigCtx, timeout)
+		events, fetchErr := metronome.FetchEvents(fetchCtx, metronome.HTTPRequest{
 			BaseURL:           baseURL,
 			Token:             strings.TrimSpace(token),
 			PageSize:          pageSize,
 			AllowInsecureHTTP: allowInsecureHTTP,
 			Client:            client,
 			Options:           opts,
-		}, casesDir, decisionsOut)
+		})
+		cancel()
+		if fetchErr != nil {
+			err = fetchErr
+		} else {
+			summary, err = metronome.ExportEventsContext(sigCtx, events, opts, casesDir, decisionsOut)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
 		return 1
 	}
 
-	if useCodeHost && (summary.CodeHostNotFound > 0 || summary.CodeHostUnavailable > 0 || summary.CodeHostOutOfScope > 0) {
+	if useCodeHost && (summary.CodeHostNotFound > 0 || summary.CodeHostUnavailable > 0 || summary.CodeHostOutOfScope > 0 || summary.CodeHostCapped > 0) {
 		fmt.Fprintf(
 			stderr,
-			"dramaturg-metronome-export: warning: code-host gaps recorded (not_found=%d, unavailable=%d, out_of_scope=%d)\n",
+			"dramaturg-metronome-export: warning: code-host gaps recorded (not_found=%d, unavailable=%d, out_of_scope=%d, capped=%d)\n",
 			summary.CodeHostNotFound,
 			summary.CodeHostUnavailable,
 			summary.CodeHostOutOfScope,
+			summary.CodeHostCapped,
 		)
 	}
 

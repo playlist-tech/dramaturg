@@ -49,13 +49,15 @@ built-in default when unoverridden, and oversized summaries end with an explicit
 
 ## Opt-in as-of code-host evidence
 
-Pass `--github` (or `--github-api URL`, or repeatable `--github-repo OWNER/REPO`) and set
-`GITHUB_TOKEN` (or `--github-token-env NAME`) to enrich exported cases with read-only `GET`
-responses from the code host as of each question's `asked_at` timestamp:
+Pass `--github-repo OWNER/REPO` (repeatable; implies `--github`; optionally combine with
+`--github-api URL` and `--github-timeout DURATION`, default `15s` per code-host request) and
+set `GITHUB_TOKEN` (or `--github-token-env NAME`) to enrich exported cases with read-only
+`GET` responses from the code host as of each question's `asked_at` timestamp:
 
-- Lookups are scoped to repositories established by structured workstream/item/slice fields (or
-  restricted further by `--github-repo OWNER/REPO`). References to other repositories found in
-  free-text event prose are never queried and are counted in `code_host_out_of_scope`.
+- Lookups are strictly restricted to the operator-supplied `--github-repo OWNER/REPO`
+  allow-list (`CodeHostOptions.AllowedRepos`). Event payload fields (`item.ref`, `item.prs`,
+  `slice.repo`, `title`, `question`, etc.) can never widen repository scope; references outside
+  `AllowedRepos` are never queried and are counted in `code_host_out_of_scope`.
 - Issue comments and pull request diff comments created after `asked_at` or lacking a verified
   `updated_at <= asked_at` are omitted. Inline diff comments attached to a parent review whose
   `submitted_at` is missing, `PENDING` or after `asked_at` are omitted. Pull request review
@@ -65,10 +67,11 @@ responses from the code host as of each question's `asked_at` timestamp:
 - Immutable hex commit comparisons (`compare/<base>...<head>`) report whether `<head>`
   contains `<base>` at the top of the `code-host` role ahead of comment prose, and report
   `containment unknown` if the compare payload is incomplete or inconsistent.
-- Non-401 per-target errors (refused redirects, rate limits, 404s, 5xx) and paginated thread
-  caps record explicit `Code host gap:` lines on the affected case and report counts in
-  `Summary` (`code_host_not_found`, `code_host_unavailable`, `code_host_out_of_scope`) without
-  aborting the export.
+- Non-401 per-target errors (refused redirects, per-request timeouts, rate limits, 404s, 5xx),
+  paginated thread caps (marked only when `Link` `rel="next"` remains after 10 pages), and
+  per-case 16-reference/comparison caps record explicit `Code host gap:` lines on the affected
+  case and report counts in `Summary` (`code_host_not_found`, `code_host_unavailable`,
+  `code_host_out_of_scope`, `code_host_capped`) without aborting the export.
 - `--redact` replaces `Label`, `Ref` and `Summary` on `code-host` with HMAC-SHA256
   placeholders, and fatal error diagnostics omit repository and URL identifiers.
 

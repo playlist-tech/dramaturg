@@ -245,6 +245,19 @@ func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) 
 		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
 		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
 	}, emptyLookup, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "--github-repo") {
+		t.Fatalf("missing --github-repo: exit %d, stderr %q", code, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{
+		"--events", eventsPath,
+		"--github",
+		"--github-repo", "acme/service",
+		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+	}, emptyLookup, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "GITHUB_TOKEN") {
 		t.Fatalf("missing GITHUB_TOKEN: exit %d, stderr %q", code, stderr.String())
 	}
@@ -254,6 +267,7 @@ func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) 
 	code = run([]string{
 		"--events", eventsPath,
 		"--github",
+		"--github-repo", "acme/service",
 		"--github-token-env", "MISSING_CUSTOM_GH_TOKEN",
 		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
 		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
@@ -267,6 +281,7 @@ func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) 
 	code = run([]string{
 		"--events", eventsPath,
 		"--github",
+		"--github-repo", "acme/service",
 		"--github-token-env", "",
 		"--cases-dir", filepath.Join(t.TempDir(), "cases"),
 		"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
