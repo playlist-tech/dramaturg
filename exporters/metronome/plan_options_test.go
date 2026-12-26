@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/playlist-tech/dramaturg/exporters/metronome"
+	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
 )
 
@@ -90,6 +91,7 @@ func TestBacklogAuthoredPlanApprovalExportsOnlyApproveOption(t *testing.T) {
 			"item_id":    "I_LEGACY",
 			"ref":        "acme/old-lib#4",
 			"title":      "Legacy omitted-source backlog proposal",
+			"started":    "In Progress",
 			"owner":      "pat@example.com",
 			"slices": []map[string]any{
 				{"title": "Legacy slice", "repo": "acme/old-lib"},
@@ -390,7 +392,7 @@ func TestAmendStartedImportedClaimantAndUpdatedItemsKeepSendBackOption(t *testin
 		t.Fatalf("resolved mid-proposal update options = %v, want [approve send_back]", got)
 	}
 
-	historicalDecline := []metronome.Event{
+	basePrefix := []metronome.Event{
 		{Seq: 1, ID: "B1", Type: "workstream_created", At: ts("2026-04-12T10:10:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
 		{Seq: 2, ID: "B2", Type: "item_added", At: ts("2026-04-12T10:11:00Z"), Data: mustRawJSON(t, map[string]any{
 			"workstream": "acme", "item_id": "I_HIST_DECL", "title": "Historical host allowed decline on backlog plan", "owner": "pat@example.com",
@@ -399,39 +401,103 @@ func TestAmendStartedImportedClaimantAndUpdatedItemsKeepSendBackOption(t *testin
 		{Seq: 3, ID: "B3", Type: "plan_proposed", At: ts("2026-04-12T10:12:00Z"), Data: mustRawJSON(t, map[string]any{
 			"item_id": "I_HIST_DECL", "source": "backlog", "slices": []map[string]any{{"title": "S1", "repo": "acme/app"}},
 		})},
-		{Seq: 4, ID: "B4", Type: "plan_declined", At: ts("2026-04-12T10:13:00Z"), Data: mustRawJSON(t, map[string]any{
-			"item_id": "I_HIST_DECL", "revision": 3, "reason": "Older host decline",
+		{Seq: 4, ID: "B4", Type: "flag_raised", At: ts("2026-04-12T10:12:00Z"), Data: mustRawJSON(t, map[string]any{
+			"flag_id": "F_BL", "subject": map[string]any{"kind": "item", "id": "I_HIST_DECL"}, "ask": "approve", "question": "Approve?", "owner": "pat@example.com",
 		})},
-		{Seq: 5, ID: "B5", Type: "item_added", At: ts("2026-04-12T10:14:00Z"), Data: mustRawJSON(t, map[string]any{
+	}
+	approvedEnding := append(append([]metronome.Event{}, basePrefix...),
+		metronome.Event{Seq: 5, ID: "B5A", Type: "plan_approved", At: ts("2026-04-12T10:13:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_HIST_DECL", "revision": 3, "confirmed_tier": 1, "slice_ids": []string{"I_HIST_DECL.1"},
+		})},
+	)
+	declinedEnding := append(append([]metronome.Event{}, basePrefix...),
+		metronome.Event{Seq: 5, ID: "B5D", Type: "plan_declined", At: ts("2026-04-12T10:13:00Z"), Data: mustRawJSON(t, map[string]any{
+			"item_id": "I_HIST_DECL", "revision": 3, "reason": "Contradictory decline",
+		})},
+		metronome.Event{Seq: 6, ID: "B6", Type: "item_added", At: ts("2026-04-12T10:14:00Z"), Data: mustRawJSON(t, map[string]any{
 			"workstream": "acme", "item_id": "I_LATER_OPEN", "title": "Current open backlog plan", "owner": "pat@example.com",
 			"slices": []map[string]any{{"title": "S2", "repo": "acme/app"}},
 		})},
-		{Seq: 6, ID: "B6", Type: "plan_proposed", At: ts("2026-04-12T10:15:00Z"), Data: mustRawJSON(t, map[string]any{
+		metronome.Event{Seq: 7, ID: "B7", Type: "plan_proposed", At: ts("2026-04-12T10:15:00Z"), Data: mustRawJSON(t, map[string]any{
 			"item_id": "I_LATER_OPEN", "source": "backlog", "slices": []map[string]any{{"title": "S2", "repo": "acme/app"}},
 		})},
-	}
-	histResDir := t.TempDir()
-	if _, err := metronome.ExportEvents(historicalDecline, metronome.Options{Workstream: "acme", Key: key}, filepath.Join(histResDir, "cases"), filepath.Join(histResDir, "decisions.json")); err != nil {
-		t.Fatalf("expected historical plan_declined not to abort ExportEvents: %v", err)
-	}
-	histDeclCase, err := format.ReadCaseFile(filepath.Join(histResDir, "cases", "plan-I_HIST_DECL-seq-3.case.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := optionIDs(histDeclCase); !reflect.DeepEqual(got, []string{"approve", "send_back"}) {
-		t.Fatalf("historical declined case options = %v, want [approve send_back]", got)
-	}
-	histPendDir := t.TempDir()
-	if _, err := metronome.ExportPendingEvents(historicalDecline, metronome.PendingOptions{
-		Options: metronome.Options{Workstream: "acme", Key: key},
-	}, filepath.Join(histPendDir, "cases"), ""); err != nil {
-		t.Fatalf("expected historical plan_declined not to abort ExportPendingEvents: %v", err)
-	}
-	laterPendCase, err := format.ReadCaseFile(filepath.Join(histPendDir, "cases", "plan-I_LATER_OPEN-seq-6.case.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := optionIDs(laterPendCase); !reflect.DeepEqual(got, []string{"approve"}) {
-		t.Fatalf("later pending backlog case options = %v, want [approve]", got)
+	)
+
+	for _, redact := range []bool{false, true} {
+		pendPreDir := t.TempDir()
+		if _, err := metronome.ExportPendingEvents(basePrefix, metronome.PendingOptions{
+			Options: metronome.Options{Workstream: "acme", Redact: redact, Key: key},
+		}, filepath.Join(pendPreDir, "cases"), ""); err != nil {
+			t.Fatalf("redact=%v pending prefix export failed: %v", redact, err)
+		}
+		appDir := t.TempDir()
+		if _, err := metronome.ExportEvents(approvedEnding, metronome.Options{
+			Workstream: "acme", Redact: redact, Key: key,
+		}, filepath.Join(appDir, "cases"), filepath.Join(appDir, "decisions.json")); err != nil {
+			t.Fatalf("redact=%v approved ending export failed: %v", redact, err)
+		}
+		declDir := t.TempDir()
+		if _, err := metronome.ExportEvents(declinedEnding, metronome.Options{
+			Workstream: "acme", Redact: redact, Key: key,
+		}, filepath.Join(declDir, "cases"), filepath.Join(declDir, "decisions.json")); err != nil {
+			t.Fatalf("redact=%v expected contradictory plan_declined not to abort ExportEvents: %v", redact, err)
+		}
+
+		entries, err := os.ReadDir(filepath.Join(pendPreDir, "cases"))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("redact=%v expected 1 pending case, got %d (%v)", redact, len(entries), err)
+		}
+		caseName := entries[0].Name()
+		pendBytes, err := os.ReadFile(filepath.Join(pendPreDir, "cases", caseName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		appBytes, err := os.ReadFile(filepath.Join(appDir, "cases", caseName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		declBytes, err := os.ReadFile(filepath.Join(declDir, "cases", caseName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(pendBytes, appBytes) || !bytes.Equal(appBytes, declBytes) {
+			t.Fatalf("redact=%v case bytes leaked final resolution:\npending=%s\napproved=%s\ndeclined=%s", redact, string(pendBytes), string(appBytes), string(declBytes))
+		}
+		parsedDeclCase, err := format.ParseCase(declBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := optionIDs(parsedDeclCase); !reflect.DeepEqual(got, []string{"approve"}) {
+			t.Fatalf("redact=%v declined backlog case options = %v, want [approve] (no answer leakage)", redact, got)
+		}
+		decRaw, err := os.ReadFile(filepath.Join(declDir, "decisions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decSet, err := decisions.Parse(decRaw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := decSet.Lookup(parsedDeclCase); err == nil {
+			t.Fatalf("redact=%v expected Lookup against [approve] case with send_back decision to fail so backtest marks invalid_decision", redact)
+		}
+
+		histPendDir := t.TempDir()
+		if _, err := metronome.ExportPendingEvents(declinedEnding, metronome.PendingOptions{
+			Options: metronome.Options{Workstream: "acme", Redact: redact, Key: key},
+		}, filepath.Join(histPendDir, "cases"), ""); err != nil {
+			t.Fatalf("redact=%v expected historical plan_declined not to abort ExportPendingEvents: %v", redact, err)
+		}
+		pendLaterEntries, err := os.ReadDir(filepath.Join(histPendDir, "cases"))
+		if err != nil || len(pendLaterEntries) != 1 {
+			t.Fatalf("redact=%v expected 1 later pending case, got %d (%v)", redact, len(pendLaterEntries), err)
+		}
+		laterCase, err := format.ReadCaseFile(filepath.Join(histPendDir, "cases", pendLaterEntries[0].Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := optionIDs(laterCase); !reflect.DeepEqual(got, []string{"approve"}) {
+			t.Fatalf("redact=%v later pending backlog case options = %v, want [approve]", redact, got)
+		}
 	}
 }

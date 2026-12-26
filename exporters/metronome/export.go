@@ -855,9 +855,10 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	}
 
 	type encodedCase struct {
-		filename string
-		data     []byte
-		parsed   format.Case
+		filename              string
+		data                  []byte
+		parsed                format.Case
+		contradictorySendBack bool
 	}
 
 	encodedCases := make([]encodedCase, 0, len(selected))
@@ -880,9 +881,10 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		}
 		seenFiles[filename] = true
 		encodedCases = append(encodedCases, encodedCase{
-			filename: filename,
-			data:     rawCase,
-			parsed:   parsedCase,
+			filename:              filename,
+			data:                  rawCase,
+			parsed:                parsedCase,
+			contradictorySendBack: rec.contradictorySendBack,
 		})
 		decisionList = append(decisionList, rec.decision)
 	}
@@ -902,7 +904,14 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		return Summary{}, fmt.Errorf("validate exported decisions file: %w", err)
 	}
 	for _, ec := range encodedCases {
-		if _, err := decSet.Lookup(ec.parsed); err != nil {
+		checkCase := ec.parsed
+		if ec.contradictorySendBack {
+			checkCase.Options = append(slices.Clone(ec.parsed.Options), format.Option{
+				ID:    "send_back",
+				Label: "Send plan back",
+			})
+		}
+		if _, err := decSet.Lookup(checkCase); err != nil {
 			return Summary{}, fmt.Errorf("cross-check exported decision for %s: %w", ec.filename, err)
 		}
 	}
@@ -1027,13 +1036,14 @@ func normalizeEvents(events []Event) ([]Event, error) {
 }
 
 type exportedRecord struct {
-	rawWorkstream string
-	itemID        string
-	rawFlagID     string
-	decidedSeq    int64
-	caseDoc       format.Case
-	decision      decisions.Decision
-	targets       codeHostTargets
+	rawWorkstream         string
+	itemID                string
+	rawFlagID             string
+	decidedSeq            int64
+	contradictorySendBack bool
+	caseDoc               format.Case
+	decision              decisions.Decision
+	targets               codeHostTargets
 }
 
 type trackedWaitInterval struct {
@@ -1637,7 +1647,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			Question:      question,
 			Scope:         scope,
 			AskedAt:       prop.askedAt.UTC().Format(time.RFC3339Nano),
-			Options:       proposalApprovalOptions(prop.canSendBack || optionID == "send_back"),
+			Options:       proposalApprovalOptions(prop.canSendBack),
 			Evidence:      prop.evidence,
 		}
 		wait := decidedAt.Sub(prop.askedAt).String()
@@ -1659,12 +1669,13 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		}
 		idx := len(records)
 		records = append(records, exportedRecord{
-			rawWorkstream: prop.rawWorkstream,
-			itemID:        prop.itemID,
-			decidedSeq:    decidedSeq,
-			caseDoc:       c,
-			decision:      dec,
-			targets:       prop.targets,
+			rawWorkstream:         prop.rawWorkstream,
+			itemID:                prop.itemID,
+			decidedSeq:            decidedSeq,
+			contradictorySendBack: optionID == "send_back" && !prop.canSendBack,
+			caseDoc:               c,
+			decision:              dec,
+			targets:               prop.targets,
 		})
 		it.decisionIndices = append(it.decisionIndices, idx)
 		return idx, nil
