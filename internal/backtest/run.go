@@ -223,6 +223,12 @@ func prepare(cfg Config) ([]item, error) {
 			if !it.matches(prior) {
 				return nil, fmt.Errorf("result or inputs changed for %q: choose a new results directory", it.path)
 			}
+			if prior.OptionCount == nil {
+				prior.OptionCount = it.result.OptionCount
+				if err := save(it.path, prior); err != nil {
+					return nil, fmt.Errorf("cannot resume %q: %w", it.path, err)
+				}
+			}
 			items[i].path = ""
 		}
 	}

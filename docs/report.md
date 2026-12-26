@@ -77,6 +77,8 @@ agreed, abstained or was unusable, and they stay in the agreement table by decis
 waiting time and the outcomes. `backtest` records the number of options on every result as
 `option_count`; a free-text question has none and is still considered. A result written before
 that field existed is treated as having a real choice, and the report says how many there are.
+`backtest --resume` fills the field in from the case for such a result without running
+anything again, and refuses a result whose count contradicts its case.
 
 ## Fixed-option decisions against the most common choice
 

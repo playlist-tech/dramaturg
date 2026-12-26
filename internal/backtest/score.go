@@ -93,6 +93,7 @@ func (it item) matches(r Result) bool {
 		r.DecisionKind != want.DecisionKind || r.BlockerKey != want.BlockerKey ||
 		r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||
 		!slices.Equal(r.Holds, want.Holds) ||
+		(r.OptionCount != nil && (want.OptionCount == nil || *r.OptionCount != *want.OptionCount)) ||
 		r.ChosenOption != want.ChosenOption || r.Counterfactual != want.Counterfactual ||
 		r.RecordedAdvice != want.RecordedAdvice || r.AdviceLead != want.AdviceLead ||
 		r.PlaybookDigest != want.PlaybookDigest || !slices.Equal(r.PlaybookIDs, want.PlaybookIDs) ||

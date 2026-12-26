@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/playlist-tech/dramaturg/internal/decisions"
@@ -26,11 +27,13 @@ func TestEveryResultRecordsHowManyOptionsTheCaseAllowed(t *testing.T) {
 		}
 	}
 
+	assessed := 0
 	cfg := parallelConfig(t, 1, func(_ context.Context, c format.Case, judge bool) (format.Advice, record.Run) {
 		run := record.Run{RunID: "run-" + c.ID, AdviceValid: true}
 		if judge {
 			return format.Advice{Verdict: "recommend", RecommendedOption: "agree"}, run
 		}
+		assessed++
 		if len(c.Options) > 0 {
 			return optionAdvice(c.ID, c.Revision, "hold"), run
 		}
@@ -46,27 +49,39 @@ func TestEveryResultRecordsHowManyOptionsTheCaseAllowed(t *testing.T) {
 	}
 
 	path := filepath.Join(cfg.OutDir, "rollout.result.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		t.Fatal(err)
-	}
-	delete(fields, "option_count")
-	older, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, older, 0o600); err != nil {
-		t.Fatal(err)
+	rewrite := func(change func(map[string]json.RawMessage)) {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		change(fields)
+		edited, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, edited, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	cfg.Resume = true
-	if summary, err := Run(t.Context(), cfg); err != nil || summary.Resumed != 3 {
-		t.Fatalf("resume over a result without an option count: %+v, %v", summary, err)
+
+	rewrite(func(fields map[string]json.RawMessage) { delete(fields, "option_count") })
+	assessed = 0
+	if summary, err := Run(t.Context(), cfg); err != nil || summary.Resumed != 3 || assessed != 0 {
+		t.Fatalf("resume over a result without an option count: %+v, %v, %d assessed", summary, err, assessed)
 	}
-	if kept, err := readResult(path); err != nil || kept.OptionCount != nil {
-		t.Errorf("the older result was rewritten: %+v, %v", kept.OptionCount, err)
+	filled, err := readResult(path)
+	if err != nil || filled.OptionCount == nil || *filled.OptionCount != 2 || filled.RunID != results["rollout"].RunID {
+		t.Errorf("the older result was not filled in from its case: %+v, %v", filled, err)
+	}
+
+	rewrite(func(fields map[string]json.RawMessage) { fields["option_count"] = json.RawMessage("1") })
+	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "inputs changed") || assessed != 0 {
+		t.Fatalf("resume over a count that contradicts the case: %v, %d assessed", err, assessed)
 	}
 }

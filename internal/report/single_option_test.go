@@ -49,8 +49,8 @@ func TestDecisionsWithOneAllowedOptionAreCountedApartFromConsideredOnes(t *testi
 	}
 	markdown := string(Markdown(report))
 	for _, text := range []string{
-		"Every decision a person made is considered: 3 of 7 cases.",
-		"Decisions with only one allowed option are counted apart and never considered: 4. Advice agreed on 2, disagreed on 0, abstained on 1, and 1 had no usable advice.",
+		"A decision is considered when a person made it and more than one answer was allowed: 3 of 7 cases. Only one allowed option: 4. Automatic: 0. No recorded decision: 0.",
+		"Of the 4 decisions with only one allowed option, advice agreed on 2, disagreed on 0, abstained on 1, and 1 had no usable advice.",
 		"is not evidence that the advice can stand in for the person",
 		"does not record how many options were allowed: 1.",
 		"Also left out: 4 with only one allowed option.",
@@ -74,6 +74,10 @@ func TestOneOptionDecisionsStayApartWhateverTheirWait(t *testing.T) {
 	if want := (Cohorts{SingleOption: 2, Automatic: 1}); report.Cohorts != want {
 		t.Errorf("cohorts %+v, want %+v", report.Cohorts, want)
 	}
+	want := "A decision is considered when a person made it after a measured wait of at least 1s and more than one answer was allowed: 0 of 3 cases. Only one allowed option: 2. Decided faster: 0. No measured wait: 0. Automatic: 1. No recorded decision: 0."
+	if markdown := string(Markdown(report)); !strings.Contains(markdown, want) || strings.Contains(markdown, "Every decision a person made is considered") {
+		t.Errorf("considered sentence does not account for every case:\n%s", markdown)
+	}
 }
 
 func TestFreeTextAndUnrecordedOptionCountsAreStillConsidered(t *testing.T) {
@@ -92,7 +96,7 @@ func TestFreeTextAndUnrecordedOptionCountsAreStillConsidered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), `"single_option":{`) || strings.Contains(string(Markdown(report)), "only one allowed option") {
+	if strings.Contains(string(data), `"single_option":{`) || strings.Contains(strings.ToLower(string(Markdown(report))), "only one allowed option") {
 		t.Error("report mentions one-option decisions when there are none")
 	}
 }
