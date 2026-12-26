@@ -17,10 +17,16 @@ both against the same recorded send-back. Only the refreshed advice matches.
 
 ## Use two private exports
 
-Use the same hold-aware [Metronome exporter](../../exporters/metronome/README.md),
-scope, stable `--key-env` key and redaction settings for both polls. Older exporters
-omit the hold field even during an active wait. Do not mix versions. Take the first
-poll while the wait is active. Use a fresh private directory per poll, placing the
+Both polls require a [Metronome exporter](../../exporters/metronome/README.md)
+with [pending hold support](https://github.com/playlist-tech/dramaturg/pull/71).
+Verify the earlier manifest contains `hold.since` and `hold.revisit_at` on the
+selected entry. Older versions omit these fields and always produce `skipped`
+when used for the first poll. Mixing in an older version for the second poll
+could look like a cleared hold.
+
+Keep the same exporter version, scope, stable `--key-env` key and redaction
+settings for both polls. Take the first poll while the wait is active.
+Use a fresh private directory per poll, placing the
 `--pending-out` manifest beside the case files in `--cases-dir`. Set `--as-of`
 to each observation time so a revisit can lapse even if no new event arrived.
 

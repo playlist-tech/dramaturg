@@ -194,3 +194,39 @@ func TestEarlyClearRetriesFromFreshEvidenceAndRejectsStaleReplay(t *testing.T) {
 		t.Fatal("treated archived advice as current after evidence changed")
 	}
 }
+
+func TestRecheckConsumesTwoPollsFromTheBundledExporter(t *testing.T) {
+	dir := t.TempDir()
+	installCLI(t, dir)
+	bin := filepath.Join(dir, "dramaturg-metronome-export")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/dramaturg-metronome-export").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	events := write(t, dir, "events.json", `[
+ {"seq":1,"id":"a","at":"2026-04-01T00:00:00Z","type":"workstream_created","data":{"workstream":"acme"}},
+ {"seq":2,"id":"b","at":"2026-04-01T01:00:00Z","type":"item_added","data":{"workstream":"acme","item_id":"I1","title":"Export","owner":"pat@example.com"}},
+ {"seq":3,"id":"c","at":"2026-04-01T02:00:00Z","type":"plan_proposed","data":{"item_id":"I1","approver":"pat@example.com","slices":[{"title":"Export","repo":"acme/file"}]}},
+ {"seq":4,"id":"d","at":"2026-04-01T03:00:00Z","type":"flow_wait_annotated","data":{"subject":{"kind":"item","id":"I1"},"wait":{"at":"2026-04-01T03:00:00Z","revisit_at":"2026-04-02T00:00:00Z","by":"pat@example.com","reason":"Wait for review"}}}
+]`)
+	t.Setenv("EXAMPLE_KEY", strings.Repeat("a", 32))
+	export := func(name, at string) string {
+		t.Helper()
+		cases := filepath.Join(dir, name)
+		manifest := filepath.Join(cases, "pending.json")
+		cmd := exec.Command(bin, "--pending", "--events", events, "--as-of", at, "--key-env", "EXAMPLE_KEY", "--cases-dir", cases, "--pending-out", manifest)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return manifest
+	}
+	o := options{
+		archive:  dir,
+		held:     export("held", "2026-04-01T04:00:00Z"),
+		current:  export("current", "2026-04-02T00:00:00Z"),
+		casePath: filepath.Join(dir, "current", "plan-I1-seq-3.case.json"),
+		runner:   `cat >/dev/null; echo '{"schema_version":"v1","case_id":"plan-I1","case_revision":"seq-3","verdict":"abstain","confidence":"low","reason":"Check the review verdict.","missing_facts":["review: pending"]}'`,
+	}
+	if status, err := recheck(o); err != nil || status != "reassessed" {
+		t.Fatalf("expected reassessment at revisit time, got %s, %v", status, err)
+	}
+}
