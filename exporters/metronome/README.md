@@ -177,3 +177,13 @@ go run ./cmd/dramaturg-metronome-export \
   `decision_kind`, `asked_at`, `asked_person_id` as an opaque `person-...` HMAC digest suitable
   for `dramaturg assess --bind-to` and repeatable across polls when `--key-env` is set,
   `case_file`, plus `item_id` and `flag_id` when `--redact` is off).
+- When binding to the pending `asked_person_id`, use the same `--key-env` secret for the
+  pending and resolved exports. Pass the opaque ID to `--bind-to`. Keep the secret with
+  the exporter. Score with [`backtest --attachments DIR --match-asked-person`](../../docs/recorded-advice.md#check-the-recipient-after-reassignment)
+  to catch a change of owner even if no second assessment ran.
+- Pass `--asked-since RFC3339` (`Options.AskedSince`) on both `--pending` polls and later
+  resolved (`--decisions-out`) exports to bound the cohort to questions asked at or after the
+  pilot start timestamp (`asked_at >= asked_since`). The exporter still replays full tracker
+  history from `seq 1` so pre-pilot item context, workstream settings, approved plans, prior
+  history and post-decision outcomes remain intact on in-cohort cases while excluding pre-pilot
+  decisions from the scoring denominator and skipping pre-pilot code-host HTTP requests.

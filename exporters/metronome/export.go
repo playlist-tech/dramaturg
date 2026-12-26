@@ -48,6 +48,7 @@ type Event struct {
 
 type Options struct {
 	Workstream string
+	AskedSince string
 	Redact     bool
 	Key        []byte
 	CodeHost   CodeHostOptions
@@ -107,6 +108,50 @@ func ValidatePendingAsOf(raw string) error {
 	return nil
 }
 
+func ValidateAskedSince(raw string) error {
+	trimmed := trimBlank(raw)
+	if trimmed == "" {
+		return errors.New("invalid --asked-since timestamp; expected RFC 3339 date-time")
+	}
+	if _, err := format.ParseRFC3339DateTime(trimmed); err != nil {
+		return errors.New("invalid --asked-since timestamp; expected RFC 3339 date-time")
+	}
+	return nil
+}
+
+func ValidateAskedSinceWindow(askedSince, asOf string) error {
+	since := trimBlank(askedSince)
+	if since != "" {
+		if err := ValidateAskedSince(since); err != nil {
+			return err
+		}
+	}
+	until := trimBlank(asOf)
+	if until != "" {
+		if err := ValidatePendingAsOf(until); err != nil {
+			return err
+		}
+	}
+	if since != "" && until != "" {
+		cmp, err := format.CompareRFC3339(since, until)
+		if err != nil || cmp > 0 {
+			return errors.New("--asked-since timestamp cannot be later than --as-of")
+		}
+	}
+	return nil
+}
+
+func matchesAskedSince(askedAt, askedSince string) (bool, error) {
+	if askedSince == "" {
+		return true, nil
+	}
+	cmp, err := format.CompareRFC3339(askedAt, askedSince)
+	if err != nil {
+		return false, fmt.Errorf("compare asked_at against --asked-since: %w", err)
+	}
+	return cmp >= 0, nil
+}
+
 type Summary struct {
 	EventsRead            int `json:"events_read"`
 	CasesWritten          int `json:"cases_written"`
@@ -121,6 +166,11 @@ type Summary struct {
 func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath string) (Summary, error) {
 	if err := checkOutputPaths(casesDir, decisionsPath); err != nil {
 		return Summary{}, err
+	}
+	if trimBlank(req.Options.AskedSince) != "" {
+		if err := ValidateAskedSince(req.Options.AskedSince); err != nil {
+			return Summary{}, err
+		}
 	}
 	var fetcher *codeHostFetcher
 	if req.Options.CodeHost.Enabled {
@@ -151,6 +201,9 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 		if err := ValidatePendingAsOf(req.Options.AsOf); err != nil {
 			return Summary{}, err
 		}
+	}
+	if err := ValidateAskedSinceWindow(req.Options.AskedSince, req.Options.AsOf); err != nil {
+		return Summary{}, err
 	}
 	var fetcher *codeHostFetcher
 	if req.Options.CodeHost.Enabled {
@@ -436,6 +489,11 @@ func ExportEventsContext(ctx context.Context, events []Event, opts Options, case
 	if err := checkOutputPaths(casesDir, decisionsPath); err != nil {
 		return Summary{}, err
 	}
+	if trimBlank(opts.AskedSince) != "" {
+		if err := ValidateAskedSince(opts.AskedSince); err != nil {
+			return Summary{}, err
+		}
+	}
 	var fetcher *codeHostFetcher
 	if opts.CodeHost.Enabled {
 		var err error
@@ -460,6 +518,9 @@ func ExportPendingEventsContext(ctx context.Context, events []Event, opts Pendin
 			return Summary{}, err
 		}
 	}
+	if err := ValidateAskedSinceWindow(opts.AskedSince, opts.AsOf); err != nil {
+		return Summary{}, err
+	}
 	var fetcher *codeHostFetcher
 	if opts.CodeHost.Enabled {
 		var err error
@@ -477,9 +538,15 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 		return Summary{}, err
 	}
 
+	askedSince := trimBlank(opts.AskedSince)
+	if askedSince != "" {
+		if err := ValidateAskedSince(askedSince); err != nil {
+			return Summary{}, err
+		}
+	}
 	asOf := trimBlank(opts.AsOf)
 	if asOf != "" {
-		if err := ValidatePendingAsOf(asOf); err != nil {
+		if err := ValidateAskedSinceWindow(askedSince, asOf); err != nil {
 			return Summary{}, err
 		}
 		if len(ordered) > 0 {
@@ -528,6 +595,13 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 
 	for _, rec := range pendingRecords {
 		if filterWorkstream != "" && rec.rawWorkstream != filterWorkstream {
+			continue
+		}
+		keep, err := matchesAskedSince(rec.caseDoc.AskedAt, askedSince)
+		if err != nil {
+			return Summary{}, err
+		}
+		if !keep {
 			continue
 		}
 		if fetcher != nil {
@@ -666,11 +740,25 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		defer cancel()
 	}
 
+	askedSince := trimBlank(opts.AskedSince)
+	if askedSince != "" {
+		if err := ValidateAskedSince(askedSince); err != nil {
+			return Summary{}, err
+		}
+	}
+
 	filterWorkstream := trimBlank(opts.Workstream)
 	var selected []exportedRecord
 	var chEnriched, chNotFound, chUnavailable, chOutOfScope, chCapped int
 	for _, rec := range records {
 		if filterWorkstream != "" && rec.rawWorkstream != filterWorkstream {
+			continue
+		}
+		keep, err := matchesAskedSince(rec.caseDoc.AskedAt, askedSince)
+		if err != nil {
+			return Summary{}, err
+		}
+		if !keep {
 			continue
 		}
 		if fetcher != nil {
