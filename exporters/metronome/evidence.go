@@ -115,6 +115,7 @@ type runState struct {
 	itemID       string
 	sliceID      string
 	lastNote     string
+	closed       bool
 	closedReason string
 	closedNote   string
 	giveUpReason string

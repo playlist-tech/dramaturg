@@ -1206,6 +1206,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			closeRun(it.activeRefineRunID, runs)
 			it.activeRefineRunID = ""
 			it.hasActiveRefinement = true
 			it.pendingRefineAsk = nil
@@ -1239,6 +1240,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			closeRun(it.activeRefineRunID, runs)
 			it.activeRefineRunID = ""
 			expectedFlagID := ""
 			if it.refinement != nil {
@@ -1293,6 +1295,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			closeRun(it.activeRefineRunID, runs)
 			it.activeRefineRunID = ""
 			it.hasActiveRefinement = false
 			it.status = "refining"
@@ -1384,6 +1387,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 					}
 					it.hasApprovedPlan = true
 					it.status = "executing"
+					closeRun(it.activePlanRunID, runs)
+					closeRun(it.activeRefineRunID, runs)
 					it.activePlanRunID = ""
 					it.activeRefineRunID = ""
 					if it.approvedPlanSeq == 0 {
@@ -1454,6 +1459,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			} else {
 				it.pendingPlan = prop
 			}
+			closeRun(it.activePlanRunID, runs)
+			it.activePlanRunID = ""
 
 		case "plan_approved":
 			var p struct {
@@ -1482,6 +1489,10 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			it.lastApprovedPlanIdx = idx
 			it.pendingPlan = nil
 			it.status = "executing"
+			closeRun(it.activePlanRunID, runs)
+			closeRun(it.activeRefineRunID, runs)
+			it.activePlanRunID = ""
+			it.activeRefineRunID = ""
 			it.predictedTier = p.ConfirmedTier
 			it.confirmedTier = p.ConfirmedTier
 			it.tierConfirmed = true
@@ -1556,6 +1567,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			closeRun(it.activePlanRunID, runs)
+			it.activePlanRunID = ""
 			if it.pendingPlan != nil && (p.Revision == 0 || p.Revision == it.pendingPlan.seq) {
 				if _, err := finalizeProposal(it, it.pendingPlan, "send_back", ev.Seq, ev.At); err != nil {
 					return nil, err
@@ -1633,6 +1646,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				return nil, err
 			}
 			it.pendingAmend = nil
+			closeRun(it.activePlanRunID, runs)
+			it.activePlanRunID = ""
 			applyDecisionChanges(it.approvedDecisions, it.queuedAmendChanges)
 			it.queuedAmendChanges = nil
 			it.queuedAmendAffected = nil
@@ -1687,6 +1702,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				continue
 			}
 			it := ensureItem(p.ItemID)
+			closeRun(it.activePlanRunID, runs)
+			it.activePlanRunID = ""
 			if it.pendingAmend != nil && (p.Revision == 0 || p.Revision == it.pendingAmend.seq) {
 				if _, err := finalizeProposal(it, it.pendingAmend, "send_back", ev.Seq, ev.At); err != nil {
 					return nil, err
@@ -1707,6 +1724,10 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
 				if it := items[p.ItemID]; it != nil {
+					closeRun(it.activePlanRunID, runs)
+					closeRun(it.activeRefineRunID, runs)
+					it.activePlanRunID = ""
+					it.activeRefineRunID = ""
 					it.pendingPlan = nil
 					it.status = "ready"
 				}
@@ -1718,6 +1739,8 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
 				if it := items[p.ItemID]; it != nil {
+					closeRun(it.activePlanRunID, runs)
+					it.activePlanRunID = ""
 					it.pendingAmend = nil
 					it.queuedAmendChanges = nil
 					it.queuedAmendAffected = nil
@@ -1749,9 +1772,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				stage, _, _ := strings.Cut(ev.Type, "_")
 				runs[p.RunID] = &runState{id: p.RunID, stage: stage, itemID: p.ItemID, sliceID: p.SliceID}
 				if trimBlank(p.SliceID) != "" {
-					ensureSlice(p.SliceID, p.ItemID).lastRunID = p.RunID
+					sl := ensureSlice(p.SliceID, p.ItemID)
+					closeRun(sl.lastRunID, runs)
+					sl.lastRunID = p.RunID
 				} else if trimBlank(p.ItemID) != "" {
 					it := ensureItem(p.ItemID)
+					closeRun(it.lastRunID, runs)
 					it.lastRunID = p.RunID
 					if stage == "plan" {
 						it.status = "planning"
@@ -1789,6 +1815,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 					r = &runState{id: p.RunID}
 					runs[p.RunID] = r
 				}
+				r.closed = true
 				r.closedReason = trimBlank(p.Reason)
 				r.closedNote = trimBlank(p.Note)
 				r.giveUpReason = trimBlank(p.GiveUpReason)
@@ -2638,12 +2665,21 @@ func buildProposalEvidence(ws *workstreamState, it *itemState, slicesByID map[st
 	return evidence
 }
 
+func closeRun(runID string, runs map[string]*runState) {
+	if runID == "" {
+		return
+	}
+	if r := runs[runID]; r != nil {
+		r.closed = true
+	}
+}
+
 func activeRunStage(runID string, runs map[string]*runState) string {
 	if runID == "" {
 		return ""
 	}
 	r := runs[runID]
-	if r == nil || r.closedReason != "" {
+	if r == nil || r.closed || r.closedReason != "" {
 		return ""
 	}
 	return trimBlank(r.stage)
@@ -2675,10 +2711,10 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 	}
 
 	itemOpenStage := activeRunStage(it.lastRunID, runs)
-	if (!it.hasApprovedPlan && it.status == "refining") || it.activeRefineRunID != "" || itemOpenStage == "refine" {
+	if !it.hasApprovedPlan && (it.status == "refining" || it.activeRefineRunID != "" || itemOpenStage == "refine") {
 		return stageRefine
 	}
-	if it.pendingPlan != nil || it.pendingAmend != nil || (!it.hasApprovedPlan && it.status == "planning") || it.activePlanRunID != "" || itemOpenStage == "plan" {
+	if it.pendingPlan != nil || it.pendingAmend != nil || (!it.hasApprovedPlan && it.status == "planning") || it.activePlanRunID != "" {
 		return stagePlan
 	}
 

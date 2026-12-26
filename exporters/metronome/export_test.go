@@ -2737,8 +2737,8 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 			}),
 		},
 		{
-			Seq: 2, ID: "S2", Type: "refine_started", At: ts("2026-04-09T09:01:00Z"),
-			Data: mustRawJSON(t, map[string]any{"item_id": "I70"}),
+			Seq: 2, ID: "S2", Type: "refine_claimed", At: ts("2026-04-09T09:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R-REF", "item_id": "I70"}),
 		},
 		{
 			Seq: 3, ID: "S3", Type: "refine_decided", At: ts("2026-04-09T09:02:00Z"),
@@ -2776,7 +2776,7 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 		},
 		{
 			Seq: 9, ID: "S9", Type: "run_closed", At: ts("2026-04-09T09:05:30Z"),
-			Data: mustRawJSON(t, map[string]any{"run_id": "R-PLAN", "reason": "proposed"}),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R-PLAN"}),
 		},
 		{
 			Seq: 10, ID: "S10", Type: "plan_approved", At: ts("2026-04-09T09:06:00Z"),
