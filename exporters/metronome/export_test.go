@@ -3010,6 +3010,62 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 			Seq: 51, ID: "S51", Type: "flag_resolved", At: ts("2026-04-09T10:16:00Z"),
 			Data: mustRawJSON(t, map[string]any{"flag_id": "F-FF-MERGE", "answer": "Merge", "resolution": "answered"}),
 		},
+		{
+			Seq: 52, ID: "S52", Type: "item_added", At: ts("2026-04-09T11:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I72", "title": "Plan sent back with queued true after deploy",
+				"intent": "Verify plan_sent_back resets deploy, release, and open run state back to plan stage",
+				"owner":  "pat@example.com", "predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 53, ID: "S53", Type: "planned_release_created", At: ts("2026-04-09T11:00:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"release_id": "REL-72", "name": "v72",
+				"members": []map[string]any{{"item_id": "I72"}},
+			}),
+		},
+		{
+			Seq: 54, ID: "S54", Type: "plan_proposed", At: ts("2026-04-09T11:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I72", "approver": "pat@example.com",
+				"slices": []map[string]any{{"title": "First attempt", "repo": "acme/service"}},
+			}),
+		},
+		{
+			Seq: 55, ID: "S55", Type: "plan_approved", At: ts("2026-04-09T11:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I72", "revision": 54, "confirmed_tier": 2, "slice_ids": []string{"I72.1"},
+			}),
+		},
+		{
+			Seq: 56, ID: "S56", Type: "deploy_claimed", At: ts("2026-04-09T11:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R-SB-DP", "item_id": "I72"}),
+		},
+		{
+			Seq: 57, ID: "S57", Type: "deploy_reported", At: ts("2026-04-09T11:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I72",
+				"result":  map[string]any{"verdict": "passed", "summary": "Canary clean", "build": "b-72"},
+			}),
+		},
+		{
+			Seq: 58, ID: "S58", Type: "plan_sent_back", At: ts("2026-04-09T11:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I72", "revision": 54, "reason": "Replan from scratch", "queued": true, "slice_ids": []string{"I72.1"},
+			}),
+		},
+		{
+			Seq: 59, ID: "S59", Type: "flag_raised", At: ts("2026-04-09T11:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F-SENT-BACK-READY", "subject": map[string]any{"kind": "item", "id": "I72"},
+				"ask": "verify", "question": "Confirm scope before replanning I72?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 60, ID: "S60", Type: "flag_resolved", At: ts("2026-04-09T11:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F-SENT-BACK-READY", "answer": "Confirmed", "resolution": "answered"}),
+		},
 	}
 
 	dir := t.TempDir()
@@ -3100,5 +3156,22 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 		if strings.Contains(ffMergeTP, forbidden) {
 			t.Errorf("fix-forward merge case included non-governing unset setting %q:\n%s", forbidden, ffMergeTP)
 		}
+	}
+
+	sentBackRoles := readCase("ask-F-SENT-BACK-READY-seq-59.case.json")
+	sentBackTP := sentBackRoles[metronome.EvidenceTierPolicy].Summary
+	if !strings.Contains(sentBackTP, "Plan gate: unknown (inherited from instance defaults)") {
+		t.Errorf("plan_sent_back queued=true case missing governing plan gate unknown:\n%s", sentBackTP)
+	}
+	for _, forbidden := range []string{"auto-merge tiers", "Auto-merge tiers", "release claim tiers", "Release claim tiers", "deploy stage", "Deploy stage"} {
+		if strings.Contains(sentBackTP, forbidden) {
+			t.Errorf("plan_sent_back queued=true case leaked non-governing unset setting %q:\n%s", forbidden, sentBackTP)
+		}
+	}
+	if _, hasDeploy := sentBackRoles[metronome.EvidenceDeploy]; hasDeploy {
+		t.Errorf("plan_sent_back queued=true case retained withdrawn deploy state")
+	}
+	if _, hasRelease := sentBackRoles[metronome.EvidenceRelease]; hasRelease {
+		t.Errorf("plan_sent_back queued=true case retained withdrawn release state")
 	}
 }
