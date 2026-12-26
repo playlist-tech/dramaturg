@@ -2915,6 +2915,101 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 			Seq: 34, ID: "S34", Type: "flag_resolved", At: ts("2026-04-09T09:29:00Z"),
 			Data: mustRawJSON(t, map[string]any{"flag_id": "F-REL", "answer": "Signed off", "resolution": "answered"}),
 		},
+		{
+			Seq: 35, ID: "S35", Type: "item_added", At: ts("2026-04-09T10:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I71", "title": "Reopened after clean deploy and failed release",
+				"intent": "Verify closed deploy/release runs without run_closed do not shadow merge or pre-release",
+				"owner":  "pat@example.com", "predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 36, ID: "S36", Type: "plan_proposed", At: ts("2026-04-09T10:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I71", "approver": "pat@example.com",
+				"slices": []map[string]any{{"title": "Initial slice", "repo": "acme/service"}},
+			}),
+		},
+		{
+			Seq: 37, ID: "S37", Type: "plan_approved", At: ts("2026-04-09T10:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I71", "revision": 36, "confirmed_tier": 2, "slice_ids": []string{"I71.1"},
+			}),
+		},
+		{
+			Seq: 38, ID: "S38", Type: "pr_opened", At: ts("2026-04-09T10:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I71.1", "repo": "acme/service", "number": 50, "head_sha": "aaaa1111bbbb2222",
+			}),
+		},
+		{
+			Seq: 39, ID: "S39", Type: "pr_merged", At: ts("2026-04-09T10:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I71.1", "merge_commit": "cccc3333dddd4444"}),
+		},
+		{
+			Seq: 40, ID: "S40", Type: "deploy_claimed", At: ts("2026-04-09T10:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R-DP-NO-CLOSE", "item_id": "I71"}),
+		},
+		{
+			Seq: 41, ID: "S41", Type: "deploy_reported", At: ts("2026-04-09T10:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I71",
+				"result":  map[string]any{"verdict": "passed", "summary": "Canary clean", "build": "b-10"},
+			}),
+		},
+		{
+			Seq: 42, ID: "S42", Type: "flag_raised", At: ts("2026-04-09T10:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F-PREREL", "subject": map[string]any{"kind": "item", "id": "I71"},
+				"ask": "answer", "question": "Proceed to release soak?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 43, ID: "S43", Type: "flag_resolved", At: ts("2026-04-09T10:08:00Z"),
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F-PREREL", "answer": "Proceed", "resolution": "answered"}),
+		},
+		{
+			Seq: 44, ID: "S44", Type: "release_claimed", At: ts("2026-04-09T10:09:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R-REL-NO-CLOSE", "item_id": "I71"}),
+		},
+		{
+			Seq: 45, ID: "S45", Type: "release_reported", At: ts("2026-04-09T10:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I71", "outcome": "failed", "reason": "Soak error",
+			}),
+		},
+		{
+			Seq: 46, ID: "S46", Type: "release_fix_forward", At: ts("2026-04-09T10:11:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I71"}),
+		},
+		{
+			Seq: 47, ID: "S47", Type: "amend_proposed", At: ts("2026-04-09T10:12:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I71", "approver": "pat@example.com",
+				"slices": []map[string]any{{"replaces": 0, "title": "Fix soak error", "repo": "acme/service"}},
+			}),
+		},
+		{
+			Seq: 48, ID: "S48", Type: "amend_approved", At: ts("2026-04-09T10:13:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I71", "revision": 47}),
+		},
+		{
+			Seq: 49, ID: "S49", Type: "pr_opened", At: ts("2026-04-09T10:14:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I71.2", "repo": "acme/service", "number": 51, "head_sha": "eeee5555ffff6666",
+			}),
+		},
+		{
+			Seq: 50, ID: "S50", Type: "flag_raised", At: ts("2026-04-09T10:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F-FF-MERGE", "subject": map[string]any{"kind": "item", "id": "I71"},
+				"ask": "decide", "question": "Merge fix-forward PR #51?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 51, ID: "S51", Type: "flag_resolved", At: ts("2026-04-09T10:16:00Z"),
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F-FF-MERGE", "answer": "Merge", "resolution": "answered"}),
+		},
 	}
 
 	dir := t.TempDir()
@@ -2990,5 +3085,20 @@ func TestExportTierPolicyScopesUnsetSettingsByQuestionStageAndDescribesUnrecorde
 	releaseRV := releaseRoles[metronome.EvidenceReview].Summary
 	if strings.Contains(releaseRV, "unverified") || strings.Contains(releaseRV, "approved_head=55667788eeddccbb") {
 		t.Errorf("release case review role carried unverified wording or fabricated approval on unapproved auto_merge:\n%s", releaseRV)
+	}
+
+	preRelTP := readCase("ask-F-PREREL-seq-42.case.json")[metronome.EvidenceTierPolicy].Summary
+	if !strings.Contains(preRelTP, "Release claim tiers: unknown (inherited from instance defaults); deploy stage: unknown (inherited from instance defaults)") {
+		t.Errorf("pre-release case after passed deploy missing governing release/deploy unknowns:\n%s", preRelTP)
+	}
+
+	ffMergeTP := readCase("ask-F-FF-MERGE-seq-50.case.json")[metronome.EvidenceTierPolicy].Summary
+	if !strings.Contains(ffMergeTP, "Auto-merge tiers: unknown (inherited from instance defaults)") {
+		t.Errorf("fix-forward merge case missing governing auto-merge unknown:\n%s", ffMergeTP)
+	}
+	for _, forbidden := range []string{"Plan gate:", "release claim tiers", "Release claim tiers", "deploy stage", "Deploy stage"} {
+		if strings.Contains(ffMergeTP, forbidden) {
+			t.Errorf("fix-forward merge case included non-governing unset setting %q:\n%s", forbidden, ffMergeTP)
+		}
 	}
 }

@@ -1489,10 +1489,17 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			it.lastApprovedPlanIdx = idx
 			it.pendingPlan = nil
 			it.status = "executing"
+			closeRun(it.lastRunID, runs)
 			closeRun(it.activePlanRunID, runs)
 			closeRun(it.activeRefineRunID, runs)
 			it.activePlanRunID = ""
 			it.activeRefineRunID = ""
+			if it.deploy != nil {
+				it.deploy.started = false
+			}
+			if it.release != nil {
+				it.release.awaiting = false
+			}
 			it.predictedTier = p.ConfirmedTier
 			it.confirmedTier = p.ConfirmedTier
 			it.tierConfirmed = true
@@ -1646,8 +1653,15 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				return nil, err
 			}
 			it.pendingAmend = nil
+			closeRun(it.lastRunID, runs)
 			closeRun(it.activePlanRunID, runs)
 			it.activePlanRunID = ""
+			if it.deploy != nil {
+				it.deploy.started = false
+			}
+			if it.release != nil {
+				it.release.awaiting = false
+			}
 			applyDecisionChanges(it.approvedDecisions, it.queuedAmendChanges)
 			it.queuedAmendChanges = nil
 			it.queuedAmendAffected = nil
@@ -2198,8 +2212,11 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				targets = []string{trimBlank(p.ItemID)}
 			}
 			for _, id := range targets {
-				dp := ensureDeploy(ensureItem(id), ev.Seq)
-				dp.started = true
+				it := ensureItem(id)
+				closeRun(it.lastRunID, runs)
+				dp := ensureDeploy(it, ev.Seq)
+				v := strings.ToLower(trimBlank(p.Result.Verdict))
+				dp.started = v == "failed" || v == "error" || v == "blocked"
 				dp.recordedDone = false
 				dp.hasReport = true
 				dp.result = p.Result
@@ -2211,7 +2228,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				ItemID string `json:"item_id"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
-				rel := ensureRelease(ensureItem(p.ItemID), ev.Seq)
+				it := ensureItem(p.ItemID)
+				closeRun(it.lastRunID, runs)
+				if it.deploy != nil {
+					it.deploy.started = false
+				}
+				rel := ensureRelease(it, ev.Seq)
 				rel.awaiting = true
 				rel.done = false
 			}
@@ -2229,7 +2251,12 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
 			}
 			if trimBlank(p.ItemID) != "" {
-				rel := ensureRelease(ensureItem(p.ItemID), ev.Seq)
+				it := ensureItem(p.ItemID)
+				closeRun(it.lastRunID, runs)
+				if it.deploy != nil {
+					it.deploy.started = false
+				}
+				rel := ensureRelease(it, ev.Seq)
 				rel.awaiting = true
 				rel.done = false
 				rel.hasReport = true
@@ -2316,6 +2343,7 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				if ev.Type == "planned_release_signed_off" {
 					for _, fin := range cleanList(p.Finished) {
 						it := ensureItem(fin)
+						closeRun(it.lastRunID, runs)
 						rel := ensureRelease(it, ev.Seq)
 						rel.done = true
 						rel.awaiting = false
@@ -2536,6 +2564,9 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.ItemID) != "" {
 				if it := items[p.ItemID]; it != nil {
 					it.status = "dropped"
+					closeRun(it.lastRunID, runs)
+					closeRun(it.activePlanRunID, runs)
+					closeRun(it.activeRefineRunID, runs)
 					it.activePlanRunID = ""
 					it.activeRefineRunID = ""
 					it.pendingRefineAsk = nil
@@ -2552,6 +2583,15 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				if sl := slicesByID[p.SliceID]; sl != nil {
 					sl.status = "pr_open"
 					ensureSliceReview(sl, ev.Seq).status = "reopened"
+					if it := items[sl.itemID]; it != nil {
+						closeRun(it.lastRunID, runs)
+						if it.deploy != nil {
+							it.deploy.started = false
+						}
+						if it.release != nil {
+							it.release.awaiting = false
+						}
+					}
 					markItemOutcome(sl.itemID, ev.Seq, "", "reopened", false)
 				} else if prefix, _, ok := strings.Cut(p.SliceID, "."); ok {
 					markItemOutcome(prefix, ev.Seq, "", "reopened", false)
@@ -2567,9 +2607,14 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
 			}
 			if trimBlank(p.ItemID) != "" {
-				dp := ensureDeploy(ensureItem(p.ItemID), ev.Seq)
+				it := ensureItem(p.ItemID)
+				closeRun(it.lastRunID, runs)
+				dp := ensureDeploy(it, ev.Seq)
 				dp.reverts++
 				dp.started = false
+				if it.release != nil {
+					it.release.awaiting = false
+				}
 				markItemOutcome(p.ItemID, ev.Seq, p.FlagID, "reverted", false)
 			}
 
@@ -2583,14 +2628,21 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				closeRun(it.lastRunID, runs)
 				if ev.Type == "deploy_fix_forward" {
 					dp := ensureDeploy(it, ev.Seq)
 					dp.fixForwards++
 					dp.started = false
+					if it.release != nil {
+						it.release.awaiting = false
+					}
 				} else {
 					rel := ensureRelease(it, ev.Seq)
 					rel.fixForwards++
 					rel.awaiting = false
+					if it.deploy != nil {
+						it.deploy.started = false
+					}
 				}
 				markItemOutcome(p.ItemID, ev.Seq, p.FlagID, "reopened", false)
 			}
@@ -2601,10 +2653,14 @@ func replayHistory(events []Event, redact bool, dig digester) ([]exportedRecord,
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && p.ItemID != "" {
 				it := ensureItem(p.ItemID)
+				closeRun(it.lastRunID, runs)
 				if ev.Type == "release_done" {
 					rel := ensureRelease(it, ev.Seq)
 					rel.done = true
 					rel.awaiting = false
+					if it.deploy != nil {
+						it.deploy.started = false
+					}
 				} else if ev.Type == "deploy_recorded" {
 					dp := ensureDeploy(it, ev.Seq)
 					dp.recordedDone = true
@@ -2718,20 +2774,6 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 		return stagePlan
 	}
 
-	relNow := (it.release != nil && it.release.awaiting && !it.release.done) || itemOpenStage == "release"
-	dpNow := (it.deploy != nil && it.deploy.started && !it.deploy.recordedDone) || itemOpenStage == "deploy"
-	switch {
-	case relNow && dpNow:
-		if it.release != nil && it.deploy != nil && it.release.lastSeq < it.deploy.lastSeq {
-			return stageDeploy
-		}
-		return stageRelease
-	case relNow:
-		return stageRelease
-	case dpNow:
-		return stageDeploy
-	}
-
 	hasUnmergedPR := false
 	hasOpenSlice := false
 	mergedSlices := 0
@@ -2760,16 +2802,30 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 	if hasOpenSlice || itemOpenStage == "execute" {
 		return stageExecute
 	}
+
+	relNow := (it.release != nil && it.release.awaiting && !it.release.done) || itemOpenStage == "release"
+	dpNow := (it.deploy != nil && it.deploy.started && !it.deploy.recordedDone) || itemOpenStage == "deploy"
+	switch {
+	case relNow && dpNow:
+		if it.release != nil && it.deploy != nil && it.release.lastSeq < it.deploy.lastSeq {
+			return stageDeploy
+		}
+		return stageRelease
+	case relNow:
+		return stageRelease
+	case dpNow:
+		return stageDeploy
+	}
 	if askKind == "verify" && (it.hasApprovedPlan || it.release != nil) {
 		return stageRelease
 	}
 	if it.release != nil && (it.release.hasReport || trimBlank(it.release.plannedStatus) != "" || it.release.done) {
 		return stageRelease
 	}
-	if it.deploy != nil && (it.deploy.hasReport || it.deploy.recordedDone) {
-		return stageDeploy
-	}
 	if len(it.sliceIDs) > 0 && mergedSlices > 0 {
+		return stageRelease
+	}
+	if it.deploy != nil && (it.deploy.hasReport || it.deploy.recordedDone) {
 		return stageRelease
 	}
 	if it.hasApprovedPlan || len(it.sliceIDs) > 0 {
