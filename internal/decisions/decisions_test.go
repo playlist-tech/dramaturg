@@ -310,3 +310,65 @@ func TestLookupChecksExactOrderAndWholeNanosecondsAvailableToWait(t *testing.T) 
 		}
 	}
 }
+
+func TestDecisionsParseAndLookupValidateHoldIntervalsAndRoundTripJSON(t *testing.T) {
+	validDoc := document(`{
+		"scope":"example","case_id":"change-1","case_revision":"r1",
+		"source":"human","decided_at":"2026-01-15T12:10:00Z","option_id":"hold",
+		"asked_person_id":"p1","human_wait":"10m","outcome":"clean",
+		"holds":[
+			{"since":"2026-01-15T12:00:00Z","until":"2026-01-15T12:04:00Z"},
+			{"since":"2026-01-15T12:05:00Z","until":"2026-01-15T12:10:00Z"}
+		]
+	}`)
+	set, err := decisions.Parse(validDoc)
+	if err != nil {
+		t.Fatalf("expected valid holds to parse, got %v", err)
+	}
+	c := fixedCase()
+	c.AskedAt = "2026-01-15T12:00:00Z"
+	got, err := set.Lookup(c)
+	if err != nil {
+		t.Fatalf("expected valid holds to pass Lookup, got %v", err)
+	}
+	if len(got.Holds) != 2 || got.Holds[0].SinceRFC3339() != "2026-01-15T12:00:00Z" || got.Holds[1].UntilRFC3339() != "2026-01-15T12:10:00Z" {
+		t.Fatalf("unexpected parsed holds: %+v", got.Holds)
+	}
+
+	marshaled, err := json.Marshal(decisions.File{SchemaVersion: "v1", Decisions: []decisions.Decision{got}})
+	if err != nil {
+		t.Fatalf("marshal round-trip failed: %v", err)
+	}
+	if _, err := decisions.Parse(marshaled); err != nil {
+		t.Fatalf("re-parse marshaled decision with holds failed: %v\njson=%s", err, string(marshaled))
+	}
+
+	cAfterHoldStart := fixedCase()
+	cAfterHoldStart.AskedAt = "2026-01-15T12:00:01Z"
+	if _, err := set.Lookup(cAfterHoldStart); err == nil || !strings.Contains(err.Error(), "asked_at") {
+		t.Fatalf("expected hold before asked_at to fail Lookup, got %v", err)
+	}
+
+	for _, tt := range []struct {
+		name  string
+		holds string
+		src   string
+		field string
+	}{
+		{"automatic with holds", `[{"since":"2026-01-15T12:00:00Z","until":"2026-01-15T12:01:00Z"}]`, "automatic", "holds"},
+		{"unknown hold property", `[{"since":"2026-01-15T12:00:00Z","until":"2026-01-15T12:01:00Z","reason":"secret"}]`, "human", "reason"},
+		{"invalid RFC3339 since", `[{"since":"not-a-time","until":"2026-01-15T12:01:00Z"}]`, "human", "since"},
+		{"zero length hold", `[{"since":"2026-01-15T12:00:30Z","until":"2026-01-15T12:00:30Z"}]`, "human", "holds[0]"},
+		{"reversed hold", `[{"since":"2026-01-15T12:00:40Z","until":"2026-01-15T12:00:20Z"}]`, "human", "holds[0]"},
+		{"overlapping holds", `[{"since":"2026-01-15T12:00:00Z","until":"2026-01-15T12:00:40Z"},{"since":"2026-01-15T12:00:30Z","until":"2026-01-15T12:00:50Z"}]`, "human", "holds[1]"},
+		{"unsorted holds", `[{"since":"2026-01-15T12:00:30Z","until":"2026-01-15T12:00:40Z"},{"since":"2026-01-15T12:00:10Z","until":"2026-01-15T12:00:20Z"}]`, "human", "holds[1]"},
+		{"hold after decided_at", `[{"since":"2026-01-15T12:00:30Z","until":"2026-01-15T12:01:01Z"}]`, "human", "holds[0]"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := `{"case_id":"c1","case_revision":"r1","source":"` + tt.src + `","decided_at":"2026-01-15T12:01:00Z","answer":"ok","holds":` + tt.holds + `}`
+			if _, err := decisions.Parse(document(rec)); err == nil || !strings.Contains(err.Error(), tt.field) {
+				t.Fatalf("expected error mentioning %q, got %v", tt.field, err)
+			}
+		})
+	}
+}
