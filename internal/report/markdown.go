@@ -64,13 +64,17 @@ func Markdown(report Report) []byte {
 	}
 
 	b.WriteString("\n## Runner time per case\n\n")
-	if report.RunnerTime.MedianMS == nil {
-		b.WriteString("No case was timed.\n")
+	if report.RecordedAdvice {
+		b.WriteString("Not measured. Scoring recorded advice does not assess a case again.\n")
 	} else {
-		fmt.Fprintf(&b, "Median %s, 90th percentile %s, over %s.\n",
-			milliseconds(*report.RunnerTime.MedianMS), milliseconds(*report.RunnerTime.P90MS), plural(report.RunnerTime.Cases, "case"))
+		if report.RunnerTime.MedianMS == nil {
+			b.WriteString("No case was timed.\n")
+		} else {
+			fmt.Fprintf(&b, "Median %s, 90th percentile %s, over %s.\n",
+				milliseconds(*report.RunnerTime.MedianMS), milliseconds(*report.RunnerTime.P90MS), plural(report.RunnerTime.Cases, "case"))
+		}
+		fmt.Fprintf(&b, "\nCases where no runner was started, which have no time: %d.\n", report.RunnerTime.NotRun)
 	}
-	fmt.Fprintf(&b, "\nCases where no runner was started, which have no time: %d.\n", report.RunnerTime.NotRun)
 
 	w := report.HumanWait
 	b.WriteString("\n## How long decisions waited on a person\n\n")

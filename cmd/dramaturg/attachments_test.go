@@ -50,7 +50,7 @@ func recordedFixtures(t *testing.T) (string, string) {
 	shown := option("approve")
 	shown.EvidenceIDs = []string{"criteria"}
 	saveAssessment(t, attachments, "export-shown", "export", "owner-a-key", "run-shown", "2026-02-01T09:08:00Z", shown)
-	saveAssessment(t, attachments, "export-late", "export", "owner-a-key", "run-late", "2026-02-01T09:10:00Z", option("hold"))
+	saveAssessment(t, attachments, "export-late", "export", "owner-b-key", "run-late", "2026-02-01T09:10:00Z", option("hold"))
 	saveAssessment(t, attachments, "rollout-a", "rollout", "owner-a-key", "run-a", "2026-02-01T09:20:00Z", option("hold"))
 	saveAssessment(t, attachments, "rollout-b", "rollout", "owner-b-key", "run-b", "2026-02-01T09:30:00Z", option("hold"))
 	saveAssessment(t, attachments, "retention", "retention", "owner-b-key", "run-text", "2026-02-02T10:16:00Z",

@@ -66,6 +66,7 @@ func loadAttachments(dir string) (func(format.Case) []backtest.Recorded, error) 
 		key := attachmentKey{a.Scope, a.Advice.CaseID, a.Advice.CaseRevision}
 		byCase[key] = append(byCase[key], recordedAdvice{a, assessed, backtest.Recorded{
 			Advice: a.Advice, RunID: a.RunID, AssessedAt: at, PlaybookIDs: a.PlaybookIDs, PlaybookDigest: a.PlaybookDigest,
+			Recipient: a.RecipientDigest,
 		}})
 	}
 	if len(byCase) == 0 {
@@ -76,22 +77,10 @@ func loadAttachments(dir string) (func(format.Case) []backtest.Recorded, error) 
 		candidates := make([]backtest.Recorded, len(found))
 		for i, entry := range found {
 			candidates[i] = entry.candidate
-			switch {
-			case entry.attachment.RecipientDigest != found[0].attachment.RecipientDigest:
-				return markAll(found, backtest.FailureRecipientChanged)
-			case !entry.answers(c):
+			if !entry.answers(c) {
 				candidates[i].Failure = record.OutcomeInvalidAdvice
 			}
 		}
 		return candidates
 	}, nil
-}
-
-func markAll(found []recordedAdvice, failure string) []backtest.Recorded {
-	candidates := make([]backtest.Recorded, len(found))
-	for i, entry := range found {
-		candidates[i] = entry.candidate
-		candidates[i].Failure = failure
-	}
-	return candidates
 }

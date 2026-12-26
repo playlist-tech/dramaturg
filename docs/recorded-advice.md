@@ -49,7 +49,7 @@ there is no advice to score:
 | `no_advice` | No attachment exists for this case and revision. |
 | `advice_after_decision` | Every attachment was assessed at or after the decision. |
 | `invalid_advice` | The attachment does not match its snapshot, or the snapshot is not this question. |
-| `recipient_changed` | Attachments for this case and revision were bound to different recipients. |
+| `recipient_changed` | Attachments assessed before the decision were bound to different recipients. |
 
 ## What the results say
 

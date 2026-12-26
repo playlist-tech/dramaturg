@@ -36,6 +36,7 @@ type Recorded struct {
 	AssessedAt     time.Time
 	PlaybookIDs    []string
 	PlaybookDigest string
+	Recipient      string
 	Failure        string
 }
 

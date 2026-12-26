@@ -542,15 +542,25 @@ func TestAComparisonThatAbstainedIsNotCountedAsHavingNoDecision(t *testing.T) {
 
 func TestRecordedAdviceIsReportedApartFromReplays(t *testing.T) {
 	dir := t.TempDir()
-	recorded := map[string]any{"status": "abstained", "outcome": "clean", "recorded_advice": true, "advice_lead": "2m0s"}
+	recorded := map[string]any{"status": "abstained", "outcome": "clean", "recorded_advice": true, "advice_lead": "2m0s", "run_id": "run-1", "duration_ms": 0}
 	writeResult(t, dir, "a.result.json", recorded)
+	writeResult(t, dir, "late.result.json", map[string]any{"status": "failed", "failure": "advice_after_decision", "recorded_advice": true})
+	writeResult(t, dir, "moved.result.json", map[string]any{"status": "failed", "failure": "recipient_changed", "recorded_advice": true})
 	results, err := ReadResults(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	built := Build(results, nil, 1)
-	if !built.RecordedAdvice || !strings.HasPrefix(string(Markdown(built)), "# Recorded advice report\n\n1 case. Each piece of advice was recorded before the person decided.") {
-		t.Fatalf("recorded advice is not named: %s", Markdown(built))
+	text := string(Markdown(built))
+	if !built.RecordedAdvice || !strings.HasPrefix(text, "# Recorded advice report\n\n3 cases. Each piece of advice was recorded before the person decided.") {
+		t.Fatalf("recorded advice is not named: %s", text)
+	}
+	if !strings.Contains(text, "| `advice_after_decision` | 1 |") || !strings.Contains(text, "| `recipient_changed` | 1 |") {
+		t.Errorf("a recorded-advice failure lost its reason: %s", text)
+	}
+	if built.RunnerTime.Cases != 0 || built.RunnerTime.MedianMS != nil || built.RunnerTime.NotRun != 3 ||
+		!strings.Contains(text, "Not measured. Scoring recorded advice does not assess a case again.") || strings.Contains(text, "Median") {
+		t.Errorf("recorded advice was given a runner time: %+v", built.RunnerTime)
 	}
 
 	writeResult(t, dir, "b.result.json", map[string]any{"status": "abstained", "outcome": "clean"})

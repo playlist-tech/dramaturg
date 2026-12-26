@@ -35,6 +35,10 @@ the JSON report has `recorded_advice: true`. Agreement then means the person cho
 advice already said. Keep these results in their own directory. The reader rejects a directory
 that mixes them with replays or simulations.
 
+Runner time is not measured for recorded advice, because scoring does not assess a case
+again. Every case is counted as not run. Pass the pilot's run records with `--records` to see
+what the assessments cost.
+
 ## Agreement by decision kind
 
 Each case lands in exactly one group, and the groups add up to the cases of the kind.

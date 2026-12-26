@@ -19,10 +19,12 @@ func (it *item) attach(candidates []Recorded) recordedInput {
 		return recordedInput{}
 	}
 	var shown *Recorded
+	reassigned := false
 	for i, candidate := range candidates {
 		if !candidate.AssessedAt.Before(it.decision.DecidedAt) {
 			continue
 		}
+		reassigned = reassigned || shown != nil && candidate.Recipient != shown.Recipient
 		if shown == nil || candidate.AssessedAt.After(shown.AssessedAt) {
 			shown = &candidates[i]
 		}
@@ -32,6 +34,8 @@ func (it *item) attach(candidates []Recorded) recordedInput {
 		it.result.Status, it.result.Failure = StatusFailed, record.OutcomeNoAdvice
 	case shown == nil:
 		it.result.Status, it.result.Failure = StatusFailed, FailureAdviceAfterDecision
+	case reassigned:
+		it.result.Status, it.result.Failure = StatusFailed, FailureRecipientChanged
 	case shown.Failure != "":
 		it.result.Status, it.result.Failure = StatusFailed, shown.Failure
 	case !decides(it.snapshot, shown.Advice):

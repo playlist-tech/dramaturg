@@ -104,9 +104,10 @@ func TestMissingAndMismatchedRecordedAdviceStaysInTheDenominator(t *testing.T) {
 	cfg.Recorded = func(c format.Case) []Recorded {
 		switch c.ID {
 		case "export":
-			wrong := recordedAt(t, "2026-02-01T09:08:00Z", "other", optionAdvice("export", "r2", "approve"))
-			wrong.Failure = FailureRecipientChanged
-			return []Recorded{wrong}
+			first := recordedAt(t, "2026-02-01T09:07:00Z", "first", optionAdvice("export", "r2", "approve"))
+			moved := recordedAt(t, "2026-02-01T09:08:00Z", "moved", optionAdvice("export", "r2", "approve"))
+			moved.Recipient = "someone-else"
+			return []Recorded{moved, first}
 		case "rollout":
 			return []Recorded{recordedAt(t, "2026-02-01T09:30:00Z", "stale", optionAdvice("rollout", "r0", "hold"))}
 		}
