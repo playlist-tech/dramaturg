@@ -5,7 +5,7 @@ Dramaturg recommends what a person actually decided, and what that would have co
 
 ```sh
 dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION]
-    [--format markdown|json] [--out FILE]
+    [--open FILE] [--format markdown|json] [--out FILE]
 ```
 
 | Flag | Effect |
@@ -14,6 +14,7 @@ dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wai
 | `--records FILE` | Add token and cost totals from a run record file. |
 | `--min-cases N` | Fewest cases a decision kind needs before rates are shown. Default 10. |
 | `--min-human-wait DURATION` | Count a decision as considered only when its measured wait is at least this long. |
+| `--open FILE` | Count the questions still open, from a snapshot, beside the results. |
 | `--format` | `markdown` (default) or `json`. |
 | `--out FILE` | Write the report to `FILE` and print nothing. |
 
@@ -153,3 +154,44 @@ the smallest value that at least 90% of the values do not exceed.
 
 `--format json` writes the same numbers with `schema_version` `v1`. A rate or a timing that
 does not apply is absent, not zero.
+
+## Questions still open
+
+A report on decisions says nothing about the questions nobody has answered yet. Pass a
+snapshot of the open questions with `--open FILE` to count them beside the results:
+
+```json
+{
+  "as_of": "2026-04-10T12:00:00Z",
+  "pending": [
+    {
+      "scope": "acme",
+      "case_id": "case-acme-export-104",
+      "case_revision": "plan-rev-1",
+      "decision_kind": "plan_approval",
+      "asked_at": "2026-04-08T09:00:00Z",
+      "hold": { "since": "2026-04-09T09:00:00Z", "revisit_at": "2026-04-20T00:00:00Z" }
+    }
+  ]
+}
+```
+
+Other fields are ignored, so a host's own list of pending questions can be passed as it is
+when it carries these. The file the bundled Metronome exporter writes with `--pending-out`
+is one. The report shows the snapshot time and two groups, each with its
+count, oldest age and median age at the snapshot time, and the counts by decision kind:
+
+- **Under a documented hold.** The host recorded that the question is deliberately held, and
+  the hold is in force at `as_of`: `since` is at or before it and `revisit_at` is after it.
+- **No documented hold.** Every other open question, including one whose hold has lapsed or
+  has not started. This is not the same as waiting on a person: a hold nobody recorded is
+  not known to the report.
+
+Before anyone has decided, there are no results to report. `dramaturg report --open FILE`
+on its own, or with a `--results` directory that exists and holds no result files, reports
+only the open questions and says that it has no agreement, wait or outcome figures. Without
+`--open`, an empty results directory is still an error.
+
+A question with no `asked_at` is counted in its group with its age not known. A question in
+the snapshot that already has a decision in the results is counted apart and left out. An
+open question is neither agreement nor disagreement, and its age is not time saved.

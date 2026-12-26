@@ -14,6 +14,11 @@ const (
 
 func Markdown(report Report) []byte {
 	var b strings.Builder
+	if report.Cases == 0 && report.Open != nil {
+		b.WriteString("# Open questions report\n\nNo decision results were given, so this report has no agreement, wait or outcome figures.\n")
+		openMarkdown(&b, report.Open)
+		return []byte(b.String())
+	}
 	if report.Counterfactual {
 		fmt.Fprintf(&b, "# Counterfactual policy simulation\n\n%s. These comparisons simulate a new policy on past decisions. They cannot measure historical agreement.\n\n", plural(report.Cases, "case"))
 	} else if report.RecordedAdvice {
@@ -90,6 +95,7 @@ func Markdown(report Report) []byte {
 		b.WriteString("Only holds the host recorded are subtracted. A question held without a record counts in full.\n")
 	}
 	fmt.Fprintf(&b, "\nNot applicable (decided automatically): %d. Wait not known: %d.\n", w.NotApplicable, w.Unknown)
+	openMarkdown(&b, report.Open)
 
 	if u := report.Usage; u != nil {
 		b.WriteString("\n## Usage from run records\n\n")

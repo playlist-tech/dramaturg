@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/playlist-tech/dramaturg/internal/backtest"
 	"github.com/playlist-tech/dramaturg/internal/record"
 	"github.com/playlist-tech/dramaturg/internal/report"
 )
@@ -21,11 +22,12 @@ const (
 func runReport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	var resultsDir, recordsPath, outPath, outputFormat string
+	var resultsDir, recordsPath, outPath, outputFormat, openPath string
 	var minCases int
 	fs.StringVar(&resultsDir, "results", "", "directory of backtest result files")
 	fs.StringVar(&recordsPath, "records", "", "run record file to take usage figures from")
 	fs.StringVar(&outPath, "out", "", "path to write the report to")
+	fs.StringVar(&openPath, "open", "", "snapshot of open questions to count beside the results")
 	fs.StringVar(&outputFormat, "format", formatMarkdown, "markdown or json")
 	fs.IntVar(&minCases, "min-cases", report.DefaultMinCases, "fewest cases a decision kind needs before rates are shown")
 	var minimum *time.Duration
@@ -38,16 +40,20 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		return nil
 	})
 
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || resultsDir == "" || minCases < 1 ||
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (resultsDir == "" && openPath == "") || minCases < 1 ||
 		(outputFormat != formatMarkdown && outputFormat != formatJSON) {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
 
-	results, err := report.ReadResults(resultsDir)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+	var results []backtest.Result
+	var err error
+	if resultsDir != "" {
+		results, err = report.ReadResults(resultsDir)
+		if err != nil && !(openPath != "" && errors.Is(err, report.ErrNoResults)) {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	var records []record.Run
 	if recordsPath != "" {
@@ -57,7 +63,16 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	built := report.BuildWith(results, records, report.Options{MinCases: minCases, MinHumanWait: minimum})
+	opts := report.Options{MinCases: minCases, MinHumanWait: minimum}
+	if openPath != "" {
+		snapshot, err := report.ReadSnapshot(openPath)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		opts.Open = &snapshot
+	}
+	built := report.BuildWith(results, records, opts)
 	document := report.Markdown(built)
 	if outputFormat == formatJSON {
 		if document, err = json.MarshalIndent(built, "", "  "); err != nil {

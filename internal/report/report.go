@@ -42,9 +42,12 @@ var (
 	}
 )
 
+var ErrNoResults = errors.New("no results")
+
 type Options struct {
 	MinCases     int
 	MinHumanWait *time.Duration
+	Open         *Snapshot
 }
 
 type Report struct {
@@ -65,6 +68,7 @@ type Report struct {
 	RunnerTime     RunnerTime    `json:"runner_time"`
 	HumanWait      HumanWait     `json:"human_wait"`
 	Usage          *Usage        `json:"usage,omitempty"`
+	Open           *Open         `json:"open_questions,omitempty"`
 }
 
 type Kind struct {
@@ -147,7 +151,7 @@ func ReadResults(dir string) ([]backtest.Result, error) {
 		}
 	}
 	if len(paths) == 0 {
-		return nil, fmt.Errorf("no %s files in %s", "*"+resultSuffix, dir)
+		return nil, fmt.Errorf("%w: no %s files in %s", ErrNoResults, "*"+resultSuffix, dir)
 	}
 	results := make([]backtest.Result, 0, len(paths))
 	for _, path := range paths {
@@ -382,6 +386,9 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 	}
 	if records != nil {
 		report.Usage = usage(results, records)
+	}
+	if opts.Open != nil {
+		report.Open = openQuestions(*opts.Open, results)
 	}
 	return report
 }
