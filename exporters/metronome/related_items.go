@@ -14,6 +14,7 @@ import (
 const (
 	maxRelatedItems             = 5
 	maxRelatedSlicesPerItem     = 6
+	maxRelatedGapEntries        = 16
 	maxRelatedItemsSummaryBytes = 12 << 10
 	maxRelatedSnippetRunes      = 200
 )
@@ -45,9 +46,11 @@ type outgoingDependency struct {
 func buildRelatedItemsRole(
 	it *itemState,
 	targetSlice *sliceState,
+	propKind string,
 	propSpecs []sliceSpecPayload,
 	items map[string]*itemState,
 	slicesByID map[string]*sliceState,
+	repoRenames map[string]string,
 	seq int64,
 	redact bool,
 	dig digester,
@@ -56,7 +59,7 @@ func buildRelatedItemsRole(
 		return format.Evidence{}, false
 	}
 	targetWS := normalizedWorkstream(it.workstream)
-	targetCanonRef := canonicalStructuredRef(it.ref)
+	targetCanonRef := canonicalStructuredRef(it.ref, repoRenames)
 
 	var sameWSItems []*itemState
 	otherWSRefs := map[string]bool{}
@@ -71,7 +74,7 @@ func buildRelatedItemsRole(
 			if id := trimBlank(candidate.id); id != "" {
 				otherWSIDs[id] = true
 			}
-			if cr := canonicalStructuredRef(candidate.ref); cr != "" {
+			if cr := canonicalStructuredRef(candidate.ref, repoRenames); cr != "" {
 				otherWSRefs[cr] = true
 			}
 			continue
@@ -87,10 +90,10 @@ func buildRelatedItemsRole(
 		return strings.Compare(a.id, b.id)
 	})
 
-	targetOutgoing := collectOutgoingDependencies(it, targetSlice, propSpecs, slicesByID)
-	targetPRs := collectExplicitItemPRs(it, slicesByID)
+	targetOutgoing := collectOutgoingDependencies(it, targetSlice, propKind, propSpecs, slicesByID, repoRenames)
+	targetPRs := collectExplicitItemPRs(it, propKind, propSpecs, slicesByID, repoRenames)
 	targetLabels := collectDisplayLabels(it.labels)
-	targetRepos := collectDeclaredItemRepos(it, targetSlice, propSpecs, slicesByID)
+	targetRepos := collectDeclaredItemRepos(it, targetSlice, propKind, propSpecs, slicesByID, repoRenames)
 
 	bySibling := make(map[string]*relatedCandidate, len(sameWSItems))
 	addLink := func(sib *itemState, prio relatedLinkPriority, label string, freq int) {
@@ -126,7 +129,7 @@ func buildRelatedItemsRole(
 	for _, dep := range targetOutgoing {
 		matched := false
 		for _, sib := range sameWSItems {
-			if matchesItemReference(sib, dep.raw, dep.canonRef) {
+			if matchesItemReference(sib, dep.raw, dep.canonRef, repoRenames) {
 				matched = true
 				addLink(sib, linkPriorityDirectAfter, dep.kind+":"+dep.raw, 0)
 			}
@@ -141,19 +144,19 @@ func buildRelatedItemsRole(
 	}
 
 	for _, sib := range sameWSItems {
-		sibDeps := collectOutgoingDependencies(sib, nil, nil, slicesByID)
+		sibDeps := collectOutgoingDependencies(sib, nil, "", nil, slicesByID, repoRenames)
 		for _, dep := range sibDeps {
-			if matchesItemReference(it, dep.raw, dep.canonRef) {
+			if matchesItemReference(it, dep.raw, dep.canonRef, repoRenames) {
 				addLink(sib, linkPriorityDependedOnBy, "depended_on_by", 0)
 				break
 			}
 		}
 
-		sibPRs := collectExplicitItemPRs(sib, slicesByID)
+		sibPRs := collectExplicitItemPRs(sib, "", nil, slicesByID, repoRenames)
 		for _, pr := range sortedSharedKeys(targetPRs, sibPRs) {
 			addLink(sib, linkPrioritySharedRefOrPR, "shared_pr:"+pr, 0)
 		}
-		if targetCanonRef != "" && canonicalStructuredRef(sib.ref) == targetCanonRef && trimBlank(it.ref) != "" {
+		if targetCanonRef != "" && canonicalStructuredRef(sib.ref, repoRenames) == targetCanonRef && trimBlank(it.ref) != "" {
 			addLink(sib, linkPrioritySharedRefOrPR, "shared_ref:"+trimBlank(it.ref), 0)
 		}
 
@@ -162,7 +165,7 @@ func buildRelatedItemsRole(
 			addLink(sib, linkPrioritySharedLabel, "shared_label:"+targetLabels[lower], labelFreq[lower])
 		}
 
-		sibRepos := collectDeclaredItemRepos(sib, nil, nil, slicesByID)
+		sibRepos := collectDeclaredItemRepos(sib, nil, "", nil, slicesByID, repoRenames)
 		for _, repo := range sortedSharedKeys(targetRepos, sibRepos) {
 			addLink(sib, linkPrioritySharedRepo, "shared_repo:"+repo, 0)
 		}
@@ -248,7 +251,7 @@ func compareRelatedCandidates(a, b *relatedCandidate) int {
 
 func siblingLifecycleBucket(status string) int {
 	switch status {
-	case "dropped", "shelved":
+	case "dropped", "shelved", "slices_dropped":
 		return 2
 	case "ready":
 		return 1
@@ -267,9 +270,6 @@ func effectiveSiblingStatus(it *itemState, slicesByID map[string]*sliceState) st
 	if it.done {
 		return "done"
 	}
-	if it.release != nil && it.release.done {
-		return "done"
-	}
 	if it.release != nil && it.release.awaiting {
 		return "releasing"
 	}
@@ -283,6 +283,8 @@ func effectiveSiblingStatus(it *itemState, slicesByID map[string]*sliceState) st
 		hasReview := false
 		hasOpen := false
 		allTerminal := true
+		mergedCount := 0
+		droppedCount := 0
 		for _, sid := range it.sliceIDs {
 			sl := slicesByID[sid]
 			if sl == nil {
@@ -291,7 +293,10 @@ func effectiveSiblingStatus(it *itemState, slicesByID map[string]*sliceState) st
 				continue
 			}
 			switch sl.status {
-			case "merged", "dropped":
+			case "merged":
+				mergedCount++
+			case "dropped":
+				droppedCount++
 			case "in_review", "pr_open", "approved":
 				hasReview = true
 				allTerminal = false
@@ -306,8 +311,14 @@ func effectiveSiblingStatus(it *itemState, slicesByID map[string]*sliceState) st
 		case hasOpen:
 			return "executing"
 		case allTerminal:
+			if mergedCount == 0 {
+				return "slices_dropped"
+			}
 			if it.deploy != nil && it.deploy.recordedDone {
 				return "deployed"
+			}
+			if droppedCount > 0 {
+				return "slices_terminal"
 			}
 			return "slices_merged"
 		}
@@ -427,11 +438,28 @@ func formatRelatedSiblingBlock(cand *relatedCandidate, slicesByID map[string]*sl
 	return strings.Join(lines, "\n"), gaps
 }
 
-func assembleBoundedRelatedSummary(blocks, gaps []string, maxBytes int) string {
-	var gapsText string
-	if len(gaps) > 0 {
-		gapsText = "Gaps:\n- " + strings.Join(gaps, "\n- ")
+func formatBoundedGapsBlock(gaps []string) string {
+	if len(gaps) == 0 {
+		return ""
 	}
+	capped := make([]string, 0, min(len(gaps), maxRelatedGapEntries)+1)
+	limit := min(len(gaps), maxRelatedGapEntries)
+	for i := range limit {
+		if msg := singleLineSnippet(gaps[i], maxRelatedSnippetRunes); msg != "" {
+			capped = append(capped, msg)
+		}
+	}
+	if len(gaps) > maxRelatedGapEntries {
+		capped = append(capped, fmt.Sprintf("omitted %d additional gap notice(s)", len(gaps)-maxRelatedGapEntries))
+	}
+	if len(capped) == 0 {
+		return ""
+	}
+	return "Gaps:\n- " + strings.Join(capped, "\n- ")
+}
+
+func assembleBoundedRelatedSummary(blocks, gaps []string, maxBytes int) string {
+	gapsText := formatBoundedGapsBlock(gaps)
 	bodyText := strings.Join(blocks, "\n\n")
 	switch {
 	case bodyText == "":
@@ -445,7 +473,7 @@ func assembleBoundedRelatedSummary(blocks, gaps []string, maxBytes int) string {
 	}
 	notice := fmt.Sprintf("\n[shortened: exceeded %d-byte related-items summary limit]\n\n", maxBytes)
 	if len(notice)+len(gapsText) >= maxBytes {
-		return truncateUTF8(combined, maxBytes)
+		return truncateUTF8(gapsText, maxBytes)
 	}
 	bodyBudget := maxBytes - len(notice) - len(gapsText)
 	cut := bodyBudget
@@ -488,7 +516,7 @@ func singleLineSnippet(raw string, maxRunes int) string {
 	return strings.TrimSpace(b.String()) + "..."
 }
 
-func collectOutgoingDependencies(it *itemState, targetSlice *sliceState, propSpecs []sliceSpecPayload, slicesByID map[string]*sliceState) []outgoingDependency {
+func collectOutgoingDependencies(it *itemState, targetSlice *sliceState, propKind string, propSpecs []sliceSpecPayload, slicesByID map[string]*sliceState, repoRenames map[string]string) []outgoingDependency {
 	if it == nil {
 		return nil
 	}
@@ -499,7 +527,10 @@ func collectOutgoingDependencies(it *itemState, targetSlice *sliceState, propSpe
 		if trimmed == "" {
 			return
 		}
-		canon := canonicalStructuredRef(trimmed)
+		canon := canonicalStructuredRef(trimmed, repoRenames)
+		if matchesItemReference(it, trimmed, canon, repoRenames) {
+			return
+		}
 		dedupKey := kind + "\x00" + canon + "\x00" + trimmed
 		if canon != "" {
 			dedupKey = kind + "\x00" + canon
@@ -523,13 +554,27 @@ func collectOutgoingDependencies(it *itemState, targetSlice *sliceState, propSpe
 			add("slice_after", dep)
 		}
 	}
-	if len(propSpecs) > 0 {
+	switch propKind {
+	case "plan":
 		for _, sp := range propSpecs {
 			for _, dep := range sp.AfterItems {
 				add("slice_after", dep)
 			}
 		}
-	} else {
+	case "amend":
+		for _, sp := range propSpecs {
+			for _, dep := range sp.AfterItems {
+				add("slice_after", dep)
+			}
+		}
+		for _, sid := range it.sliceIDs {
+			if sl := slicesByID[sid]; sl != nil {
+				for _, dep := range sl.afterItems {
+					add("slice_after", dep)
+				}
+			}
+		}
+	default:
 		if pending := activeSiblingProposal(it); pending != nil {
 			for _, sp := range pending.slices {
 				for _, dep := range sp.AfterItems {
@@ -548,7 +593,7 @@ func collectOutgoingDependencies(it *itemState, targetSlice *sliceState, propSpe
 	return out
 }
 
-func matchesItemReference(candidate *itemState, rawDep, canonDep string) bool {
+func matchesItemReference(candidate *itemState, rawDep, canonDep string, repoRenames map[string]string) bool {
 	if candidate == nil {
 		return false
 	}
@@ -559,53 +604,73 @@ func matchesItemReference(candidate *itemState, rawDep, canonDep string) bool {
 	if trimBlank(candidate.id) == trimmedDep {
 		return true
 	}
-	candCanon := canonicalStructuredRef(candidate.ref)
+	candCanon := canonicalStructuredRef(candidate.ref, repoRenames)
 	return canonDep != "" && candCanon != "" && candCanon == canonDep
 }
 
-func collectExplicitItemPRs(it *itemState, slicesByID map[string]*sliceState) map[string]bool {
+func collectExplicitItemPRs(it *itemState, propKind string, propSpecs []sliceSpecPayload, slicesByID map[string]*sliceState, repoRenames map[string]string) map[string]bool {
 	if it == nil {
 		return nil
 	}
-	soleRepo := soleRepoForItem(it, slicesByID)
+	soleRepo := soleRepoForItem(it, propKind, propSpecs, slicesByID, repoRenames)
 	out := map[string]bool{}
 	for _, rawPR := range it.prs {
-		if pr := canonicalPRKey(rawPR, soleRepo); pr != "" {
+		if pr := canonicalPRKey(rawPR, soleRepo, repoRenames); pr != "" {
 			out[pr] = true
 		}
 	}
-	for _, sid := range it.sliceIDs {
-		sl := slicesByID[sid]
-		if sl == nil || sl.review == nil || sl.review.number <= 0 {
-			continue
-		}
-		if repo := canonicalRepoKey(sl.review.repo); repo != "" {
-			out[fmt.Sprintf("%s#%d", repo, sl.review.number)] = true
+	if propKind != "plan" {
+		for _, sid := range it.sliceIDs {
+			sl := slicesByID[sid]
+			if sl == nil || sl.review == nil || sl.review.number <= 0 {
+				continue
+			}
+			if repo := resolveRenamedRepo(canonicalRepoKey(sl.review.repo), repoRenames); repo != "" {
+				out[fmt.Sprintf("%s#%d", repo, sl.review.number)] = true
+			}
 		}
 	}
 	return out
 }
 
-func soleRepoForItem(it *itemState, slicesByID map[string]*sliceState) string {
+func soleRepoForItem(it *itemState, propKind string, propSpecs []sliceSpecPayload, slicesByID map[string]*sliceState, repoRenames map[string]string) string {
 	repos := map[string]bool{}
-	if cr := canonicalStructuredRef(it.ref); cr != "" {
-		if repo, _, ok := strings.Cut(cr, "#"); ok {
-			if norm := canonicalRepoKey(repo); norm != "" {
+	if repo, ok := parseGitHubRepoFromCanonicalRef(canonicalStructuredRef(it.ref, repoRenames)); ok {
+		repos[repo] = true
+	}
+	switch propKind {
+	case "plan":
+		for _, sp := range propSpecs {
+			if norm := resolveRenamedRepo(canonicalRepoKey(sp.Repo), repoRenames); norm != "" {
 				repos[norm] = true
 			}
 		}
-	}
-	for _, sid := range it.sliceIDs {
-		if sl := slicesByID[sid]; sl != nil {
-			if norm := canonicalRepoKey(sl.repo); norm != "" {
+	case "amend":
+		for _, sid := range it.sliceIDs {
+			if sl := slicesByID[sid]; sl != nil {
+				if norm := resolveRenamedRepo(canonicalRepoKey(sl.repo), repoRenames); norm != "" {
+					repos[norm] = true
+				}
+			}
+		}
+		for _, sp := range propSpecs {
+			if norm := resolveRenamedRepo(canonicalRepoKey(sp.Repo), repoRenames); norm != "" {
 				repos[norm] = true
 			}
 		}
-	}
-	if pending := activeSiblingProposal(it); pending != nil {
-		for _, sp := range pending.slices {
-			if norm := canonicalRepoKey(sp.Repo); norm != "" {
-				repos[norm] = true
+	default:
+		for _, sid := range it.sliceIDs {
+			if sl := slicesByID[sid]; sl != nil {
+				if norm := resolveRenamedRepo(canonicalRepoKey(sl.repo), repoRenames); norm != "" {
+					repos[norm] = true
+				}
+			}
+		}
+		if pending := activeSiblingProposal(it); pending != nil {
+			for _, sp := range pending.slices {
+				if norm := resolveRenamedRepo(canonicalRepoKey(sp.Repo), repoRenames); norm != "" {
+					repos[norm] = true
+				}
 			}
 		}
 	}
@@ -618,10 +683,19 @@ func soleRepoForItem(it *itemState, slicesByID map[string]*sliceState) string {
 	return ""
 }
 
-func collectDeclaredItemRepos(it *itemState, targetSlice *sliceState, propSpecs []sliceSpecPayload, slicesByID map[string]*sliceState) map[string]bool {
+func parseGitHubRepoFromCanonicalRef(canon string) (string, bool) {
+	repoPart, _, ok := strings.Cut(canon, "#")
+	if !ok {
+		return "", false
+	}
+	norm := canonicalRepoKey(repoPart)
+	return norm, norm != ""
+}
+
+func collectDeclaredItemRepos(it *itemState, targetSlice *sliceState, propKind string, propSpecs []sliceSpecPayload, slicesByID map[string]*sliceState, repoRenames map[string]string) map[string]bool {
 	out := map[string]bool{}
 	add := func(raw string) {
-		if repo := canonicalRepoKey(raw); repo != "" {
+		if repo := resolveRenamedRepo(canonicalRepoKey(raw), repoRenames); repo != "" {
 			out[repo] = true
 		}
 	}
@@ -632,15 +706,17 @@ func collectDeclaredItemRepos(it *itemState, targetSlice *sliceState, propSpecs 
 		add(sp.Repo)
 	}
 	if it != nil {
-		for _, sid := range it.sliceIDs {
-			if sl := slicesByID[sid]; sl != nil {
-				add(sl.repo)
-				if sl.review != nil {
-					add(sl.review.repo)
+		if propKind != "plan" {
+			for _, sid := range it.sliceIDs {
+				if sl := slicesByID[sid]; sl != nil {
+					add(sl.repo)
+					if sl.review != nil {
+						add(sl.review.repo)
+					}
 				}
 			}
 		}
-		if len(propSpecs) == 0 {
+		if propKind == "" {
 			if pending := activeSiblingProposal(it); pending != nil {
 				for _, sp := range pending.slices {
 					add(sp.Repo)
@@ -716,6 +792,16 @@ func sortedSharedLabelKeys(a, b map[string]string, freq map[string]int) []string
 	return shared
 }
 
+func resolveRenamedRepo(repo string, repoRenames map[string]string) string {
+	if repo == "" || len(repoRenames) == 0 {
+		return repo
+	}
+	if to, ok := repoRenames[repo]; ok {
+		return to
+	}
+	return repo
+}
+
 func canonicalRepoKey(raw string) string {
 	trimmed := strings.TrimSuffix(trimBlank(raw), ".git")
 	owner, repo, ok := strings.Cut(trimmed, "/")
@@ -742,12 +828,12 @@ func isRepoComponent(s string) bool {
 	return s != ""
 }
 
-func canonicalPRKey(raw, soleRepo string) string {
+func canonicalPRKey(raw, soleRepo string, repoRenames map[string]string) string {
 	trimmed := trimBlank(raw)
 	if trimmed == "" {
 		return ""
 	}
-	if repoNum, ok := parseGitHubIssueOrPRURL(trimmed, true); ok {
+	if repoNum, ok := parseGitHubIssueOrPRURL(trimmed, true, repoRenames); ok {
 		return repoNum
 	}
 	if repo, numStr, ok := strings.Cut(trimmed, "#"); ok {
@@ -756,7 +842,7 @@ func canonicalPRKey(raw, soleRepo string) string {
 				return fmt.Sprintf("%s#%d", soleRepo, n)
 			}
 		}
-		if normRepo := canonicalRepoKey(repo); normRepo != "" {
+		if normRepo := resolveRenamedRepo(canonicalRepoKey(repo), repoRenames); normRepo != "" {
 			if n, okN := parsePositiveNumber(numStr); okN {
 				return fmt.Sprintf("%s#%d", normRepo, n)
 			}
@@ -770,16 +856,16 @@ func canonicalPRKey(raw, soleRepo string) string {
 	return ""
 }
 
-func canonicalStructuredRef(raw string) string {
+func canonicalStructuredRef(raw string, repoRenames map[string]string) string {
 	trimmed := trimBlank(raw)
 	if trimmed == "" {
 		return ""
 	}
-	if repoNum, ok := parseGitHubIssueOrPRURL(trimmed, false); ok {
+	if repoNum, ok := parseGitHubIssueOrPRURL(trimmed, false, repoRenames); ok {
 		return repoNum
 	}
 	if repo, numStr, ok := strings.Cut(trimmed, "#"); ok {
-		if normRepo := canonicalRepoKey(repo); normRepo != "" {
+		if normRepo := resolveRenamedRepo(canonicalRepoKey(repo), repoRenames); normRepo != "" {
 			if n, okN := parsePositiveNumber(numStr); okN {
 				return fmt.Sprintf("%s#%d", normRepo, n)
 			}
@@ -788,10 +874,17 @@ func canonicalStructuredRef(raw string) string {
 	return trimmed
 }
 
-func parseGitHubIssueOrPRURL(raw string, prOnly bool) (string, bool) {
+func parseGitHubIssueOrPRURL(raw string, prOnly bool, repoRenames map[string]string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", false
+	}
+	if port := u.Port(); port != "" {
+		host += ":" + port
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) != 4 {
@@ -810,7 +903,10 @@ func parseGitHubIssueOrPRURL(raw string, prOnly bool) (string, bool) {
 	if repo == "" || !ok {
 		return "", false
 	}
-	return fmt.Sprintf("%s#%d", repo, num), true
+	if host == "github.com" {
+		return fmt.Sprintf("%s#%d", resolveRenamedRepo(repo, repoRenames), num), true
+	}
+	return fmt.Sprintf("%s/%s#%d", host, repo, num), true
 }
 
 func parsePositiveNumber(s string) (int, bool) {

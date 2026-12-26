@@ -394,3 +394,311 @@ func TestRelatedItemsEnforcesCountAndByteCapsWhilePreservingGaps(t *testing.T) {
 		t.Fatalf("expected oldest lower-ranked siblings I_SIB_1 and I_SIB_2 omitted when 7 share label:\n%s", rel)
 	}
 }
+
+func TestRelatedItemsDroppedSlicesReleaseReopenHostBindingSelfRefProposalParityAndRepoRename(t *testing.T) {
+	manyUnmatched := make([]string, 0, 82)
+	manyUnmatched = append(manyUnmatched, "acme/new#1", "some-source-id")
+	for i := 1; i <= 80; i++ {
+		manyUnmatched = append(manyUnmatched, fmt.Sprintf("acme/unrecorded#%d", i))
+	}
+
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "X1", Type: "workstream_created", At: ts("2026-04-10T08:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "X2", Type: "item_added", At: ts("2026-04-10T08:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_ALL_DROPPED",
+				"ref": "acme/old#1", "title": "All slices dropped sibling", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 3, ID: "X3", Type: "plan_proposed", At: ts("2026-04-10T08:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_ALL_DROPPED",
+				"slices":  []map[string]any{{"title": "Dropped slice", "repo": "acme/old"}},
+			}),
+		},
+		{
+			Seq: 4, ID: "X4", Type: "plan_approved", At: ts("2026-04-10T08:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_ALL_DROPPED", "revision": 3, "confirmed_tier": 1, "slice_ids": []string{"I_ALL_DROPPED.1"},
+			}),
+		},
+		{
+			Seq: 5, ID: "X5", Type: "deploy_recorded", At: ts("2026-04-10T08:03:30Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I_ALL_DROPPED"}),
+		},
+		{
+			Seq: 6, ID: "X6", Type: "slice_dropped", At: ts("2026-04-10T08:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I_ALL_DROPPED.1", "reason": "obsolete"}),
+		},
+		{
+			Seq: 7, ID: "X7", Type: "repo_renamed", At: ts("2026-04-10T08:04:30Z"),
+			Data: mustRawJSON(t, map[string]any{"from": "acme/old", "to": "acme/new"}),
+		},
+		{
+			Seq: 8, ID: "X8", Type: "item_added", At: ts("2026-04-10T08:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_MIXED",
+				"ref": "acme/app#10", "title": "Mixed terminal slices", "labels": []string{"grp-a"}, "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 9, ID: "X9", Type: "plan_proposed", At: ts("2026-04-10T08:05:10Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_MIXED",
+				"slices": []map[string]any{
+					{"title": "Merged part", "repo": "acme/app"},
+					{"title": "Dropped part", "repo": "acme/app"},
+				},
+			}),
+		},
+		{
+			Seq: 10, ID: "X10", Type: "plan_approved", At: ts("2026-04-10T08:05:20Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_MIXED", "revision": 9, "confirmed_tier": 1, "slice_ids": []string{"I_MIXED.1", "I_MIXED.2"},
+			}),
+		},
+		{
+			Seq: 11, ID: "X11", Type: "pr_merged", At: ts("2026-04-10T08:05:30Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I_MIXED.1", "merge_commit": "aaa"}),
+		},
+		{
+			Seq: 12, ID: "X12", Type: "slice_dropped", At: ts("2026-04-10T08:05:40Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I_MIXED.2", "reason": "trimmed"}),
+		},
+		{
+			Seq: 13, ID: "X13", Type: "item_added", At: ts("2026-04-10T08:06:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_REOPENED_REL",
+				"ref": "acme/app#11", "title": "Release reopened sibling", "labels": []string{"grp-a"}, "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 14, ID: "X14", Type: "plan_proposed", At: ts("2026-04-10T08:06:10Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_REOPENED_REL",
+				"slices":  []map[string]any{{"title": "Shipped then reopened", "repo": "acme/app"}},
+			}),
+		},
+		{
+			Seq: 15, ID: "X15", Type: "plan_approved", At: ts("2026-04-10T08:06:20Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_REOPENED_REL", "revision": 14, "confirmed_tier": 1, "slice_ids": []string{"I_REOPENED_REL.1"},
+			}),
+		},
+		{
+			Seq: 16, ID: "X16", Type: "pr_merged", At: ts("2026-04-10T08:06:30Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I_REOPENED_REL.1", "merge_commit": "bbb"}),
+		},
+		{
+			Seq: 17, ID: "X17", Type: "release_done", At: ts("2026-04-10T08:06:40Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I_REOPENED_REL"}),
+		},
+		{
+			Seq: 18, ID: "X18", Type: "pr_reopened", At: ts("2026-04-10T08:06:50Z"),
+			Data: mustRawJSON(t, map[string]any{"slice_id": "I_REOPENED_REL.1"}),
+		},
+		{
+			Seq: 19, ID: "X19", Type: "item_added", At: ts("2026-04-10T08:07:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_OTHER_HOST",
+				"ref":   "https://other.example.com/acme/app/issues/10",
+				"title": "DIFFERENT_HOST_SIBLING",
+				"prs":   []string{"https://other.example.com/acme/app/pull/50"},
+				"owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 20, ID: "X20", Type: "item_added", At: ts("2026-04-10T08:07:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_PR50",
+				"ref": "acme/app#500", "title": "Owns PR 50 on github.com",
+				"prs": []string{"acme/app#50"}, "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 21, ID: "X21", Type: "item_added", At: ts("2026-04-10T08:08:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_PARITY",
+				"ref":    "some-source-id",
+				"title":  "Proposal PR parity target",
+				"labels": []string{"grp-a"},
+				"after":  manyUnmatched,
+				"prs":    []string{"#50"},
+				"owner":  "pat@example.com",
+			}),
+		},
+		{
+			Seq: 22, ID: "X22", Type: "plan_proposed", At: ts("2026-04-10T08:09:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_PARITY",
+				"slices":  []map[string]any{{"title": "Target slice", "repo": "acme/app"}},
+			}),
+		},
+		{
+			Seq: 23, ID: "X23", Type: "flag_raised", At: ts("2026-04-10T08:09:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_PARITY", "subject": map[string]any{"kind": "item", "id": "I_PARITY"},
+				"ask": "approve", "question": "Approve I_PARITY?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 24, ID: "X24", Type: "item_added", At: ts("2026-04-10T08:09:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_OTHER_PR50",
+				"ref": "acme/other#501", "title": "PR 50 in acme/other",
+				"prs": []string{"acme/other#50"}, "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 25, ID: "X25", Type: "item_added", At: ts("2026-04-10T08:09:40Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_INVERSE",
+				"ref":   "acme/other#123",
+				"title": "Ambiguous bare PR target",
+				"prs":   []string{"#50"},
+				"owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 26, ID: "X26", Type: "plan_proposed", At: ts("2026-04-10T08:09:50Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_INVERSE",
+				"slices":  []map[string]any{{"title": "Slice in acme/app", "repo": "acme/app"}},
+			}),
+		},
+		{
+			Seq: 27, ID: "X27", Type: "flag_raised", At: ts("2026-04-10T08:09:50Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_INV", "subject": map[string]any{"kind": "item", "id": "I_INVERSE"},
+				"ask": "approve", "question": "Approve I_INVERSE?", "owner": "pat@example.com",
+			}),
+		},
+	}
+
+	stableKey := []byte("0123456789abcdef0123456789abcdef")
+	pendParityDir := t.TempDir()
+	if _, err := metronome.ExportPendingEvents(events[:23], metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: stableKey, RelatedItems: true},
+	}, filepath.Join(pendParityDir, "cases"), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	pendDir := t.TempDir()
+	if _, err := metronome.ExportPendingEvents(events, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: stableKey, RelatedItems: true},
+	}, filepath.Join(pendDir, "cases"), ""); err != nil {
+		t.Fatal(err)
+	}
+
+	resolvedEvents := append(append([]metronome.Event(nil), events...),
+		metronome.Event{
+			Seq: 28, ID: "X28", Type: "plan_declined", At: ts("2026-04-10T08:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I_PARITY", "revision": 22, "reason": "check"}),
+		},
+		metronome.Event{
+			Seq: 29, ID: "X29", Type: "plan_declined", At: ts("2026-04-10T08:10:10Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I_INVERSE", "revision": 26, "reason": "check"}),
+		},
+	)
+	resDir := t.TempDir()
+	if _, err := metronome.ExportEvents(resolvedEvents, metronome.Options{
+		Workstream: "acme", Key: stableKey, RelatedItems: true,
+	}, filepath.Join(resDir, "cases"), filepath.Join(resDir, "decisions.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	pendParityBytes, err := os.ReadFile(filepath.Join(pendParityDir, "cases", "plan-I_PARITY-seq-22.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resParityBytes, err := os.ReadFile(filepath.Join(resDir, "cases", "plan-I_PARITY-seq-22.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(pendParityBytes, resParityBytes) {
+		t.Fatalf("pending and resolved case bytes differed for I_PARITY:\npending=%s\nresolved=%s", string(pendParityBytes), string(resParityBytes))
+	}
+
+	parityCase, err := format.ParseCase(resParityBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := evidenceByID(parityCase)[metronome.EvidenceRelatedItems].Summary
+	for _, want := range []string{
+		"Sibling I_ALL_DROPPED: All slices dropped sibling [ref: acme/old#1] (status: slices_dropped; links: after:acme/new#1)",
+		"Sibling I_PR50: Owns PR 50 on github.com [ref: acme/app#500] (status: ready; links: shared_pr:acme/app#50)",
+		"Sibling I_MIXED: Mixed terminal slices [ref: acme/app#10] (status: slices_terminal;",
+		"Sibling I_REOPENED_REL: Release reopened sibling [ref: acme/app#11] (status: in_review;",
+		"Gaps:\n- ",
+		"omitted 65 additional gap notice(s)",
+	} {
+		if !strings.Contains(rel, want) {
+			t.Fatalf("expected related-items summary to contain %q, got:\n%s", want, rel)
+		}
+	}
+	for _, unwanted := range []string{
+		"DIFFERENT_HOST_SIBLING",
+		"I_OTHER_HOST",
+		"dependency some-source-id",
+		"dependency acme/new#1",
+		"status: slices_merged",
+		"Sibling I_REOPENED_REL: Release reopened sibling [ref: acme/app#11] (status: done",
+	} {
+		if strings.Contains(rel, unwanted) {
+			t.Fatalf("unexpected %q in related-items summary:\n%s", unwanted, rel)
+		}
+	}
+
+	pendInvBytes, err := os.ReadFile(filepath.Join(pendDir, "cases", "plan-I_INVERSE-seq-26.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resInvBytes, err := os.ReadFile(filepath.Join(resDir, "cases", "plan-I_INVERSE-seq-26.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(pendInvBytes, resInvBytes) {
+		t.Fatal("pending and resolved case bytes differed for I_INVERSE")
+	}
+	invCase, err := format.ParseCase(resInvBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invRel := evidenceByID(invCase)[metronome.EvidenceRelatedItems].Summary
+	if strings.Contains(invRel, "I_OTHER_PR50") || strings.Contains(invRel, "shared_pr:") {
+		t.Fatalf("expected ambiguous bare #50 across acme/other and acme/app not to produce false shared_pr:\n%s", invRel)
+	}
+
+	for _, recoveryType := range []string{"deploy_revert", "release_fix_forward"} {
+		recEvents := []metronome.Event{
+			{Seq: 1, ID: "Z1", Type: "workstream_created", At: ts("2026-04-10T08:00:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
+			{Seq: 2, ID: "Z2", Type: "item_added", At: ts("2026-04-10T08:01:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_REL_SIB", "ref": "acme/app#1", "title": "Signed off then recovered", "owner": "pat@example.com"})},
+			{Seq: 3, ID: "Z3", Type: "plan_proposed", At: ts("2026-04-10T08:02:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_REL_SIB", "slices": []map[string]any{{"title": "S1", "repo": "acme/app"}}})},
+			{Seq: 4, ID: "Z4", Type: "plan_approved", At: ts("2026-04-10T08:03:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_REL_SIB", "revision": 3, "confirmed_tier": 1, "slice_ids": []string{"I_REL_SIB.1"}})},
+			{Seq: 5, ID: "Z5", Type: "pr_merged", At: ts("2026-04-10T08:04:00Z"), Data: mustRawJSON(t, map[string]any{"slice_id": "I_REL_SIB.1", "merge_commit": "ccc"})},
+			{Seq: 6, ID: "Z6", Type: "planned_release_signed_off", At: ts("2026-04-10T08:05:00Z"), Data: mustRawJSON(t, map[string]any{"release_id": "REL1", "finished": []string{"I_REL_SIB"}})},
+			{Seq: 7, ID: "Z7", Type: recoveryType, At: ts("2026-04-10T08:06:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_REL_SIB", "flag_id": "F_REC"})},
+			{Seq: 8, ID: "Z8", Type: "item_added", At: ts("2026-04-10T08:07:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_DEP", "ref": "acme/app#2", "title": "Downstream", "after": []string{"acme/app#1"}, "owner": "pat@example.com"})},
+			{Seq: 9, ID: "Z9", Type: "flag_raised", At: ts("2026-04-10T08:08:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_DEP", "subject": map[string]any{"kind": "item", "id": "I_DEP"}, "ask": "answer", "question": "Proceed?", "owner": "pat@example.com"})},
+		}
+		recDir := t.TempDir()
+		if _, err := metronome.ExportPendingEvents(recEvents, metronome.PendingOptions{
+			Options: metronome.Options{Workstream: "acme", RelatedItems: true},
+		}, filepath.Join(recDir, "cases"), ""); err != nil {
+			t.Fatalf("%s export failed: %v", recoveryType, err)
+		}
+		recCase, err := format.ReadCaseFile(filepath.Join(recDir, "cases", "ask-F_DEP-seq-9.case.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		recSummary := evidenceByID(recCase)[metronome.EvidenceRelatedItems].Summary
+		if strings.Contains(recSummary, "status: done") {
+			t.Fatalf("expected %s after planned_release_signed_off to clear done status:\n%s", recoveryType, recSummary)
+		}
+	}
+}

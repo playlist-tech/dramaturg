@@ -1350,6 +1350,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 	pairedApprovalFlags := map[string]bool{}
 	autoNoticeFlags := map[string]bool{}
 	resolvedAskIdx := map[string]int{}
+	repoRenames := map[string]string{}
 	var records []exportedRecord
 	var currentSeq int64
 
@@ -2209,12 +2210,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			if askedOwner == "" {
 				askedOwner = trimBlank(it.owner)
 			}
-			evidence := buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, includeRelated, redact, dig)
+			evidence := buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, repoRenames, kind, ev.Seq, p.Slices, p.Decisions, includeRelated, redact, dig)
 			var targets codeHostTargets
 			if collectCodeHost {
 				unredacted := evidence
 				if redact {
-					unredacted = buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, kind, ev.Seq, p.Slices, p.Decisions, includeRelated, false, dig)
+					unredacted = buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, repoRenames, kind, ev.Seq, p.Slices, p.Decisions, includeRelated, false, dig)
 				}
 				var targetItem *itemState
 				if kind == "amend" {
@@ -2492,10 +2493,6 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			for _, spec := range patchSpecs {
 				if spec.Replaces > 0 && spec.Replaces <= len(it.sliceIDs) {
 					sid := it.sliceIDs[spec.Replaces-1]
-					var existingWaits []trackedWaitInterval
-					if prev := slicesByID[sid]; prev != nil {
-						existingWaits = prev.waits
-					}
 					slicesByID[sid] = &sliceState{
 						id:         sid,
 						itemID:     it.id,
@@ -2505,7 +2502,6 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 						notes:      spec.Notes,
 						criteria:   cleanList(spec.Criteria),
 						afterItems: cleanList(spec.AfterItems),
-						waits:      existingWaits,
 					}
 				} else if spec.Replaces == 0 && appendedIdx < len(it.sliceIDs) {
 					sid := it.sliceIDs[appendedIdx]
@@ -3301,12 +3297,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 
 			isRefine := it != nil && it.refinement != nil && it.refinement.flagID != "" && it.refinement.flagID == p.FlagID
 			stage := determineAskStage(it, sl, slicesByID, runs, askKind, isRefine)
-			askEvidence := buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, items, slicesByID, runs, p.Subject, ev.Seq, stage, includeRelated, redact, dig)
+			askEvidence := buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, items, slicesByID, runs, repoRenames, p.Subject, ev.Seq, stage, includeRelated, redact, dig)
 			var askTargets codeHostTargets
 			if collectCodeHost {
 				unredacted := askEvidence
 				if redact {
-					unredacted = buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, items, slicesByID, runs, p.Subject, ev.Seq, stage, includeRelated, false, dig)
+					unredacted = buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, items, slicesByID, runs, repoRenames, p.Subject, ev.Seq, stage, includeRelated, false, dig)
 				}
 				askTargets = snapshotCodeHostTargets(chScope, it, sl, slicesByID, nil, rawQuestion, unredacted)
 			}
@@ -3532,6 +3528,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				it := ensureItem(p.ItemID)
 				closeRun(it.lastRunID, runs)
 				if ev.Type == "release_done" {
+					it.done = true
 					rel := ensureRelease(it, ev.Seq)
 					rel.done = true
 					rel.awaiting = false
@@ -3607,6 +3604,24 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 					sl.waits = clearTrackedWait(sl.waits, ev.At)
 				}
 			}
+
+		case "repo_renamed":
+			var p struct {
+				From string `json:"from"`
+				To   string `json:"to"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err == nil {
+				from := canonicalRepoKey(p.From)
+				to := canonicalRepoKey(p.To)
+				if from != "" && to != "" && from != to {
+					for k, v := range repoRenames {
+						if v == from {
+							repoRenames[k] = to
+						}
+					}
+					repoRenames[from] = to
+				}
+			}
 		}
 	}
 
@@ -3625,12 +3640,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			if it.terminalAtSeq > 0 && prop.seq <= it.terminalAtSeq {
 				continue
 			}
-			evidence := buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, includeRelated, redact, dig)
+			evidence := buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, repoRenames, prop.kind, prop.seq, prop.slices, prop.decisions, includeRelated, redact, dig)
 			var targets codeHostTargets
 			if collectCodeHost {
 				unredacted := evidence
 				if redact {
-					unredacted = buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, prop.kind, prop.seq, prop.slices, prop.decisions, includeRelated, false, dig)
+					unredacted = buildProposalEvidence(workstreams[it.workstream], it, items, slicesByID, runs, repoRenames, prop.kind, prop.seq, prop.slices, prop.decisions, includeRelated, false, dig)
 				}
 				var targetItem *itemState
 				if prop.kind == "amend" {
@@ -3711,12 +3726,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 		}
 		stage := determineAskStage(it, sl, slicesByID, runs, open.askKind, open.isRefineFlag)
-		askEvidence := buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, items, slicesByID, runs, open.subject, open.seq, stage, includeRelated, redact, dig)
+		askEvidence := buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, items, slicesByID, runs, repoRenames, open.subject, open.seq, stage, includeRelated, redact, dig)
 		var askTargets codeHostTargets
 		if collectCodeHost {
 			unredacted := askEvidence
 			if redact {
-				unredacted = buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, items, slicesByID, runs, open.subject, open.seq, stage, includeRelated, false, dig)
+				unredacted = buildAskEvidence(workstreams[open.rawWorkstream], open.rawWorkstream, it, sl, items, slicesByID, runs, repoRenames, open.subject, open.seq, stage, includeRelated, false, dig)
 			}
 			askTargets = snapshotCodeHostTargets(chScope, it, sl, slicesByID, nil, open.rawQuestion, unredacted)
 		}
@@ -3764,7 +3779,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 	}, nil
 }
 
-func buildProposalEvidence(ws *workstreamState, it *itemState, items map[string]*itemState, slicesByID map[string]*sliceState, runs map[string]*runState, kind string, seq int64, specs []sliceSpecPayload, planDecisions []planDecisionPayload, includeRelated, redact bool, dig digester) []format.Evidence {
+func buildProposalEvidence(ws *workstreamState, it *itemState, items map[string]*itemState, slicesByID map[string]*sliceState, runs map[string]*runState, repoRenames map[string]string, kind string, seq int64, specs []sliceSpecPayload, planDecisions []planDecisionPayload, includeRelated, redact bool, dig digester) []format.Evidence {
 	var evidence []format.Evidence
 	if ev, ok := buildItemRole(it, true, runs, redact, dig); ok {
 		evidence = append(evidence, ev)
@@ -3802,7 +3817,7 @@ func buildProposalEvidence(ws *workstreamState, it *itemState, items map[string]
 		evidence = append(evidence, ev)
 	}
 	if includeRelated {
-		if ev, ok := buildRelatedItemsRole(it, nil, specs, items, slicesByID, seq, redact, dig); ok {
+		if ev, ok := buildRelatedItemsRole(it, nil, kind, specs, items, slicesByID, repoRenames, seq, redact, dig); ok {
 			evidence = append(evidence, ev)
 		}
 	}
@@ -3938,7 +3953,7 @@ func determineAskStage(it *itemState, sl *sliceState, slicesByID map[string]*sli
 	return stagePlan
 }
 
-func buildAskEvidence(ws *workstreamState, rawWorkstream string, it *itemState, sl *sliceState, items map[string]*itemState, slicesByID map[string]*sliceState, runs map[string]*runState, subject subjectPayload, seq int64, stage questionStage, includeRelated, redact bool, dig digester) []format.Evidence {
+func buildAskEvidence(ws *workstreamState, rawWorkstream string, it *itemState, sl *sliceState, items map[string]*itemState, slicesByID map[string]*sliceState, runs map[string]*runState, repoRenames map[string]string, subject subjectPayload, seq int64, stage questionStage, includeRelated, redact bool, dig digester) []format.Evidence {
 	var evidence []format.Evidence
 	if ev, ok := buildItemRole(it, sl == nil, runs, redact, dig); ok {
 		evidence = append(evidence, ev)
@@ -3981,7 +3996,7 @@ func buildAskEvidence(ws *workstreamState, rawWorkstream string, it *itemState, 
 		evidence = append(evidence, ev)
 	}
 	if includeRelated {
-		if ev, ok := buildRelatedItemsRole(it, sl, nil, items, slicesByID, seq, redact, dig); ok {
+		if ev, ok := buildRelatedItemsRole(it, sl, "", nil, items, slicesByID, repoRenames, seq, redact, dig); ok {
 			evidence = append(evidence, ev)
 		}
 	}
