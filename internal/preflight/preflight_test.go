@@ -184,3 +184,28 @@ func TestUniqueMostCommonChoiceCanWinWithoutHalfOfEarlierVotes(t *testing.T) {
 		t.Fatalf("baseline %+v", m)
 	}
 }
+
+func TestChoicesWithOneAllowedOptionNeitherVoteNorCountAsPredictions(t *testing.T) {
+	forced := []string{"a"}
+	rows := []sample{
+		{id: "forced-1", asked: "2026-01-01T00:00:00Z", decided: "2026-01-01T00:01:00Z", choice: "a", options: forced, wait: "1m"},
+		{id: "forced-2", asked: "2026-01-01T00:02:00Z", decided: "2026-01-01T00:03:00Z", choice: "a", options: forced, wait: "1m"},
+		{id: "forced-3", asked: "2026-01-01T00:04:00Z", decided: "2026-01-01T00:05:00Z", choice: "a", options: forced, wait: "1m"},
+		{id: "open-1", asked: "2026-01-01T00:06:00Z", decided: "2026-01-01T00:07:00Z", choice: "b", wait: "1m"},
+		{id: "open-2", asked: "2026-01-01T00:08:00Z", decided: "2026-01-01T00:09:00Z", choice: "b", wait: "1m"},
+	}
+	dir, file := dataset(t, rows)
+
+	got, err := Inspect(dir, file, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	g := got.Groups[0]
+	if want := (Baseline{Eligible: 2, NoHistory: 1, Predicted: 1, Correct: 1, SingleOption: 3}); g.Baseline != want {
+		t.Errorf("baseline %+v, want %+v", g.Baseline, want)
+	}
+	if g.Cases != 5 || g.HumanFixed != 5 || g.HumanWait.Measured != 5 || g.HumanWait.Considered != 5 {
+		t.Errorf("one-option choices left coverage or the wait figures: %+v", g)
+	}
+}

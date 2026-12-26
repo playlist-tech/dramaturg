@@ -76,15 +76,15 @@ func preflightMarkdown(summary preflight.Summary) []byte {
 		fmt.Fprintf(&out, "\nNo cases of kind `%s` were available to check.\n", strings.Join(summary.UnmatchedKinds, "`, `"))
 	}
 	writeEvidenceChecks(&out, summary.Groups)
-	fmt.Fprintln(&out, "\n## Most frequent earlier choice\n\nOnly human choices made before each ask with the same set of options can vote.\n\n| Scope | Decision kind | Eligible choices | Correct/predicted | No history | Tied | Missing ask time |")
-	fmt.Fprintln(&out, "| --- | --- | ---: | ---: | ---: | ---: | ---: |")
+	fmt.Fprintln(&out, "\n## Most frequent earlier choice\n\nOnly human choices made before each ask with the same set of options can vote. A choice with only one allowed option is left out: it can neither be predicted wrongly nor teach the baseline anything.\n\n| Scope | Decision kind | Eligible choices | Correct/predicted | No history | Tied | Missing ask time | One option |")
+	fmt.Fprintln(&out, "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |")
 	for _, g := range summary.Groups {
 		m := g.Baseline
 		score := "—"
 		if m.Predicted > 0 {
 			score = fmt.Sprintf("%d/%d", m.Correct, m.Predicted)
 		}
-		fmt.Fprintf(&out, "| %s | %d | %s | %d | %d | %d |\n", groupCells(g), m.Eligible, score, m.NoHistory, m.Tied, m.MissingTime)
+		fmt.Fprintf(&out, "| %s | %d | %s | %d | %d | %d | %d |\n", groupCells(g), m.Eligible, score, m.NoHistory, m.Tied, m.MissingTime, m.SingleOption)
 	}
 	return out.Bytes()
 }
