@@ -414,12 +414,8 @@ func snapshotCodeHostTargets(allowedRepos []repoID, it *itemState, sl *sliceStat
 
 	if it != nil {
 		if it.deploy != nil && it.deploy.hasReport {
-			b := trimBlank(it.deploy.result.Build)
-			if b != "" {
+			if b := trimBlank(it.deploy.result.Build); b != "" {
 				targets.scanReleaseText(b)
-				if sole, ok := targets.soleRepo(); ok && isHexCommit(b) {
-					targets.addReleaseCommit(sole, b)
-				}
 			}
 		}
 		if it.release != nil && it.release.hasReport {

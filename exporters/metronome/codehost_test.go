@@ -553,7 +553,7 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 	for _, mode := range []string{
 		"stale", "exact", "late-review", "missing-parent-review", "edited",
 		"redact", "redact-http", "redact-401", "not-found-404", "paginated-truncation",
-		"exact-1000-complete", "cap-overflow", "request-timeout",
+		"exact-1000-complete", "cap-overflow", "request-timeout", "numeric-deploy-build",
 		"allowed-repos-block", "empty", "missing-behind", "oversized", "unrelated-compare", "missing-edit",
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -582,6 +582,9 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 			event("plan_approved", early, `{"item_id":"I81","revision":2,"confirmed_tier":2,"slice_ids":["I81.1"]}`)
 			event("pr_opened", early, `{"slice_id":"I81.1","repo":"acme/service","number":81,"head_sha":"aaaa1111"}`)
 			event("pr_merged", "2026-04-10T10:01:00Z", fmt.Sprintf(`{"slice_id":"I81.1","merge_commit":"%s"}`, merge))
+			if mode == "numeric-deploy-build" {
+				event("deploy_reported", "2026-04-10T10:03:00Z", `{"item_id":"I81","result":{"verdict":"passed","summary":"Canary clean","build":"20260410"}}`)
+			}
 			event("release_reported", "2026-04-10T10:04:00Z", `{"item_id":"I81","outcome":"released","summary":"Deployed main-abcdef123456","evidence":"https://github.com/acme/service/compare/deadbeef0000...abcdef123456"}`)
 			event("flag_raised", asked, `{"flag_id":"F81","subject":{"kind":"item","id":"I81"},"ask":"verify","question":"Verify?","owner":"pat@example.com"}`)
 			event("flag_resolved", "2026-04-10T10:09:00Z", `{"flag_id":"F81","answer":"ACTUAL_ANSWER_PRIVATE","resolution":"answered"}`)
@@ -805,6 +808,12 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 					for _, s := range calls {
 						if s == "compare/"+merge+"...13131313" {
 							t.Fatal("unrelated link's head treated as a release")
+						}
+					}
+				case "numeric-deploy-build":
+					for _, s := range calls {
+						if strings.Contains(s, "20260410") {
+							t.Fatalf("numeric deploy build id treated as commit SHA in %q", s)
 						}
 					}
 				}
