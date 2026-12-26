@@ -821,3 +821,85 @@ func TestCodeHostSurfacesGapsPaginationTruncationAllowedReposAndIncompleteCompar
 		})
 	}
 }
+
+func TestCodeHostOmitsAmbiguousSecondsOnlyUntilTheNextQuestion(t *testing.T) {
+	const early = "2026-04-10T10:03:59Z"
+	const same = "2026-04-10T10:04:00Z"
+	const offset = "2026-04-10T12:04:00+02:00"
+	const precise = "2026-04-10T10:04:00.4999999999Z"
+	const atAsk = "2026-04-10T10:04:00.5Z"
+	events := releaseQuestions()
+	events[2].At = ts(atAsk)
+	events[0].Data = mustRawJSON(t, map[string]any{
+		"item_id": "I1", "workstream": "acme", "prs": []string{"acme/service#81"}, "title": "Verify release",
+	})
+
+	client := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+		var response any
+		switch r.URL.Path {
+		case "/repos/acme/service/pulls/81":
+			response = map[string]any{"number": 81, "merged": true, "merged_at": offset, "merge_commit_sha": replayMerge}
+		case "/repos/acme/service/issues/81/comments":
+			response = []map[string]any{
+				{"id": 1, "body": "prior-comment", "created_at": early, "updated_at": early},
+				{"id": 2, "body": "ambiguous-edit", "created_at": early, "updated_at": same},
+				{"id": 3, "body": "precise-comment", "created_at": precise, "updated_at": atAsk},
+				{"id": 4, "body": "ambiguous-comment", "created_at": same, "updated_at": same},
+				{"id": 11, "body": "precise-after", "created_at": early, "updated_at": "2026-04-10T10:04:00.5000000001Z"},
+			}
+		case "/repos/acme/service/pulls/81/reviews":
+			response = []map[string]any{
+				{"id": 5, "state": "APPROVED", "submitted_at": same},
+				{"id": 6, "state": "COMMENTED", "submitted_at": early, "updated_at": offset, "body": "ambiguous-review-edit"},
+				{"id": 7, "state": "COMMENTED", "submitted_at": early},
+			}
+		case "/repos/acme/service/pulls/81/comments":
+			response = []map[string]any{
+				{"id": 8, "pull_request_review_id": 5, "body": "ambiguous-parent", "created_at": early, "updated_at": early},
+				{"id": 9, "pull_request_review_id": 7, "body": "ambiguous-inline", "created_at": offset, "updated_at": offset},
+				{"id": 10, "pull_request_review_id": 7, "body": "precise-inline", "created_at": precise, "updated_at": precise},
+			}
+		case "/repos/acme/service/compare/" + replayMerge + "...fedcba654321":
+			response = map[string]any{"status": "ahead", "ahead_by": 1, "behind_by": 0}
+		default:
+			t.Errorf("unexpected lookup %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Fatal(err)
+		}
+	})
+	dir := t.TempDir()
+	cases := filepath.Join(dir, "cases")
+	opts := metronome.Options{CodeHost: metronome.CodeHostOptions{
+		Enabled:      true,
+		BaseURL:      "https://codehost.example.com",
+		Token:        replayCredential,
+		Client:       client,
+		AllowedRepos: []string{"acme/service"},
+	}}
+	if _, err := metronome.ExportEventsContext(t.Context(), events, opts, cases, filepath.Join(dir, "decisions.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ask-F1-seq-3.case.json", "ask-F2-seq-6.case.json"} {
+		c, err := format.ReadCaseFile(filepath.Join(cases, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		summary := evidenceByID(c)[metronome.EvidenceCodeHost].Summary
+		for _, present := range []string{"prior-comment", "precise-comment", "precise-inline"} {
+			if !strings.Contains(summary, present) {
+				t.Errorf("%s lost %q", c.ID, present)
+			}
+		}
+		for _, deferred := range []string{
+			"ambiguous-comment", "ambiguous-edit", "precise-after", "review-5 ",
+			"ambiguous-review-edit", "ambiguous-parent", "ambiguous-inline", replayMerge,
+		} {
+			if strings.Contains(summary, deferred) != (c.ID == "ask-F2") {
+				t.Errorf("%s: wrong visibility for %q", c.ID, deferred)
+			}
+		}
+	}
+}
