@@ -238,9 +238,8 @@ func held(result backtest.Result) (time.Duration, error) {
 	if len(result.Holds) == 0 {
 		return 0, nil
 	}
-	wait, err := time.ParseDuration(result.HumanWait)
-	if result.Source != sourceHuman || err != nil {
-		return 0, errors.New("holds need a decision by a person with a measured wait")
+	if result.Source != sourceHuman {
+		return 0, errors.New("holds need a decision by a person")
 	}
 	var total time.Duration
 	var last time.Time
@@ -256,7 +255,10 @@ func held(result backtest.Result) (time.Duration, error) {
 		total += until.Sub(since)
 		last = until
 	}
-	if total > wait {
+	if result.HumanWait == "" {
+		return 0, nil
+	}
+	if wait, err := time.ParseDuration(result.HumanWait); err != nil || total > wait {
 		return 0, errors.New("holds total more than human_wait")
 	}
 	return total, nil

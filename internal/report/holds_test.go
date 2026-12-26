@@ -96,7 +96,6 @@ func TestReadResultsRejectsHoldsItCannotSubtract(t *testing.T) {
 		"overlapping":          base(hold("2026-04-10T10:00:00Z", "2026-04-10T12:00:00Z"), hold("2026-04-10T11:00:00Z", "2026-04-10T13:00:00Z")),
 		"longer than the wait": base(hold("2026-04-10T10:00:00Z", "2026-04-10T15:00:00Z")),
 		"automatic decision":   automatic,
-		"no measured wait":     unmeasured,
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -109,7 +108,12 @@ func TestReadResultsRejectsHoldsItCannotSubtract(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeResult(t, dir, "good.result.json", base(hold("2026-04-10T10:00:00Z", "2026-04-10T12:00:00Z"), hold("2026-04-10T12:00:00Z", "2026-04-10T14:00:00Z")))
-	if _, err := ReadResults(dir); err != nil {
-		t.Errorf("adjacent holds that fill the wait were refused: %v", err)
+	writeResult(t, dir, "unmeasured.result.json", unmeasured)
+	results, err := ReadResults(dir)
+	if err != nil {
+		t.Fatalf("adjacent holds that fill the wait, or holds on an unmeasured wait, were refused: %v", err)
+	}
+	if got := Build(results, nil, 1).HumanWait; got.Measured != 1 || got.Unknown != 1 || got.WithHold != 1 || *got.OutsideHoldsMedianSeconds != 0 {
+		t.Errorf("an unmeasured wait was given a figure: %+v", got)
 	}
 }
