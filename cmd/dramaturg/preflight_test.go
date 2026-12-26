@@ -76,7 +76,8 @@ func TestPreflightMakesCohortTotalsComparableInMarkdown(t *testing.T) {
 	if code := run(args, &stdout, &stderr); code != 0 {
 		t.Fatal(stderr.String())
 	}
-	for _, want := range []string{"| Scope | Decision kind | Cases |", "| `acme` | `plan_approval` | 2 | 2 | 2 | 0 | 0 | 0 | 0 |", "1950s", "3600s", "0/1"} {
+	for _, want := range []string{"| Scope | Decision kind | Cases |", "| `acme` | `plan_approval` | 2 | 2 | 2 | 0 | 0 | 0 | 0 |", "1950s", "3600s", "0/1",
+		"| Missing ask time | One option |", "| `acme` | `plan_approval` | 2 | 0/1 | 1 | 0 | 0 | 0 |"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("missing %q in %s", want, stdout.String())
 		}

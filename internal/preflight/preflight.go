@@ -58,12 +58,13 @@ type Wait struct {
 }
 
 type Baseline struct {
-	Eligible    int `json:"eligible"`
-	Predicted   int `json:"predicted"`
-	Correct     int `json:"correct"`
-	NoHistory   int `json:"no_history"`
-	Tied        int `json:"tied"`
-	MissingTime int `json:"missing_time"`
+	Eligible     int `json:"eligible"`
+	Predicted    int `json:"predicted"`
+	Correct      int `json:"correct"`
+	NoHistory    int `json:"no_history"`
+	Tied         int `json:"tied"`
+	MissingTime  int `json:"missing_time"`
+	SingleOption int `json:"single_option"`
 }
 
 type cohort struct {
@@ -196,6 +197,10 @@ func (g *cohort) add(c format.Case, set decisions.Set, minimum *time.Duration) {
 		return
 	}
 	g.HumanFixed++
+	if len(c.Options) == 1 {
+		g.Baseline.SingleOption++
+		return
+	}
 	if !eligible {
 		return
 	}

@@ -99,6 +99,11 @@ time excludes the choice from both prediction and history.
 Predict the single most frequent option. Leave a tie unpredicted. The four counts
 `predicted`, `no_history`, `tied` and `missing_time` add up to `baseline.eligible`,
 the human choices that passed the wait filter.
+A human choice on a case with exactly one option is counted as `baseline.single_option`
+and left out of `baseline.eligible`: it is never predicted and never votes. The person could
+not have answered differently, so a correct prediction there would say nothing. Those
+choices stay in the case counts and the wait figures, as they do in the
+[report](report.md#considered-decisions).
 The `correct` count is a subset of `predicted`. A dash means no prediction was possible
 or a wait statistic had no observations.
 
