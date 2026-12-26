@@ -142,7 +142,7 @@ is sent anywhere.
 ## Report on a backtest
 
 ```sh
-dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION] [--format markdown|json]
+dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION] [--open FILE] [--format markdown|json]
 ```
 
 `report` reads a directory of backtest results and shows, per decision kind, how often
