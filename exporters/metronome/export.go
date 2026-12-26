@@ -855,9 +855,10 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	}
 
 	type encodedCase struct {
-		filename string
-		data     []byte
-		parsed   format.Case
+		filename              string
+		data                  []byte
+		parsed                format.Case
+		contradictorySendBack bool
 	}
 
 	encodedCases := make([]encodedCase, 0, len(selected))
@@ -880,9 +881,10 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		}
 		seenFiles[filename] = true
 		encodedCases = append(encodedCases, encodedCase{
-			filename: filename,
-			data:     rawCase,
-			parsed:   parsedCase,
+			filename:              filename,
+			data:                  rawCase,
+			parsed:                parsedCase,
+			contradictorySendBack: rec.contradictorySendBack,
 		})
 		decisionList = append(decisionList, rec.decision)
 	}
@@ -902,7 +904,14 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		return Summary{}, fmt.Errorf("validate exported decisions file: %w", err)
 	}
 	for _, ec := range encodedCases {
-		if _, err := decSet.Lookup(ec.parsed); err != nil {
+		checkCase := ec.parsed
+		if ec.contradictorySendBack {
+			checkCase.Options = append(slices.Clone(ec.parsed.Options), format.Option{
+				ID:    "send_back",
+				Label: "Send plan back",
+			})
+		}
+		if _, err := decSet.Lookup(checkCase); err != nil {
 			return Summary{}, fmt.Errorf("cross-check exported decision for %s: %w", ec.filename, err)
 		}
 	}
@@ -1027,13 +1036,14 @@ func normalizeEvents(events []Event) ([]Event, error) {
 }
 
 type exportedRecord struct {
-	rawWorkstream string
-	itemID        string
-	rawFlagID     string
-	decidedSeq    int64
-	caseDoc       format.Case
-	decision      decisions.Decision
-	targets       codeHostTargets
+	rawWorkstream         string
+	itemID                string
+	rawFlagID             string
+	decidedSeq            int64
+	contradictorySendBack bool
+	caseDoc               format.Case
+	decision              decisions.Decision
+	targets               codeHostTargets
 }
 
 type trackedWaitInterval struct {
@@ -1182,18 +1192,20 @@ type priorAnsweredAsk struct {
 }
 
 type pendingProposal struct {
-	kind          string
-	seq           int64
-	askedAt       time.Time
-	rawWorkstream string
-	itemID        string
-	question      string
-	askedOwner    string
-	flagID        string
-	slices        []sliceSpecPayload
-	decisions     []planDecisionPayload
-	evidence      []format.Evidence
-	targets       codeHostTargets
+	kind           string
+	seq            int64
+	askedAt        time.Time
+	rawWorkstream  string
+	itemID         string
+	question       string
+	askedOwner     string
+	proposalSource string
+	canSendBack    bool
+	flagID         string
+	slices         []sliceSpecPayload
+	decisions      []planDecisionPayload
+	evidence       []format.Evidence
+	targets        codeHostTargets
 }
 
 type openAsk struct {
@@ -1226,6 +1238,8 @@ type itemState struct {
 	labels              []string
 	after               []string
 	prs                 []string
+	started             string
+	plannedSlices       []sliceSpecPayload
 	rollout             *rolloutPayload
 	skippedStages       []string
 	predictedTier       int
@@ -1287,9 +1301,87 @@ type sliceSpecPayload struct {
 	Repo       string   `json:"repo"`
 	Notes      string   `json:"notes,omitempty"`
 	Criteria   []string `json:"criteria,omitempty"`
+	Approvers  []string `json:"approvers,omitempty"`
 	After      []int    `json:"after,omitempty"`
 	AfterItems []string `json:"after_items,omitempty"`
+	SourceRef  string   `json:"source_ref,omitempty"`
+	PRs        []string `json:"prs,omitempty"`
 	Release    bool     `json:"release,omitempty"`
+}
+
+func importedSliceSpecs(specs []sliceSpecPayload) bool {
+	return len(specs) > 0 && !slices.ContainsFunc(specs, func(spec sliceSpecPayload) bool {
+		return spec.SourceRef == ""
+	})
+}
+
+func (it *itemState) backlogAuthored() bool {
+	return it != nil && len(it.plannedSlices) > 0 && it.started == "" && !importedSliceSpecs(it.plannedSlices)
+}
+
+func proposalApprovalOptions(canSendBack bool) []format.Option {
+	if !canSendBack {
+		return []format.Option{
+			{ID: "approve", Label: "Approve plan"},
+		}
+	}
+	return []format.Option{
+		{ID: "approve", Label: "Approve plan"},
+		{ID: "send_back", Label: "Send plan back"},
+	}
+}
+
+func legacyBacklogProposal(previous, proposed Event, it *itemState, specs []sliceSpecPayload, repoRenames map[string]string) bool {
+	if it == nil || previous.Type != "plan_started" || previous.Actor != proposed.Actor || !previous.At.Equal(proposed.At) ||
+		len(it.plannedSlices) == 0 || importedSliceSpecs(it.plannedSlices) || !equalLegacySliceSpecs(it.plannedSlices, specs, repoRenames) {
+		return false
+	}
+	var started struct {
+		ItemID string `json:"item_id"`
+	}
+	if json.Unmarshal(previous.Data, &started) != nil || started.ItemID != it.id {
+		return false
+	}
+	startRequest, proposalRequest := eventRequestPrefix(previous.ID), eventRequestPrefix(proposed.ID)
+	return startRequest == "" || proposalRequest == "" || startRequest == proposalRequest
+}
+
+func equalLegacySliceSpecs(a, b []sliceSpecPayload, repoRenames map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		left, right := a[i], b[i]
+		if normLeft := resolveRenamedRepo(canonicalRepoKey(left.Repo), repoRenames); normLeft != "" {
+			left.Repo = normLeft
+		}
+		if normRight := resolveRenamedRepo(canonicalRepoKey(right.Repo), repoRenames); normRight != "" {
+			right.Repo = normRight
+		}
+		if left.Replaces != right.Replaces ||
+			left.Title != right.Title ||
+			left.Repo != right.Repo ||
+			left.Notes != right.Notes ||
+			left.SourceRef != right.SourceRef ||
+			left.Release != right.Release ||
+			!slices.Equal(left.Criteria, right.Criteria) ||
+			!slices.Equal(left.Approvers, right.Approvers) ||
+			!slices.Equal(left.After, right.After) ||
+			!slices.Equal(left.AfterItems, right.AfterItems) ||
+			!slices.Equal(left.PRs, right.PRs) {
+			return false
+		}
+	}
+	return true
+}
+
+func eventRequestPrefix(id string) string {
+	if separator := strings.LastIndexByte(id, '/'); separator > 0 {
+		if _, err := strconv.Atoi(id[separator+1:]); err == nil {
+			return id[:separator]
+		}
+	}
+	return ""
 }
 
 type planDecisionPayload struct {
@@ -1555,11 +1647,8 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			Question:      question,
 			Scope:         scope,
 			AskedAt:       prop.askedAt.UTC().Format(time.RFC3339Nano),
-			Options: []format.Option{
-				{ID: "approve", Label: "Approve plan"},
-				{ID: "send_back", Label: "Send plan back"},
-			},
-			Evidence: prop.evidence,
+			Options:       proposalApprovalOptions(prop.canSendBack),
+			Evidence:      prop.evidence,
 		}
 		wait := decidedAt.Sub(prop.askedAt).String()
 		var itemWaits [][]trackedWaitInterval
@@ -1580,18 +1669,19 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		}
 		idx := len(records)
 		records = append(records, exportedRecord{
-			rawWorkstream: prop.rawWorkstream,
-			itemID:        prop.itemID,
-			decidedSeq:    decidedSeq,
-			caseDoc:       c,
-			decision:      dec,
-			targets:       prop.targets,
+			rawWorkstream:         prop.rawWorkstream,
+			itemID:                prop.itemID,
+			decidedSeq:            decidedSeq,
+			contradictorySendBack: optionID == "send_back" && !prop.canSendBack,
+			caseDoc:               c,
+			decision:              dec,
+			targets:               prop.targets,
 		})
 		it.decisionIndices = append(it.decisionIndices, idx)
 		return idx, nil
 	}
 
-	for _, ev := range events {
+	for evIdx, ev := range events {
 		currentSeq = ev.Seq
 		switch ev.Type {
 		case "workstream_created":
@@ -1738,20 +1828,22 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 
 		case "item_added":
 			var p struct {
-				Workstream    string          `json:"workstream"`
-				ItemID        string          `json:"item_id"`
-				Ref           string          `json:"ref"`
-				Title         string          `json:"title"`
-				Intent        string          `json:"intent"`
-				Details       string          `json:"details"`
-				Criteria      []string        `json:"criteria"`
-				Labels        []string        `json:"labels"`
-				After         []string        `json:"after"`
-				PRs           []string        `json:"prs"`
-				Rollout       *rolloutPayload `json:"rollout"`
-				Owner         string          `json:"owner"`
-				PredictedTier int             `json:"predicted_tier"`
-				TierDefaulted bool            `json:"tier_defaulted"`
+				Workstream    string             `json:"workstream"`
+				ItemID        string             `json:"item_id"`
+				Ref           string             `json:"ref"`
+				Title         string             `json:"title"`
+				Intent        string             `json:"intent"`
+				Details       string             `json:"details"`
+				Criteria      []string           `json:"criteria"`
+				Labels        []string           `json:"labels"`
+				After         []string           `json:"after"`
+				PRs           []string           `json:"prs"`
+				Started       string             `json:"started"`
+				Slices        []sliceSpecPayload `json:"slices"`
+				Rollout       *rolloutPayload    `json:"rollout"`
+				Owner         string             `json:"owner"`
+				PredictedTier int                `json:"predicted_tier"`
+				TierDefaulted bool               `json:"tier_defaulted"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
@@ -1776,6 +1868,8 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			it.labels = cleanList(p.Labels)
 			it.after = cleanList(p.After)
 			it.prs = cleanList(p.PRs)
+			it.started = p.Started
+			it.plannedSlices = slices.Clone(p.Slices)
 			it.rollout = p.Rollout
 			it.owner = p.Owner
 			it.status = "ready"
@@ -1786,14 +1880,16 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 
 		case "item_updated", "item_restored":
 			var p struct {
-				ItemID   string   `json:"item_id"`
-				Title    string   `json:"title"`
-				Intent   string   `json:"intent"`
-				Details  string   `json:"details"`
-				Criteria []string `json:"criteria"`
-				Labels   []string `json:"labels"`
-				After    []string `json:"after"`
-				PRs      []string `json:"prs"`
+				ItemID         string              `json:"item_id"`
+				Title          string              `json:"title"`
+				Intent         string              `json:"intent"`
+				Details        string              `json:"details"`
+				Criteria       []string            `json:"criteria"`
+				Labels         []string            `json:"labels"`
+				After          []string            `json:"after"`
+				PRs            []string            `json:"prs"`
+				Started        string              `json:"started"`
+				ImportedSlices *[]sliceSpecPayload `json:"imported_slices"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
@@ -1828,6 +1924,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			if !planningRefresh {
 				it.after = cleanList(p.After)
 				it.prs = cleanList(p.PRs)
+				if ev.Type == "item_restored" || prevStatus == "ready" {
+					it.started = p.Started
+					if p.ImportedSlices != nil {
+						it.plannedSlices = slices.Clone(*p.ImportedSlices)
+					}
+				}
 			}
 			if ev.Type == "item_restored" {
 				it.status = "ready"
@@ -2210,6 +2312,8 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		case "plan_proposed", "amend_proposed":
 			var p struct {
 				ItemID    string                `json:"item_id"`
+				RunID     string                `json:"run_id"`
+				Source    string                `json:"source"`
 				Slices    []sliceSpecPayload    `json:"slices"`
 				Decisions []planDecisionPayload `json:"decisions"`
 				Approver  string                `json:"approver"`
@@ -2228,9 +2332,22 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			it.done = false
 			kind := "plan"
 			questionPrefix := "Approve the proposed plan"
+			proposalSource := p.Source
 			if ev.Type == "amend_proposed" {
 				kind = "amend"
 				questionPrefix = "Approve the proposed plan amendment"
+			} else if p.RunID != "" {
+				switch proposalSource {
+				case "run", "":
+					proposalSource = "run"
+				default:
+					proposalSource = "claimant"
+				}
+			} else if proposalSource == "" {
+				proposalSource = "hand"
+				if evIdx > 0 && legacyBacklogProposal(events[evIdx-1], ev, it, p.Slices, repoRenames) {
+					proposalSource = "backlog"
+				}
 			}
 			title := trimBlank(it.title)
 			if title == "" {
@@ -2258,18 +2375,21 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				}
 				targets = snapshotCodeHostTargets(chScope, targetItem, nil, slicesByID, p.Slices, defaultQuestion, unredacted)
 			}
+			canSendBack := kind != "plan" || (!it.backlogAuthored() && proposalSource != "backlog")
 			prop := &pendingProposal{
-				kind:          kind,
-				seq:           ev.Seq,
-				askedAt:       ev.At,
-				rawWorkstream: it.workstream,
-				itemID:        it.id,
-				question:      defaultQuestion,
-				askedOwner:    askedOwner,
-				slices:        slices.Clone(p.Slices),
-				decisions:     slices.Clone(p.Decisions),
-				evidence:      evidence,
-				targets:       targets,
+				kind:           kind,
+				seq:            ev.Seq,
+				askedAt:        ev.At,
+				rawWorkstream:  it.workstream,
+				itemID:         it.id,
+				question:       defaultQuestion,
+				askedOwner:     askedOwner,
+				proposalSource: proposalSource,
+				canSendBack:    canSendBack,
+				slices:         slices.Clone(p.Slices),
+				decisions:      slices.Clone(p.Decisions),
+				evidence:       evidence,
+				targets:        targets,
 			}
 			if ev.Type == "amend_proposed" {
 				it.pendingAmend = prop
@@ -3756,11 +3876,8 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 					Question:      question,
 					Scope:         scope,
 					AskedAt:       prop.askedAt.UTC().Format(time.RFC3339Nano),
-					Options: []format.Option{
-						{ID: "approve", Label: "Approve plan"},
-						{ID: "send_back", Label: "Send plan back"},
-					},
-					Evidence: evidence,
+					Options:       proposalApprovalOptions(prop.canSendBack),
+					Evidence:      evidence,
 				},
 				targets: targets,
 				waits:   coalesceWaitIntervals(it.waits),
