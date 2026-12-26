@@ -374,3 +374,106 @@ func TestCLIGitHubFlagReadsEnvironmentTokenAndEnrichesSavedEvents(t *testing.T) 
 		t.Fatalf("expected code-host evidence on exported case, got %+v", c.Evidence)
 	}
 }
+
+func TestCLIGitHubRepoAliasValidatesBeforeNetworkAndResolvesRenamedRepos(t *testing.T) {
+	eventsPath := filepath.Join(t.TempDir(), "events.json")
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "ref": "https://github.com/acme/legacy-name/issues/7",
+			"title": "Add timeout check", "intent": "Bound runner runtime.", "owner": "pat@example.com",
+		}},
+		{"seq": 2, "id": "E2", "type": "flag_raised", "at": "2026-02-15T08:05:00Z", "data": map[string]any{
+			"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "answer", "question": "Use 5m default timeout?", "owner": "pat@example.com",
+		}},
+		{"seq": 3, "id": "E3", "type": "flag_resolved", "at": "2026-02-15T08:06:00Z", "data": map[string]any{
+			"flag_id": "F1", "answer": "Yes, 5m default.", "resolution": "answered",
+		}},
+	}
+	rawEvents, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, rawEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unexpectedTransport := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected HTTP call on invalid --github-repo-alias: %s %s", r.Method, r.URL.String())
+			return nil, nil
+		}),
+	}
+	lookup := func(string) (string, bool) { return "tok", true }
+
+	for _, badArgs := range [][]string{
+		{"--url", "https://metronome.example.com", "--github-repo-alias", "acme/legacy-name=acme/current-name"},
+		{"--url", "https://metronome.example.com", "--github-repo", "acme/current-name", "--github-repo-alias", "acme/legacy-name=other/unlisted"},
+		{"--url", "https://metronome.example.com", "--github-repo", "acme/current-name", "--github-repo-alias", "acme/current-name=acme/current-name"},
+		{"--url", "https://metronome.example.com", "--github-repo", "acme/current-name", "--github-repo-alias", ""},
+		{"--url", "https://metronome.example.com", "--github-repo", "acme/current-name", "--github-repo-alias", "not-an-alias", "--redact"},
+	} {
+		var stdout, stderr bytes.Buffer
+		full := append(append([]string{}, badArgs...),
+			"--cases-dir", filepath.Join(t.TempDir(), "cases"),
+			"--decisions-out", filepath.Join(t.TempDir(), "decisions.json"),
+		)
+		if code := runWithClient(full, lookup, unexpectedTransport, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v: want exit 2 before FetchEvents, got %d (%s)", badArgs, code, stderr.String())
+		}
+		for _, slug := range []string{"legacy-name", "current-name", "unlisted"} {
+			if strings.Contains(stderr.String(), slug) {
+				t.Fatalf("stderr leaked repository slug %q on invalid alias: %s", slug, stderr.String())
+			}
+		}
+	}
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.Contains(r.URL.Path, "legacy-name") {
+				t.Fatalf("unexpected request to old repository slug: %s", r.URL.Path)
+			}
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/repos/acme/current-name/pulls/7":
+				rec.WriteHeader(http.StatusNotFound)
+				_, _ = rec.Write([]byte(`{"message":"Not Found"}`))
+			case "/repos/acme/current-name/issues/7/comments":
+				_, _ = rec.Write([]byte(`[{"id":71,"body":"ALIAS_RESOLVED_COMMENT","created_at":"2026-02-15T08:03:00Z","updated_at":"2026-02-15T08:03:00Z"}]`))
+			default:
+				rec.WriteHeader(http.StatusNotFound)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	outDir := t.TempDir()
+	casesDir := filepath.Join(outDir, "cases")
+	decPath := filepath.Join(outDir, "decisions.json")
+	var stdout, stderr bytes.Buffer
+	code := runWithClient([]string{
+		"--events", eventsPath,
+		"--github-api", "https://codehost.example.com",
+		"--github-repo", "acme/current-name",
+		"--github-repo-alias", "acme/legacy-name=acme/current-name",
+		"--cases-dir", casesDir,
+		"--decisions-out", decPath,
+	}, lookup, client, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("alias export failed: exit %d, stderr %q", code, stderr.String())
+	}
+	c, err := format.ReadCaseFile(filepath.Join(casesDir, "ask-F1-seq-2.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range c.Evidence {
+		if ev.ID == "code-host" && strings.Contains(ev.Summary, "ALIAS_RESOLVED_COMMENT") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected aliased code-host comment, got %+v", c.Evidence)
+	}
+}

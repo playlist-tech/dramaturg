@@ -70,6 +70,14 @@ responses from the code host as of each question's `asked_at` timestamp:
   allow-list (`CodeHostOptions.AllowedRepos`). Event payload fields (`item.ref`, `item.prs`,
   `slice.repo`, `title`, `question`, etc.) can never widen repository scope; references outside
   `AllowedRepos` are never queried and are counted in `code_host_out_of_scope`.
+- When a repository was renamed or transferred after historical questions were recorded, pass
+  repeatable `--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO` alongside
+  `--github-repo NEW_OWNER/NEW_REPO`. Mappings resolve historical code-host lookups and commit
+  comparisons against `NEW_OWNER/NEW_REPO` before scope checks, deduplication and caching while
+  leaving the exported case ID, revision, question text, tracker evidence roles and decision
+  untouched. Aliases are explicit operator assertions rather than inferred from HTTP `3xx`
+  redirects (which remain refused, including on mapped destinations); do not alias an old name
+  that was later reused by a different repository.
 - Issue comments and pull request diff comments created after `asked_at` or lacking a verified
   `updated_at <= asked_at` are omitted. Inline diff comments attached to a parent review whose
   `submitted_at` is missing, `PENDING` or after `asked_at` are omitted. Pull request review

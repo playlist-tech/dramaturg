@@ -365,11 +365,11 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		return Summary{}, err
 	}
 
-	var allowedRepos []repoID
+	var chScope codeHostScope
 	if fetcher != nil {
-		allowedRepos = fetcher.allowedRepos
+		chScope = fetcher.scope
 	}
-	records, err := replayHistory(ordered, opts.Redact, allowedRepos, dig)
+	records, err := replayHistory(ordered, opts.Redact, chScope, dig)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -707,8 +707,8 @@ type plannedReleaseState struct {
 	members []string
 }
 
-func replayHistory(events []Event, redact bool, allowedRepos []repoID, dig digester) ([]exportedRecord, error) {
-	collectCodeHost := len(allowedRepos) > 0
+func replayHistory(events []Event, redact bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
+	collectCodeHost := chScope.enabled()
 	workstreams := map[string]*workstreamState{}
 	items := map[string]*itemState{}
 	slicesByID := map[string]*sliceState{}
@@ -1535,7 +1535,7 @@ func replayHistory(events []Event, redact bool, allowedRepos []repoID, dig diges
 					cp.sliceIDs = nil
 					targetItem = &cp
 				}
-				targets = snapshotCodeHostTargets(allowedRepos, targetItem, nil, slicesByID, p.Slices, defaultQuestion, unredacted)
+				targets = snapshotCodeHostTargets(chScope, targetItem, nil, slicesByID, p.Slices, defaultQuestion, unredacted)
 			}
 			prop := &pendingProposal{
 				kind:          kind,
@@ -2597,7 +2597,7 @@ func replayHistory(events []Event, redact bool, allowedRepos []repoID, dig diges
 				if redact {
 					unredacted = buildAskEvidence(workstreams[rawWorkstream], rawWorkstream, it, sl, slicesByID, runs, p.Subject, ev.Seq, stage, false, dig)
 				}
-				askTargets = snapshotCodeHostTargets(allowedRepos, it, sl, slicesByID, nil, rawQuestion, unredacted)
+				askTargets = snapshotCodeHostTargets(chScope, it, sl, slicesByID, nil, rawQuestion, unredacted)
 			}
 			c := format.Case{
 				SchemaVersion: format.SchemaVersionV1,

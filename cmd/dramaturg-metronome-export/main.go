@@ -17,8 +17,8 @@ import (
 )
 
 const usageText = `usage:
-  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ...] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--github --github-repo OWNER/REPO ...] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
 `
 
 const defaultExportTimeout = 2 * time.Minute
@@ -48,7 +48,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 
 	var baseURL, eventsFile, casesDir, decisionsOut, workstream, tokenEnv, keyEnv string
 	var githubAPI, githubTokenEnv string
-	var githubRepos stringSliceFlag
+	var githubRepos, githubRepoAliases stringSliceFlag
 	var githubEnabled, redact, allowInsecureHTTP bool
 	var timeout, githubTimeout, githubTotalTimeout time.Duration
 	var pageSize int
@@ -63,6 +63,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.StringVar(&githubAPI, "github-api", "", "optional GitHub REST API base URL (implies --github)")
 	fs.StringVar(&githubTokenEnv, "github-token-env", metronome.DefaultGitHubTokenVariable, "environment variable holding the GitHub read token when --github is enabled")
 	fs.Var(&githubRepos, "github-repo", "repeatable owner/repo allow-list when --github is enabled (implies --github)")
+	fs.Var(&githubRepoAliases, "github-repo-alias", "repeatable OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO code-host lookup alias (implies --github)")
 	fs.DurationVar(&githubTimeout, "github-timeout", metronome.DefaultCodeHostRequestTimeout, "per-request timeout for code-host GET calls")
 	fs.DurationVar(&githubTotalTimeout, "github-total-timeout", metronome.DefaultCodeHostTotalTimeout, "overall time budget for the code-host enrichment phase")
 	fs.StringVar(&keyEnv, "key-env", "", "optional environment variable holding an HMAC key for repeatable digests across runs")
@@ -90,6 +91,11 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			explicitEmpty = true
 		}
 	}
+	for _, a := range githubRepoAliases {
+		if strings.TrimSpace(a) == "" {
+			explicitEmpty = true
+		}
+	}
 	if explicitEmpty || timeout <= 0 || githubTimeout <= 0 || githubTotalTimeout <= 0 || pageSize <= 0 {
 		fmt.Fprint(stderr, usageText)
 		return 2
@@ -102,7 +108,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		return 2
 	}
 
-	useCodeHost := githubEnabled || strings.TrimSpace(githubAPI) != "" || len(githubRepos) > 0
+	useCodeHost := githubEnabled || strings.TrimSpace(githubAPI) != "" || len(githubRepos) > 0 || len(githubRepoAliases) > 0
 	if useCodeHost {
 		if len(githubRepos) == 0 {
 			fmt.Fprintln(stderr, "dramaturg-metronome-export: at least one --github-repo OWNER/REPO is required when --github is enabled")
@@ -110,12 +116,24 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		}
 		for _, r := range githubRepos {
 			if err := metronome.ValidateAllowedRepoSlug(r); err != nil {
-				fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
+				if redact {
+					fmt.Fprintln(stderr, "dramaturg-metronome-export: invalid allowed repository; expected owner/repo")
+				} else {
+					fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
+				}
 				return 2
 			}
 		}
-		if err := metronome.ValidateCodeHostBaseURL(githubAPI); err != nil {
+		if err := metronome.ValidateRepoAliases(githubRepoAliases, githubRepos); err != nil {
 			fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
+			return 2
+		}
+		if err := metronome.ValidateCodeHostBaseURL(githubAPI); err != nil {
+			if redact {
+				fmt.Fprintln(stderr, "dramaturg-metronome-export: invalid code host base URL")
+			} else {
+				fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
+			}
 			return 2
 		}
 	}
@@ -147,6 +165,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			BaseURL:           strings.TrimSpace(githubAPI),
 			Token:             strings.TrimSpace(ghToken),
 			AllowedRepos:      []string(githubRepos),
+			RepoAliases:       []string(githubRepoAliases),
 			RequestTimeout:    githubTimeout,
 			TotalTimeout:      githubTotalTimeout,
 			AllowInsecureHTTP: allowInsecureHTTP,
