@@ -92,7 +92,7 @@ func runAssess(args []string, stdout, stderr io.Writer) int {
 func assessCase(ctx context.Context, req assess.Request, book playbook.Book, casePath, outPath, recipient string, run *record.Run, stdout, stderr io.Writer) int {
 	original, err := format.ReadCaseFile(casePath)
 	if err == nil && recipient != "" {
-		err = attachment.CheckTarget(original, recipient)
+		err = attachment.CheckStart(original, recipient, run.StartedAt)
 	}
 	if err == nil {
 		req.Case, err = book.Apply(original, playbook.Live)

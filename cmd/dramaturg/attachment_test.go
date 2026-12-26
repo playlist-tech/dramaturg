@@ -148,3 +148,31 @@ func TestBoundOutputStaysSeparateFromTheRunnerAndLog(t *testing.T) {
 		})
 	}
 }
+
+func TestFutureQuestionRejectedBeforeStartingRunner(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "future.case.json")
+	c, err := format.ReadCaseFile(examplePath(t, "fixed-option-plan.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.AskedAt = "9999-01-01T00:00:00Z"
+	data, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "runs.jsonl")
+	marker := filepath.Join(dir, "invoked")
+	runner := fakeRunner(t, "touch '"+marker+"'; exit 1")
+	code, msg := assessWithRecord(t, log, "--case", path, "--bind-to", "slot", "--runner", runner)
+	fields, _ := onlyRecord(t, log)
+	if code != 1 || !strings.Contains(msg, "asked_at") || fields["outcome"] != "invalid_case" || fields["runner_invoked"] != false {
+		t.Fatalf("exit %d, outcome %v, invoked %v: %s", code, fields["outcome"], fields["runner_invoked"], msg)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("runner started")
+	}
+}
