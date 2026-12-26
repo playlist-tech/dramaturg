@@ -78,3 +78,5 @@ If a review arrived later, score the selected pre-decision run against its saved
 case. In a copy of the complete cohort, substitute that snapshot for the matching scope,
 case ID and revision and verify the case digest. Keep unmatched questions in the cohort.
 Checking only the identifiers could attribute a decision to advice based on other evidence.
+[`backtest --attachments`](recorded-advice.md) makes that substitution itself when each
+pending case is saved beside its attachment under the same name.

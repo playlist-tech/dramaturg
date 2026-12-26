@@ -17,14 +17,16 @@ dramaturg backtest --cases DIR --decisions FILE --attachments DIR --runner CMD -
 | `--runner CMD` | Used only to compare a free-text recommendation with the person's answer. |
 
 `--attachments` cannot be combined with `--playbook` or `--counterfactual`. The rules that
-applied are the ones named in each attachment.
+applied are the ones named in each attachment. Rules written into a case are accepted on the
+same terms as `assess` accepts them.
 
 ## The pilot loop
 
-1. **Assess.** For each open question, save the case and run `assess` so that it writes an
-   attachment. Keep the case beside the attachment under the same name.
-2. **Show.** The host checks the attachment still applies and presents the advice. The person
-   decides in the usual way. Nothing acts on the advice.
+1. **Assess.** For each open question, save the case as `NAME.case.json` and run
+   `assess --bind-to KEY --out NAME.attachment.json` in the same private directory. Use a new
+   name for each attempt.
+2. **Show.** The host [checks the attachment still applies](attachments.md) and presents the
+   advice. The person decides in the usual way. Nothing acts on the advice.
 3. **Export.** Later, export the cohort's cases and the recorded decisions.
 4. **Score.** Run `backtest --attachments` over the whole cohort.
 5. **Report.** Run `report` on the results.

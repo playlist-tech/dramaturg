@@ -129,6 +129,9 @@ func prepare(cfg Config) ([]item, error) {
 	if cfg.Counterfactual {
 		mode = playbook.Counterfactual
 	}
+	if cfg.Recorded != nil {
+		mode = playbook.Live
+	}
 	var items []item
 	for _, entry := range entries {
 		stem, ok := strings.CutSuffix(entry.Name(), ".case.json")
