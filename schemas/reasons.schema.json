@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/reasons.schema.json",
+  "title": "Dramaturg stated reasons",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "reasons"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "v1"},
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scope", "case_id", "case_revision", "reason"],
+        "properties": {
+          "scope": {"type": "string", "pattern": "\\S"},
+          "case_id": {"type": "string", "pattern": "\\S"},
+          "case_revision": {"type": "string", "pattern": "\\S"},
+          "reason": {"type": "string", "pattern": "\\S", "maxLength": 4000}
+        }
+      }
+    }
+  }
+}

@@ -131,3 +131,115 @@ func TestLessonsUsageErrors(t *testing.T) {
 		})
 	}
 }
+
+const draftingRunner = `id=$(sed -n 's/^  "id": "\(.*\)",$/\1/p' "$DRAMATURG_CASE_FILE")
+revision=$(sed -n 's/^  "revision": "\(.*\)",$/\1/p' "$DRAMATURG_CASE_FILE")
+cat >prompt.txt
+if grep -q "owner-a" prompt.txt "$DRAMATURG_CASE_FILE"; then exit 9; fi
+grep -q "No rollback step was listed." prompt.txt || exit 8
+printf '{"schema_version":"v1","case_id":"%s","case_revision":"%s","verdict":"%s","confidence":"medium","reason":"The stated reason names it.",%s}\n' "$id" "$revision" `
+
+func lessonReasons(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "reasons.json")
+	body := `{"schema_version":"v1","reasons":[{"scope":"acme","case_id":"plan-101","case_revision":"r1","reason":"No rollback step was listed."}]}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func draftedLesson(t *testing.T, runner string, extra ...string) (lessons.Proposal, string) {
+	t.Helper()
+	results, decided := lessonInputs(t)
+	var out, errOut bytes.Buffer
+	args := append([]string{"lessons", "--results", results, "--decisions", decided, "--runner", fakeRunner(t, runner), "--reasons", lessonReasons(t)}, extra...)
+	if code := run(args, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, &errOut)
+	}
+	file, err := lessons.Parse(out.Bytes())
+	if err != nil || len(file.Proposals) != 1 {
+		t.Fatalf("%v\n%s", err, &out)
+	}
+	return file.Proposals[0], errOut.String()
+}
+
+func TestLessonsDraftsThePreferenceWithTheRunnerAndRecordsTheRun(t *testing.T) {
+	records := filepath.Join(t.TempDir(), "runs.jsonl")
+	runner := draftingRunner + `recommend '"recommended_answer":"Send back plans that list no rollback step.","evidence_ids":["supporting-1"]'`
+
+	p, _ := draftedLesson(t, runner, "--record", records, "--runner-label", "fake")
+
+	if p.Status != "proposed" || p.ProposedText != "Send back plans that list no rollback step." || p.Draft == nil || p.Draft.Status != lessons.DraftDrafted || p.Draft.StatedReasons != 1 {
+		t.Fatalf("proposal %+v, draft %+v", p, p.Draft)
+	}
+	written, err := os.ReadFile(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded struct {
+		RunID, Command, Scope, Outcome string
+		DecisionKind                   string `json:"decision_kind"`
+		CaseID                         string `json:"case_id"`
+		RunnerLabel                    string `json:"runner_label"`
+	}
+	if err := json.Unmarshal(written, &recorded); err != nil {
+		t.Fatalf("%v\n%s", err, written)
+	}
+	if recorded.Command != "lessons" || recorded.DecisionKind != lessons.DraftKind || recorded.CaseID != p.ID || recorded.Scope != "acme" || recorded.Outcome != "advice" || recorded.RunnerLabel != "fake" {
+		t.Errorf("record %+v", recorded)
+	}
+	for _, private := range []string{"rollback", "owner-a", "stated reason"} {
+		if strings.Contains(string(written), private) {
+			t.Errorf("the run record holds %q", private)
+		}
+	}
+}
+
+func TestLessonsKeepsAProposalWithoutTextWhenTheRunnerAbstainsOrFails(t *testing.T) {
+	t.Setenv("DRAMATURG_TELEMETRY", "off")
+	for name, tc := range map[string]struct {
+		runner, status, failure string
+	}{
+		"abstains":       {draftingRunner + `abstain '"missing_facts":["what separates the decisions"]'`, lessons.DraftAbstained, ""},
+		"exits non-zero": {"exit 3", lessons.DraftFailed, "runner_failed"},
+		"prints nothing": {"cat >/dev/null", lessons.DraftFailed, "no_advice"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, warned := draftedLesson(t, tc.runner)
+
+			if p.ProposedText != "" || p.Draft == nil || p.Draft.Status != tc.status || p.Draft.Failure != tc.failure || len(p.Supporting) != 1 {
+				t.Errorf("proposal %+v, draft %+v", p, p.Draft)
+			}
+			if (tc.status == lessons.DraftFailed) != strings.Contains(warned, "not drafted") {
+				t.Errorf("stderr %q", warned)
+			}
+		})
+	}
+}
+
+func TestLessonsRunnerInputErrors(t *testing.T) {
+	t.Setenv("DRAMATURG_TELEMETRY", "off")
+	results, decided := lessonInputs(t)
+	reasons := lessonReasons(t)
+	for name, tc := range map[string]struct {
+		args []string
+		code int
+	}{
+		"reasons without a runner":            {[]string{"--reasons", reasons}, 2},
+		"a label without a runner":            {[]string{"--runner-label", "fake"}, 2},
+		"a record without a runner":           {[]string{"--record", filepath.Join(t.TempDir(), "runs.jsonl")}, 2},
+		"no time for the runner":              {[]string{"--runner", "true", "--timeout", "0s"}, 2},
+		"reasons that are not a reasons file": {[]string{"--runner", "true", "--reasons", decided}, 1},
+		"missing reasons":                     {[]string{"--runner", "true", "--reasons", filepath.Join(t.TempDir(), "none.json")}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			args := append([]string{"lessons", "--results", results, "--decisions", decided}, tc.args...)
+
+			if code := run(args, &out, &errOut); code != tc.code || out.Len() != 0 || errOut.Len() == 0 {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit %d", code, &out, &errOut, tc.code)
+			}
+		})
+	}
+}

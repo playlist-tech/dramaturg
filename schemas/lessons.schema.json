@@ -73,7 +73,19 @@
           "examined": {"type": "integer"},
           "already_agreed": {"type": "integer"},
           "earliest": {"type": "string", "format": "date-time"},
-          "latest": {"type": "string", "format": "date-time"}
+          "latest": {"type": "string", "format": "date-time"},
+          "proposed_text": {"type": "string", "pattern": "\\S"},
+          "draft": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "stated_reasons"],
+            "properties": {
+              "status": {"type": "string", "enum": ["drafted", "abstained", "failed"]},
+              "run_id": {"type": "string", "pattern": "\\S"},
+              "failure": {"type": "string", "pattern": "\\S"},
+              "stated_reasons": {"type": "integer"}
+            }
+          }
         }
       }
     }

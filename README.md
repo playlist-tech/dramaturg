@@ -166,11 +166,13 @@ signals and how many still need observation.
 
 ```sh
 dramaturg lessons --results DIR --decisions FILE [--min-cases N] [--out FILE]
+    [--runner CMD [--reasons FILE]]
 ```
 
 `lessons` groups the decisions where a person chose differently from the advice into
-proposals, each with its supporting cases and the cases that contradict it. It writes no
-rule text and changes no playbook: a person reviews a proposal and writes the rule.
+proposals, each with its supporting cases and the cases that contradict it. With a runner
+it also drafts the preference behind each proposal, using the person's stated reasons when
+they are supplied. It changes no playbook: a person reviews a proposal and approves the rule.
 See [proposed lessons](docs/lessons.md).
 
 ## Check the evidence for delegating a decision
