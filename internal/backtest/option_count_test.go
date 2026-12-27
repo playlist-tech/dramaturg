@@ -86,6 +86,32 @@ func TestEveryResultRecordsHowManyOptionsTheCaseAllowed(t *testing.T) {
 		t.Error("resume did not restore the decision digest")
 	}
 
+	answerPath := filepath.Join(cfg.OutDir, "retention.result.json")
+	original := results["retention"]
+	legacy := original
+	legacy.DecisionDigest = ""
+	if err := save(answerPath, legacy); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Invoke = func(context.Context, format.Case, bool) (format.Advice, record.Run) {
+		t.Error("resume called the assessor or judge again")
+		return format.Advice{}, record.Run{}
+	}
+	text := runRecorded(t, cfg)["retention"]
+	if text.DecisionDigest == "" || text.DecisionDigest != original.DecisionDigest || text.RunID != original.RunID || text.JudgeRunID != original.JudgeRunID {
+		t.Error("resume did not restore the answer binding and retain both run IDs")
+	}
+	text.DecisionDigest = "different"
+	if err := save(answerPath, text); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "inputs changed") {
+		t.Fatalf("resume over a mismatched answer binding: %v", err)
+	}
+	if err := save(answerPath, original); err != nil {
+		t.Fatal(err)
+	}
+
 	rewrite(func(fields map[string]json.RawMessage) { fields["option_count"] = json.RawMessage("1") })
 	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "inputs changed") || assessed != 0 {
 		t.Fatalf("resume over a count that contradicts the case: %v, %d assessed", err, assessed)

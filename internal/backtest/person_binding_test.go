@@ -4,10 +4,53 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
+	"github.com/playlist-tech/dramaturg/internal/record"
 )
+
+func TestTextResultsBindThePersonAndAnswerWithoutCopyingEither(t *testing.T) {
+	c := format.Case{Scope: "acme", ID: "one", Revision: "r1"}
+	d := decisions.Decision{
+		Scope: c.Scope, CaseID: c.ID, CaseRevision: c.Revision, Source: "human",
+		DecidedAt: time.Date(2026, 2, 1, 10, 15, 0, 0, time.UTC), AskedPersonID: "owner-a", Answer: "hold",
+	}
+	r := initialResult(c, d, nil)
+	b, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(b), d.AskedPersonID) || strings.Contains(string(b), d.Answer) {
+		t.Fatalf("unexpected personal data or encoding failure: %s, %v", b, err)
+	}
+	if r.DecisionDigest == "" || r.DecisionDigest != DecisionDigest(d) {
+		t.Fatal("no binding for the human answer")
+	}
+	for field, change := range map[string]func(*decisions.Decision){
+		"recipient":         func(x *decisions.Decision) { x.AskedPersonID = "owner-b" },
+		"missing recipient": func(x *decisions.Decision) { x.AskedPersonID = "" },
+		"answer":            func(x *decisions.Decision) { x.Answer = "hold until Friday" },
+		"scope":             func(x *decisions.Decision) { x.Scope = "other" },
+		"case":              func(x *decisions.Decision) { x.CaseID = "two" },
+		"revision":          func(x *decisions.Decision) { x.CaseRevision = "r2" },
+		"time":              func(x *decisions.Decision) { x.DecidedAt = x.DecidedAt.Add(time.Nanosecond) },
+	} {
+		other := d
+		change(&other)
+		if got := DecisionDigest(other); got == "" || got == r.DecisionDigest {
+			t.Errorf("changed %s did not produce a distinct binding", field)
+		}
+	}
+	fixed := d
+	fixed.OptionID, fixed.Answer = d.Answer, ""
+	want := record.Digest([]byte(`["acme","one","r1","owner-a","hold","2026-02-01T10:15:00Z"]`))
+	if got := DecisionDigest(fixed); got != want || got == r.DecisionDigest {
+		t.Fatal("fixed-option binding changed or collided with text")
+	}
+	d.Source, d.AskedPersonID = "automatic", ""
+	if DecisionDigest(d) != "" || DecisionDigest(decisions.Decision{Source: "human"}) != "" {
+		t.Fatal("only human decisions have a binding")
+	}
+}
 
 func TestFixedResultsBindTheAskedPersonWithoutStoringTheirIdentifier(t *testing.T) {
 	c := format.Case{Scope: "acme", ID: "one", Revision: "r1"}
