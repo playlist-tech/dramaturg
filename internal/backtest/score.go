@@ -30,10 +30,14 @@ func comparison(candidate, reference string) format.Case {
 }
 
 func DecisionDigest(d decisions.Decision) string {
-	if d.Source != "human" || d.OptionID == "" {
+	if d.Source != "human" || (d.OptionID == "" && d.Answer == "") {
 		return ""
 	}
-	b, _ := json.Marshal([]string{d.Scope, d.CaseID, d.CaseRevision, d.AskedPersonID, d.OptionID, d.DecidedAt.UTC().Format(time.RFC3339Nano)})
+	fields := []string{d.Scope, d.CaseID, d.CaseRevision, d.AskedPersonID, d.OptionID, d.DecidedAt.UTC().Format(time.RFC3339Nano)}
+	if d.Answer != "" {
+		fields = append(fields, d.Answer)
+	}
+	b, _ := json.Marshal(fields)
 	return record.Digest(b)
 }
 
