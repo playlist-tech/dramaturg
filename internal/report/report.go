@@ -53,6 +53,7 @@ type Options struct {
 type Report struct {
 	Counterfactual bool          `json:"counterfactual,omitempty"`
 	RecordedAdvice bool          `json:"recorded_advice,omitempty"`
+	Coverage       *Coverage     `json:"coverage,omitempty"`
 	SchemaVersion  string        `json:"schema_version"`
 	Cases          int           `json:"cases"`
 	MinCases       int           `json:"min_cases"`
@@ -353,6 +354,9 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 		}
 	}
 
+	if report.RecordedAdvice {
+		report.Coverage = coverage(results, minCases)
+	}
 	report.BlockerKeys.Distinct = len(keyCases)
 	for _, count := range keyCases {
 		if count > 1 {

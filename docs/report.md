@@ -40,6 +40,27 @@ Runner time is not measured for recorded advice, because scoring does not assess
 again. Every case is counted as not run. Pass the pilot's run records with `--records` to see
 what the assessments cost.
 
+### Recommendation coverage
+
+For recorded advice, the `coverage` object and Markdown table count every human decision,
+including single-option decisions and short waits, regardless of `--min-human-wait`.
+Automatic decisions and cases with an unknown source are counted separately.
+
+| Group | Meaning |
+| --- | --- |
+| Recommended | A recommendation was recorded strictly before the decision. |
+| Abstained | An assessment arrived in time and declined to recommend. |
+| No attachment | No attachment matched the question and revision. |
+| Late | All matching assessments were recorded at or after the decision. |
+| Unusable | Other cases, including invalid advice, failed recipient checks and missing lead times. |
+
+For example, if a person made ten decisions, six had recommendations, one had an
+abstention and three had no attachment, coverage was 60%. A later failure to compare
+answers leaves coverage unchanged and still appears under failures. The rate is omitted
+below `--min-cases`. Median lead time measures the gap from assessment to decision for
+recommendations only and is omitted when there were none. Coverage alone cannot establish
+that anyone saw or agreed with the recommendation, or that it saved time.
+
 ## Agreement by decision kind
 
 Each case lands in exactly one group, and the groups add up to the cases of the kind.
