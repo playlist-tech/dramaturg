@@ -61,6 +61,17 @@ below `--min-cases`. Median lead time measures the gap from assessment to decisi
 recommendations only and is omitted when there were none. Coverage alone cannot establish
 that anyone saw or agreed with the recommendation, or that it saved time.
 
+The **Coverage by decision kind** table splits that same set of human decisions by
+decision kind and the options the person had. Each decision appears in one row.
+In JSON, `coverage.by_kind` is a list of rows sorted by `decision_kind` and `options`.
+The `options` field is `free_text`, `single` or `multiple`. A result without an option
+count gets `unknown`. A single-option row can have full coverage even if advice
+rarely arrives for decisions with several possible answers.
+
+Each row uses its own human decision count for the rate and the `--min-cases`
+threshold. Median lead time uses recommendations in that row. The overall figures
+still use individual decisions, so a small group has no extra weight.
+
 ## Agreement by decision kind
 
 Each case lands in exactly one group, and the groups add up to the cases of the kind.
