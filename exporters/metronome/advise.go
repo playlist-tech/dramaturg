@@ -1557,6 +1557,14 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 					}
 				}
 
+				workDir, err := os.MkdirTemp("", "dramaturg-advise-work-*")
+				if err != nil {
+					runRec.Outcome = record.OutcomeError
+					runRec.DurationMS = time.Since(startedWall).Milliseconds()
+					appendRunRecord(runRec)
+					recordFailure(fmt.Errorf("ask %s: create runner work dir: %w", item.ask.FlagID, err))
+					return
+				}
 				var runStderr bytes.Buffer
 				var stderrSink io.Writer
 				if cfg.Stderr != nil {
@@ -1567,9 +1575,11 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 					Runner:    cfg.Runner,
 					Timeout:   askTimeout,
 					PassEnv:   cfg.PassEnv,
+					WorkDir:   workDir,
 					Stderr:    stderrSink,
 					LookupEnv: lookup,
 				})
+				_ = os.RemoveAll(workDir)
 				if cfg.Stderr != nil && runStderr.Len() > 0 {
 					stderrMu.Lock()
 					_, _ = cfg.Stderr.Write(runStderr.Bytes())

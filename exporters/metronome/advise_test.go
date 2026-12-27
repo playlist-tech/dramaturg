@@ -1237,6 +1237,105 @@ EOF
 			t.Fatalf("expected error and empty stdout when omitted-batch reply exceeds max_reply_bytes=8, got err=%v out=%q", err, out.String())
 		}
 	})
+
+	t.Run("runner_workdir_captures_usage_tokens_zero_cost_and_cleans_up_temp_dir", func(t *testing.T) {
+		cwd := t.TempDir()
+		t.Chdir(cwd)
+		workDirLog := filepath.Join(cwd, "workdirs.txt")
+		runnerScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+cat >/dev/null
+if [ -z "${DRAMATURG_USAGE_FILE:-}" ] || [ -z "${DRAMATURG_ADVICE_FILE:-}" ] || [ -z "${DRAMATURG_CASE_FILE:-}" ]; then
+  echo "missing workdir env vars" >&2
+  exit 1
+fi
+dirname "$DRAMATURG_USAGE_FILE" >> %q
+printf '{"input_tokens":5,"output_tokens":3,"cost_usd":0}\n' > "$DRAMATURG_USAGE_FILE"
+if [ "${FAIL_AFTER_USAGE:-0}" = "1" ]; then
+  exit 1
+fi
+printf '{"schema_version":"v1","case_id":"plan-I4","case_revision":"seq-45","verdict":"recommend","recommended_option":"approve","reason":"Ready.","confidence":"high"}\n' > "$DRAMATURG_ADVICE_FILE"
+`, workDirLog)
+		if err := os.WriteFile(filepath.Join(cwd, "rel-runner.sh"), []byte(runnerScript), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		batch.Asks = batch.Asks[4:5]
+		rawBatch, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		recordPath := filepath.Join(cwd, "runs.jsonl")
+		var out bytes.Buffer
+		err = metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), &out, metronome.AdviseConfig{
+			Runner:     "./rel-runner.sh",
+			RecordPath: recordPath,
+			Timeout:    10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DO_NOT_TRACK" || k == "DRAMATURG_TELEMETRY" {
+					return "", false
+				}
+				return os.LookupEnv(k)
+			},
+			Now: func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		})
+		if err != nil {
+			t.Fatalf("AdviseBatch with relative workdir runner failed: %v", err)
+		}
+
+		err = metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), &out, metronome.AdviseConfig{
+			Runner:     "./rel-runner.sh",
+			RecordPath: recordPath,
+			PassEnv:    []string{"FAIL_AFTER_USAGE"},
+			Timeout:    10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				switch k {
+				case "FAIL_AFTER_USAGE":
+					return "1", true
+				case "DO_NOT_TRACK", "DRAMATURG_TELEMETRY":
+					return "", false
+				default:
+					return os.LookupEnv(k)
+				}
+			},
+			Now: func() time.Time { return ts("2026-11-26T09:02:00Z") },
+		})
+		if err == nil {
+			t.Fatal("expected failing runner attempt to return error")
+		}
+
+		runs, err := record.Read(recordPath)
+		if err != nil {
+			t.Fatalf("record.Read: %v", err)
+		}
+		if len(runs) != 2 {
+			t.Fatalf("expected 2 run records (success + failed), got %d", len(runs))
+		}
+		for i, r := range runs {
+			if r.InputTokens == nil || *r.InputTokens != 5 || r.OutputTokens == nil || *r.OutputTokens != 3 || r.CostUSD == nil || *r.CostUSD != 0 {
+				t.Fatalf("run[%d] usage = (%v, %v, %v), want (5, 3, 0)", i, r.InputTokens, r.OutputTokens, r.CostUSD)
+			}
+		}
+
+		loggedDirs, err := os.ReadFile(workDirLog)
+		if err != nil {
+			t.Fatalf("read workdir log: %v", err)
+		}
+		dirs := strings.Split(strings.TrimSpace(string(loggedDirs)), "\n")
+		if len(dirs) != 2 || dirs[0] == dirs[1] {
+			t.Fatalf("expected 2 unique per-attempt temp workdirs, got %v", dirs)
+		}
+		for _, d := range dirs {
+			if _, statErr := os.Stat(d); !os.IsNotExist(statErr) {
+				t.Fatalf("expected temp workdir %s cleaned up, stat err=%v", d, statErr)
+			}
+		}
+	})
 }
 
 type failingAdviseWriter struct{}
