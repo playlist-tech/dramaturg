@@ -147,11 +147,11 @@ func TestProductionCodeImportsNoNetworkPackages(t *testing.T) {
 		isTest := strings.HasSuffix(path, "_test.go")
 		for _, spec := range file.Imports {
 			name, err := strconv.Unquote(spec.Path.Value)
+			if err == nil && slashRel == "examples/runners/http.go" && (name == "net/http" || name == "net/netip") {
+				continue
+			}
 			if err != nil {
 				return err
-			}
-			if slashRel == "examples/runners/http.go" && (name == "net/http" || name == "net/netip") {
-				continue
 			}
 			if name == "github.com/playlist-tech/dramaturg/exporters" ||
 				strings.HasPrefix(name, "github.com/playlist-tech/dramaturg/exporters/") ||
