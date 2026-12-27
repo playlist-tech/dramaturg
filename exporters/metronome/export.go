@@ -344,6 +344,12 @@ func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
 
 		page, pageRaw, err := fetchEventsPageRaw(ctx, client, pageURL.String(), token)
 		if err != nil {
+			if cleanCache != "" && anchorVerified && len(deltaRaw) > 0 && isRetryableEventsPageError(err) {
+				combinedRaw := make([]json.RawMessage, 0, len(cachedRaw)+len(deltaRaw))
+				combinedRaw = append(combinedRaw, cachedRaw...)
+				combinedRaw = append(combinedRaw, deltaRaw...)
+				_ = writeEventsCacheAtomic(cleanCache, combinedRaw)
+			}
 			return nil, err
 		}
 		if len(page) == 0 {
@@ -351,6 +357,11 @@ func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
 				return nil, fmt.Errorf("events cache anchor mismatch at seq %d: remote event stream ended before cached sequence", anchor.Seq)
 			}
 			break
+		}
+		pageEvents := make([]Event, 0, len(page))
+		var pageDeltaRaw []json.RawMessage
+		if cleanCache != "" {
+			pageDeltaRaw = make([]json.RawMessage, 0, len(page))
 		}
 		for i, ev := range page {
 			if !anchorVerified {
@@ -364,18 +375,25 @@ func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
 			if ev.Seq <= cursor {
 				return nil, fmt.Errorf("event API pagination did not advance after seq %d (got seq %d)", cursor, ev.Seq)
 			}
-			if cleanCache != "" && ev.At.IsZero() {
-				return nil, fmt.Errorf("event seq %d is missing timestamp", ev.Seq)
+			if cleanCache != "" {
+				if ev.Seq != cursor+1 {
+					return nil, fmt.Errorf("events cache requires contiguous event sequences: expected seq %d after seq %d, got seq %d", cursor+1, cursor, ev.Seq)
+				}
+				if ev.At.IsZero() {
+					return nil, fmt.Errorf("event seq %d is missing timestamp", ev.Seq)
+				}
 			}
 			cursor = ev.Seq
-			all = append(all, ev)
-			if len(all) > MaxTotalEvents {
+			pageEvents = append(pageEvents, ev)
+			if len(all)+len(pageEvents) > MaxTotalEvents {
 				return nil, fmt.Errorf("event history exceeds %d event limit", MaxTotalEvents)
 			}
 			if cleanCache != "" {
-				deltaRaw = append(deltaRaw, pageRaw[i])
+				pageDeltaRaw = append(pageDeltaRaw, pageRaw[i])
 			}
 		}
+		all = append(all, pageEvents...)
+		deltaRaw = append(deltaRaw, pageDeltaRaw...)
 	}
 
 	if cleanCache != "" && (!cacheExists || len(deltaRaw) > 0) {
@@ -434,6 +452,20 @@ func hasHeaderControl(value string) bool {
 	})
 }
 
+var errRefusedEventsRedirect = errors.New("refusing HTTP redirect from Metronome event API")
+
+type retryableEventsPageError struct {
+	err error
+}
+
+func (e retryableEventsPageError) Error() string { return e.err.Error() }
+func (e retryableEventsPageError) Unwrap() error { return e.err }
+
+func isRetryableEventsPageError(err error) bool {
+	var target retryableEventsPageError
+	return errors.As(err, &target)
+}
+
 func buildReadOnlyClient(base *http.Client) *http.Client {
 	var client http.Client
 	if base != nil {
@@ -442,7 +474,7 @@ func buildReadOnlyClient(base *http.Client) *http.Client {
 		client.Timeout = defaultHTTPTimeout
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("refusing HTTP redirect from Metronome event API")
+		return errRefusedEventsRedirect
 	}
 	return &client
 }
@@ -459,12 +491,16 @@ func fetchEventsPageRaw(ctx context.Context, client *http.Client, endpoint, toke
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return nil, nil, fmt.Errorf("request Metronome events: %w", err)
+		wrapped := fmt.Errorf("request Metronome events: %w", err)
+		if !errors.Is(err, errRefusedEventsRedirect) {
+			return nil, nil, retryableEventsPageError{err: wrapped}
+		}
+		return nil, nil, wrapped
 	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxPageBytes+1))
 	closeErr := resp.Body.Close()
 	if readErr != nil {
-		return nil, nil, fmt.Errorf("read Metronome events response: %w", readErr)
+		return nil, nil, retryableEventsPageError{err: fmt.Errorf("read Metronome events response: %w", readErr)}
 	}
 	if closeErr != nil {
 		return nil, nil, fmt.Errorf("close Metronome events response: %w", closeErr)
@@ -473,7 +509,11 @@ func fetchEventsPageRaw(ctx context.Context, client *http.Client, endpoint, toke
 		return nil, nil, fmt.Errorf("Metronome events page exceeds %d byte limit", MaxPageBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("Metronome event API returned HTTP %d", resp.StatusCode)
+		statusErr := fmt.Errorf("Metronome event API returned HTTP %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode <= 599) {
+			return nil, nil, retryableEventsPageError{err: statusErr}
+		}
+		return nil, nil, statusErr
 	}
 	return decodeEventsPageRaw(body)
 }
@@ -718,11 +758,12 @@ func readEventsCacheFile(cleanCache string) ([]Event, []json.RawMessage, error) 
 		if ev.Seq <= 0 {
 			return nil, nil, fmt.Errorf("events cache entry %d has non-positive seq %d", i, ev.Seq)
 		}
+		expectedSeq := int64(i + 1)
+		if ev.Seq != expectedSeq {
+			return nil, nil, fmt.Errorf("events cache must contain contiguous sequences starting at 1 (expected seq %d at entry %d, got seq %d)", expectedSeq, i, ev.Seq)
+		}
 		if ev.At.IsZero() {
 			return nil, nil, fmt.Errorf("events cache seq %d is missing timestamp", ev.Seq)
-		}
-		if i > 0 && ev.Seq <= events[i-1].Seq {
-			return nil, nil, fmt.Errorf("events cache sequences must be strictly ascending at seq %d", ev.Seq)
 		}
 	}
 	return events, cleanedRaw, nil

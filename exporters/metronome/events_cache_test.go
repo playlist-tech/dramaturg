@@ -642,6 +642,8 @@ func TestEventsCacheRejectsUnsafePathsAndCorruptCachesBeforeNetwork(t *testing.T
 			{name: "missing_timestamp", body: `[{"seq":1,"id":"SECRET_ID","type":"workstream_created","data":{}}]`},
 			{name: "duplicate_seq", body: `[{"seq":1,"id":"E1","type":"workstream_created","at":"2026-02-15T08:00:00Z","data":{}},{"seq":1,"id":"E2","type":"workstream_created","at":"2026-02-15T08:01:00Z","data":{}}]`},
 			{name: "out_of_order_seq", body: `[{"seq":2,"id":"E2","type":"workstream_created","at":"2026-02-15T08:01:00Z","data":{}},{"seq":1,"id":"E1","type":"workstream_created","at":"2026-02-15T08:00:00Z","data":{}}]`},
+			{name: "truncated_start_seq_gt_1", body: `[{"seq":2,"id":"E2","type":"workstream_created","at":"2026-02-15T08:01:00Z","data":{"workstream":"acme"}}]`},
+			{name: "holed_cache_missing_middle_seq", body: `[{"seq":1,"id":"E1","type":"item_added","at":"2026-02-15T08:00:00Z","data":{"workstream":"acme","item_id":"I1","title":"Item"}},{"seq":3,"id":"E3","type":"workstream_created","at":"2026-02-15T08:02:00Z","data":{"workstream":"other"}}]`},
 		}
 
 		for _, tc := range badPayloads {
@@ -671,5 +673,281 @@ func TestEventsCacheRejectsUnsafePathsAndCorruptCachesBeforeNetwork(t *testing.T
 				t.Fatalf("%s: corrupt cache was overwritten: got %q, want %q", tc.name, got, tc.body)
 			}
 		}
+
+		oversizedDir := t.TempDir()
+		oversizedCache := filepath.Join(oversizedDir, "oversized.json")
+		f, err := os.OpenFile(oversizedCache, os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(metronome.MaxEventsFileBytes + 1); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		_, err = metronome.ExportHTTP(context.Background(), metronome.HTTPRequest{
+			BaseURL:         "https://metronome.example.com",
+			Token:           "cache-read-token",
+			EventsCachePath: oversizedCache,
+			Client:          noNetworkClient,
+		}, filepath.Join(oversizedDir, "cases"), filepath.Join(oversizedDir, "decisions.json"))
+		if err == nil || !strings.Contains(err.Error(), "byte limit") {
+			t.Fatalf("expected byte limit error for oversized cache, got %v", err)
+		}
 	})
+}
+
+func TestEventsCacheRejectsRemoteSequenceGapsAndMissingTimestampsWithoutRewritingCache(t *testing.T) {
+	seedFixtures := []rawEventFixture{
+		{seq: 1, raw: `{"seq":1,"id":"E1","type":"workstream_created","at":"2026-02-15T08:00:00Z","data":{"workstream":"acme"}}`},
+		{seq: 2, raw: `{"seq":2,"id":"E2","type":"item_added","at":"2026-02-15T08:01:00Z","data":{"workstream":"acme","item_id":"I1","title":"Item","owner":"pat@example.com"}}`},
+	}
+
+	t.Run("cold_cache_remote_gap_writes_no_cache", func(t *testing.T) {
+		gapped := []rawEventFixture{
+			seedFixtures[0],
+			seedFixtures[1],
+			{seq: 4, raw: `{"seq":4,"id":"E4","type":"item_done","at":"2026-02-15T08:05:00Z","data":{"item_id":"I1"}}`},
+		}
+		var mu sync.Mutex
+		var seen []string
+		client := serveRawEvents(&mu, &gapped, &seen)
+
+		dir := t.TempDir()
+		cachePath := filepath.Join(dir, "cache.json")
+		_, err := metronome.ExportPendingHTTP(context.Background(), metronome.PendingHTTPRequest{
+			BaseURL:         "https://metronome.example.com",
+			Token:           "cache-read-token",
+			PageSize:        2,
+			EventsCachePath: cachePath,
+			Client:          client,
+		}, filepath.Join(dir, "cases"), filepath.Join(dir, "pending.json"))
+		if err == nil || !strings.Contains(err.Error(), "contiguous") {
+			t.Fatalf("expected contiguous sequence error on cold gapped stream, got %v", err)
+		}
+		if _, statErr := os.Stat(cachePath); !os.IsNotExist(statErr) {
+			t.Fatalf("expected no cache file written on gapped stream (stat err=%v)", statErr)
+		}
+	})
+
+	t.Run("warm_cache_remote_gap_across_pages_preserves_prior_cache", func(t *testing.T) {
+		var seedMu sync.Mutex
+		var seedSeen []string
+		activeSeed := slices.Clone(seedFixtures)
+		seedClient := serveRawEvents(&seedMu, &activeSeed, &seedSeen)
+
+		dir := t.TempDir()
+		cachePath := filepath.Join(dir, "cache.json")
+		if _, err := metronome.ExportPendingHTTP(context.Background(), metronome.PendingHTTPRequest{
+			BaseURL:         "https://metronome.example.com",
+			Token:           "cache-read-token",
+			PageSize:        2,
+			EventsCachePath: cachePath,
+			Client:          seedClient,
+		}, filepath.Join(dir, "seed-cases"), ""); err != nil {
+			t.Fatalf("seed warm cache: %v", err)
+		}
+		priorBytes, err := os.ReadFile(cachePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		gappedLaterPage := []rawEventFixture{
+			seedFixtures[0],
+			seedFixtures[1],
+			{seq: 3, raw: `{"seq":3,"id":"E3","type":"flag_raised","at":"2026-02-15T08:02:00Z","data":{"flag_id":"F1","subject":{"kind":"item","id":"I1"},"ask":"answer","question":"Q?","owner":"pat@example.com"}}`},
+			{seq: 5, raw: `{"seq":5,"id":"E5","type":"item_done","at":"2026-02-15T08:05:00Z","data":{"item_id":"I1"}}`},
+		}
+		var mu sync.Mutex
+		var seen []string
+		gappedClient := serveRawEvents(&mu, &gappedLaterPage, &seen)
+
+		_, err = metronome.ExportPendingHTTP(context.Background(), metronome.PendingHTTPRequest{
+			BaseURL:         "https://metronome.example.com",
+			Token:           "cache-read-token",
+			PageSize:        2,
+			EventsCachePath: cachePath,
+			Client:          gappedClient,
+		}, filepath.Join(dir, "gapped-cases"), filepath.Join(dir, "gapped-pending.json"))
+		if err == nil || !strings.Contains(err.Error(), "contiguous") {
+			t.Fatalf("expected contiguous sequence error on warm gapped delta, got %v", err)
+		}
+		afterBytes, err := os.ReadFile(cachePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(afterBytes, priorBytes) {
+			t.Fatalf("expected warm cache untouched when later delta page has a sequence gap:\ngot:\n%s\nwant:\n%s", afterBytes, priorBytes)
+		}
+	})
+
+	t.Run("remote_missing_timestamp_writes_no_cache", func(t *testing.T) {
+		badRemote := []rawEventFixture{
+			seedFixtures[0],
+			{seq: 2, raw: `{"seq":2,"id":"E2","type":"workstream_created","data":{"workstream":"other"}}`},
+		}
+		var mu sync.Mutex
+		var seen []string
+		client := serveRawEvents(&mu, &badRemote, &seen)
+
+		dir := t.TempDir()
+		cachePath := filepath.Join(dir, "cache.json")
+		_, err := metronome.ExportHTTP(context.Background(), metronome.HTTPRequest{
+			BaseURL:         "https://metronome.example.com",
+			Token:           "cache-read-token",
+			PageSize:        1,
+			EventsCachePath: cachePath,
+			Client:          client,
+		}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+		if err == nil || !strings.Contains(err.Error(), "missing timestamp") {
+			t.Fatalf("expected missing timestamp error, got %v", err)
+		}
+		if _, statErr := os.Stat(cachePath); !os.IsNotExist(statErr) {
+			t.Fatalf("expected no cache written on missing timestamp (stat err=%v)", statErr)
+		}
+	})
+}
+
+func TestEventsCacheCheckpointsVerifiedPagesOnMidStreamFailureAndResumesOnRetry(t *testing.T) {
+	fixtures := []rawEventFixture{
+		{seq: 1, raw: `{"seq":1,"id":"E1","type":"workstream_created","at":"2026-02-15T08:00:00Z","data":{"workstream":"acme"}}`},
+		{seq: 2, raw: `{"seq":2,"id":"E2","type":"item_added","at":"2026-02-15T08:01:00Z","data":{"workstream":"acme","item_id":"I1","title":"Resumable cache fill","owner":"pat@example.com"}}`},
+		{seq: 3, raw: `{"seq":3,"id":"E3","type":"flag_raised","at":"2026-02-15T08:02:00Z","data":{"flag_id":"F1","subject":{"kind":"item","id":"I1"},"ask":"answer","question":"Use 5m timeout?","owner":"pat@example.com"}}`},
+		{seq: 4, raw: `{"seq":4,"id":"E4","type":"flag_resolved","at":"2026-02-15T08:04:00Z","data":{"flag_id":"F1","answer":"Yes.","resolution":"answered"}}`},
+		{seq: 5, raw: `{"seq":5,"id":"E5","type":"flag_raised","at":"2026-02-15T08:06:00Z","data":{"flag_id":"F2","subject":{"kind":"item","id":"I1"},"ask":"verify","question":"Sign off release?","owner":"pat@example.com"}}`},
+		{seq: 6, raw: `{"seq":6,"id":"E6","type":"item_owner_changed","at":"2026-02-15T08:07:00Z","data":{"item_id":"I1","owner":"sam@example.com","flags":["F2"]}}`},
+	}
+
+	var mu sync.Mutex
+	var seenAfter []string
+	failThirdPage := true
+	baseClient := serveRawEvents(&mu, &fixtures, &seenAfter)
+	flakyClient := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		shouldFail := failThirdPage && r.URL.Query().Get("after") == "4"
+		if shouldFail {
+			seenAfter = append(seenAfter, r.URL.Query().Get("after"))
+		}
+		mu.Unlock()
+		if shouldFail {
+			http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+			return
+		}
+		resp, err := baseClient.Transport.RoundTrip(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vals := range resp.Header {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		_, _ = w.Write(buf.Bytes())
+	})
+
+	root := t.TempDir()
+	cachePath := filepath.Join(root, "cache", "events.json")
+	stableKey := []byte("resumable-events-cache-test-key")
+	req := metronome.PendingHTTPRequest{
+		BaseURL:         "https://metronome.example.com",
+		Token:           "cache-read-token",
+		PageSize:        2,
+		EventsCachePath: cachePath,
+		Client:          flakyClient,
+		Options: metronome.PendingOptions{
+			AsOf: "2026-02-15T08:10:00Z",
+			Options: metronome.Options{
+				Workstream: "acme",
+				Key:        stableKey,
+			},
+		},
+	}
+
+	attempt1Cases := filepath.Join(root, "attempt1-cases")
+	attempt1Manifest := filepath.Join(root, "attempt1-pending.json")
+	_, err := metronome.ExportPendingHTTP(context.Background(), req, attempt1Cases, attempt1Manifest)
+	if err == nil {
+		t.Fatal("expected attempt 1 to fail on page 3 of 4")
+	}
+	for _, target := range []string{attempt1Cases, attempt1Manifest} {
+		if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+			t.Fatalf("expected %s not to exist after failed attempt 1 (stat err=%v)", target, statErr)
+		}
+	}
+	mu.Lock()
+	attempt1Queries := slices.Clone(seenAfter)
+	seenAfter = nil
+	failThirdPage = false
+	mu.Unlock()
+	if !slices.Equal(attempt1Queries, []string{"", "2", "4"}) {
+		t.Fatalf("attempt 1 queries = %v, want [\"\" 2 4]", attempt1Queries)
+	}
+
+	checkpointedEvents, err := metronome.ReadEventsFile(cachePath)
+	if err != nil {
+		t.Fatalf("expected verified pages 1..2 to be checkpointed in %s: %v", cachePath, err)
+	}
+	if len(checkpointedEvents) != 4 || checkpointedEvents[3].Seq != 4 {
+		t.Fatalf("checkpointed events len=%d last=%+v, want seq 1..4", len(checkpointedEvents), checkpointedEvents)
+	}
+	info, err := os.Stat(cachePath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("checkpointed cache stat err=%v mode=%v, want 0600", err, info)
+	}
+
+	attempt2Cases := filepath.Join(root, "attempt2-cases")
+	attempt2Manifest := filepath.Join(root, "attempt2-pending.json")
+	sum2, err := metronome.ExportPendingHTTP(context.Background(), req, attempt2Cases, attempt2Manifest)
+	if err != nil {
+		t.Fatalf("attempt 2 resume failed: %v", err)
+	}
+	if sum2.EventsRead != 6 || sum2.CasesWritten != 1 {
+		t.Fatalf("attempt 2 summary = %+v, want EventsRead=6 CasesWritten=1", sum2)
+	}
+	mu.Lock()
+	attempt2Queries := slices.Clone(seenAfter)
+	mu.Unlock()
+	if !slices.Equal(attempt2Queries, []string{"3", "5", "6"}) {
+		t.Fatalf("attempt 2 queries = %v, want [3 5 6] (one extra anchor request plus remaining tail)", attempt2Queries)
+	}
+
+	cleanColdCache := filepath.Join(root, "cache", "clean-cold.json")
+	cleanReq := req
+	cleanReq.EventsCachePath = cleanColdCache
+	cleanCases := filepath.Join(root, "clean-cases")
+	cleanManifest := filepath.Join(root, "clean-pending.json")
+	if _, err := metronome.ExportPendingHTTP(context.Background(), cleanReq, cleanCases, cleanManifest); err != nil {
+		t.Fatalf("clean cold ExportPendingHTTP: %v", err)
+	}
+
+	resumedCacheBytes, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanCacheBytes, err := os.ReadFile(cleanColdCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(resumedCacheBytes, cleanCacheBytes) {
+		t.Fatalf("resumed cache bytes differ from clean cold cache:\nresumed:\n%s\nclean:\n%s", resumedCacheBytes, cleanCacheBytes)
+	}
+	assertSameDirBytes(t, "resumed pending cases", readDirTreeBytes(t, attempt2Cases), readDirTreeBytes(t, cleanCases))
+	gotManifest, err := os.ReadFile(attempt2Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantManifest, err := os.ReadFile(cleanManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotManifest, wantManifest) {
+		t.Fatalf("resumed manifest differs from clean cold manifest")
+	}
 }
