@@ -22,3 +22,6 @@ var ResponsesSchemaJSON []byte
 
 //go:embed lessons.schema.json
 var LessonsSchemaJSON []byte
+
+//go:embed outcomes.schema.json
+var OutcomesSchemaJSON []byte

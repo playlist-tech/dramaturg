@@ -142,7 +142,7 @@ is sent anywhere.
 ## Report on a backtest
 
 ```sh
-dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION] [--open FILE] [--responses FILE] [--format markdown|json]
+dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION] [--open FILE] [--responses FILE] [--outcomes FILE] [--format markdown|json]
 ```
 
 `report` reads a directory of backtest results and shows, per decision kind, how often
@@ -156,6 +156,8 @@ rejected, and splits agreement by the confidence the advice stated.
 [docs/report.md](docs/report.md) explains each number.
 For recorded advice, [host responses](docs/responses.md) distinguish display receipts,
 explicit acceptance and decisions that happened to match.
+[Decision follow-up](docs/outcomes.md) shows how many decisions have linked adverse
+signals and how many still need observation.
 
 ## Propose lessons from disagreements
 
