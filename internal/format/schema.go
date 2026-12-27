@@ -601,6 +601,14 @@ func (s *compiledSchema) validate(val any, segments []pathSegment) []FieldError 
 		if _, ok := val.(string); !ok {
 			return []FieldError{{Field: formatPath(segments), Message: "must be a string"}}
 		}
+	case "integer":
+		number, ok := val.(json.Number)
+		if !ok {
+			return []FieldError{{Field: formatPath(segments), Message: "must be an integer"}}
+		}
+		if _, err := strconv.ParseInt(number.String(), 10, 64); err != nil {
+			return []FieldError{{Field: formatPath(segments), Message: "must be an integer"}}
+		}
 	default:
 		return []FieldError{{Field: formatPath(segments), Message: fmt.Sprintf("unsupported type %q", s.typ)}}
 	}

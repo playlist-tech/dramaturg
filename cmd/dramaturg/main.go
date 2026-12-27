@@ -22,7 +22,8 @@ const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FIL
 	"      [--attachments DIR [--match-asked-person]] [--timeout DURATION] [--runner-env NAME]... [--record FILE] [--runner-label NAME]\n" +
 	"  dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION]\n" +
 	"      [--open FILE] [--responses FILE] [--format markdown|json] [--out FILE]\n" +
-	"  dramaturg report --open FILE [--results DIR] [--format markdown|json] [--out FILE]\n"
+	"  dramaturg report --open FILE [--results DIR] [--format markdown|json] [--out FILE]\n" +
+	"  dramaturg lessons --results DIR --decisions FILE [--min-cases N] [--out FILE]\n"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -50,6 +51,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBacktest(args[1:], stdout, stderr)
 	case "report":
 		return runReport(args[1:], stdout, stderr)
+	case "lessons":
+		return runLessons(args[1:], stdout, stderr)
 	default:
 		fmt.Fprint(stderr, usageText)
 		return 2
