@@ -24,7 +24,10 @@ const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FIL
 	"  dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION]\n" +
 	"      [--open FILE] [--responses FILE] [--outcomes FILE] [--format markdown|json] [--out FILE]\n" +
 	"  dramaturg report --open FILE [--results DIR] [--format markdown|json] [--out FILE]\n" +
-	"  dramaturg lessons --results DIR --decisions FILE [--min-cases N] [--out FILE]\n"
+	"  dramaturg lessons --results DIR --decisions FILE [--min-cases N] [--out FILE]\n" +
+	"  dramaturg delegation --results DIR... [--outcomes FILE] [--min-decisions N] [--min-prospective N]\n" +
+	"      [--min-agreement PERCENT] [--min-mature N] [--max-adverse N] [--audit-sample PERCENT]\n" +
+	"      [--expires-after DURATION] [--out FILE]\n"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -54,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runReport(args[1:], stdout, stderr)
 	case "lessons":
 		return runLessons(args[1:], stdout, stderr)
+	case "delegation":
+		return runDelegation(args[1:], stdout, stderr)
 	default:
 		fmt.Fprint(stderr, usageText)
 		return 2

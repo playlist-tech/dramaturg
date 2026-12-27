@@ -96,7 +96,7 @@ func Build(results []backtest.Result, set decisions.Set, minCases int) (File, er
 		case r.Scope == "":
 			file.Skipped.NoScope++
 			continue
-		case r.OptionCount != nil && *r.OptionCount == 1:
+		case r.OptionCount != nil && (*r.OptionCount == 1 || r.ChosenOption != "" && *r.OptionCount < 2):
 			file.Skipped.SingleOption++
 			continue
 		case r.ChosenOption != "" && r.OptionCount == nil:
