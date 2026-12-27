@@ -194,6 +194,11 @@ func Parse(data []byte) (Set, error) {
 	return set, nil
 }
 
+func (s Set) Find(scope, caseID, caseRevision string) (Decision, bool) {
+	d, ok := s.byCase[key{scope, caseID, caseRevision}]
+	return d, ok
+}
+
 func (s Set) Lookup(c format.Case) (Decision, error) {
 	d, ok := s.byCase[key{c.Scope, c.ID, c.Revision}]
 	if !ok {

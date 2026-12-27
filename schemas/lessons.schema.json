@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/lessons.schema.json",
+  "title": "Dramaturg proposed lessons",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "min_cases", "proposals", "below_minimum", "skipped"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "v1"},
+    "min_cases": {"type": "integer"},
+    "below_minimum": {"type": "integer"},
+    "skipped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "counterfactual", "not_human", "no_comparison", "no_scope", "single_option", "options_not_recorded",
+        "no_decision", "no_person"
+      ],
+      "properties": {
+        "counterfactual": {"type": "integer"},
+        "not_human": {"type": "integer"},
+        "no_comparison": {"type": "integer"},
+        "no_scope": {"type": "integer"},
+        "single_option": {"type": "integer"},
+        "options_not_recorded": {"type": "integer"},
+        "no_decision": {"type": "integer"},
+        "no_person": {"type": "integer"}
+      }
+    },
+    "proposals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id", "status", "scope", "decision_kind", "person_id", "supporting", "counterexamples",
+          "examined", "already_agreed", "earliest", "latest"
+        ],
+        "properties": {
+          "id": {"type": "string", "pattern": "\\S"},
+          "status": {"type": "string", "const": "proposed"},
+          "scope": {"type": "string", "pattern": "\\S"},
+          "decision_kind": {"type": "string", "pattern": "\\S"},
+          "person_id": {"type": "string", "pattern": "\\S"},
+          "chosen_option": {"type": "string", "pattern": "\\S"},
+          "supporting": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["case_id", "case_revision", "decided_at"],
+              "properties": {
+                "case_id": {"type": "string", "pattern": "\\S"},
+                "case_revision": {"type": "string", "pattern": "\\S"},
+                "decided_at": {"type": "string", "format": "date-time"}
+              }
+            }
+          },
+          "counterexamples": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["case_id", "case_revision", "decided_at"],
+              "properties": {
+                "case_id": {"type": "string", "pattern": "\\S"},
+                "case_revision": {"type": "string", "pattern": "\\S"},
+                "decided_at": {"type": "string", "format": "date-time"}
+              }
+            }
+          },
+          "examined": {"type": "integer"},
+          "already_agreed": {"type": "integer"},
+          "earliest": {"type": "string", "format": "date-time"},
+          "latest": {"type": "string", "format": "date-time"}
+        }
+      }
+    }
+  }
+}
