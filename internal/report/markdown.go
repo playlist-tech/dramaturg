@@ -14,6 +14,12 @@ const (
 
 func Markdown(report Report) []byte {
 	var b strings.Builder
+	if report.Cases == 0 && report.Responses != nil {
+		b.WriteString("# Host response report\n\nNo decision results were given.\n\n")
+		responseMarkdown(&b, report.Responses)
+		openMarkdown(&b, report.Open)
+		return []byte(b.String())
+	}
 	if report.Cases == 0 && report.Open != nil {
 		b.WriteString("# Open questions report\n\nNo decision results were given, so this report has no agreement, wait or outcome figures.\n")
 		openMarkdown(&b, report.Open)
@@ -30,6 +36,7 @@ func Markdown(report Report) []byte {
 	if report.Coverage != nil {
 		coverageMarkdown(&b, report.Coverage)
 	}
+	responseMarkdown(&b, report.Responses)
 	b.WriteString("## Agreement by decision kind\n\n")
 	fmt.Fprintf(&b, "Every rate is a share of all the cases of that kind. A kind with fewer than %d cases is shown as not enough data.\n\n", report.MinCases)
 	b.WriteString("| Decision kind | Cases | Exact match | Judged match | Disagreed | Abstained | Failed | Comparison abstained | Not scored |\n")

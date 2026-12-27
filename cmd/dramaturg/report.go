@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
@@ -28,6 +29,14 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&recordsPath, "records", "", "run record file to take usage figures from")
 	fs.StringVar(&outPath, "out", "", "path to write the report to")
 	fs.StringVar(&openPath, "open", "", "snapshot of open questions to count beside the results")
+	var responses string
+	fs.Func("responses", "host receipts and responses to recorded advice", func(path string) error {
+		if strings.TrimSpace(path) == "" {
+			return errors.New("empty responses path")
+		}
+		responses = path
+		return nil
+	})
 	fs.StringVar(&outputFormat, "format", formatMarkdown, "markdown or json")
 	fs.IntVar(&minCases, "min-cases", report.DefaultMinCases, "fewest cases a decision kind needs before rates are shown")
 	var minimum *time.Duration
@@ -50,7 +59,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	var err error
 	if resultsDir != "" {
 		results, err = report.ReadResults(resultsDir)
-		if err != nil && !(openPath != "" && errors.Is(err, report.ErrNoResults)) {
+		if err != nil && !((openPath != "" || responses != "") && errors.Is(err, report.ErrNoResults)) {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -73,6 +82,18 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		opts.Open = &snapshot
 	}
 	built := report.BuildWith(results, records, opts)
+	if responses != "" {
+		host, err := report.ReadResponses(responses)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		built.Responses, err = host.Summarize(results)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	document := report.Markdown(built)
 	if outputFormat == formatJSON {
 		if document, err = json.MarshalIndent(built, "", "  "); err != nil {

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/responses.schema.json",
+  "title": "Host responses to recommendations",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "responses"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "v1"},
+    "id_source": {"type": "string", "enum": ["advice_id", "run_id"]},
+    "responses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scope", "case_id", "case_revision", "recommendation_id", "state"],
+        "properties": {
+          "scope": {"type": "string", "pattern": "\\S"},
+          "case_id": {"type": "string", "pattern": "\\S"},
+          "case_revision": {"type": "string", "pattern": "\\S"},
+          "recommendation_id": {"type": "string", "pattern": "\\S"},
+          "state": {"type": "string", "enum": ["decided", "open", "closed_without_decision", "superseded"]},
+          "shown_at": {"type": "string", "format": "date-time"},
+          "response": {"type": "string", "enum": ["accepted_unchanged", "edited", "rejected"]},
+          "responded_at": {"type": "string", "format": "date-time"}
+        },
+        "allOf": [
+          {"if": {"required": ["response"]}, "then": {"required": ["responded_at"]}},
+          {"if": {"required": ["responded_at"]}, "then": {"required": ["response"]}}
+        ]
+      }
+    }
+  }
+}
