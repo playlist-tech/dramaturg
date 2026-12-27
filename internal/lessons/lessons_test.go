@@ -404,7 +404,28 @@ func TestADecisionWithTwoResultsIsRefusedSoItCannotCountTwice(t *testing.T) {
 	}
 }
 
-func TestResultsThatAreNotEvidenceMayShareAnIdentity(t *testing.T) {
+func TestASecondResultForADecisionIsRefusedEvenWhenItWouldBeSkipped(t *testing.T) {
+	results, set := history(t, past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"})
+	one := 1
+	for name, change := range map[string]func(*backtest.Result){
+		"one allowed option":  func(r *backtest.Result) { r.OptionCount = &one },
+		"an automatic source": func(r *backtest.Result) { r.Source = "automatic" },
+		"a failed run":        func(r *backtest.Result) { r.Status, r.Agreed = backtest.StatusFailed, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			second := results[0]
+			change(&second)
+
+			_, err := Build([]backtest.Result{results[0], second}, set, 1)
+
+			if err == nil || !strings.Contains(err.Error(), `case "c1"`) {
+				t.Errorf("error %v; a skipped copy could still supply the evidence shown for the counted decision", err)
+			}
+		})
+	}
+}
+
+func TestResultsWithNoIdentityMayRepeat(t *testing.T) {
 	results, set := history(t, past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"})
 	unreadable := backtest.Result{SchemaVersion: format.SchemaVersionV1, Status: backtest.StatusFailed, Failure: "invalid_case"}
 
