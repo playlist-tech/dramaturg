@@ -4,8 +4,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
+	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/delegation"
 	"github.com/playlist-tech/dramaturg/internal/report"
 )
@@ -15,8 +17,11 @@ func runDelegation(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	var resultsDirs nameList
 	var outcomesPath, outPath string
+	var decisionsPath, person string
 	thresholds := delegation.Defaults()
 	fs.Var(&resultsDirs, "results", "repeatable directory of result files")
+	fs.StringVar(&decisionsPath, "decisions", "", "split evidence by the person asked in the scored decisions file")
+	fs.StringVar(&person, "for-person", "", "only assess this opaque person identifier")
 	fs.StringVar(&outcomesPath, "outcomes", "", "outcomes file for the decisions")
 	fs.StringVar(&outPath, "out", "", "path to write the assessment to")
 	fs.IntVar(&thresholds.MinDecisions, "min-decisions", thresholds.MinDecisions, "fewest considered decisions")
@@ -32,6 +37,16 @@ func runDelegation(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	empty := false
+	fs.Visit(func(f *flag.Flag) {
+		if (f.Name == "decisions" || f.Name == "for-person") && f.Value.String() == "" {
+			empty = true
+		}
+	})
+	if empty || (person != "" && decisionsPath == "") {
+		fmt.Fprintln(stderr, "--for-person requires --decisions and neither flag may be empty")
+		return 2
+	}
 	var results []backtest.Result
 	for _, dir := range resultsDirs {
 		read, err := report.ReadResults(dir)
@@ -50,7 +65,24 @@ func runDelegation(args []string, stdout, stderr io.Writer) int {
 		}
 		outcomes = &read
 	}
-	file, err := delegation.Assess(results, outcomes, thresholds)
+	var file delegation.File
+	var err error
+	if decisionsPath == "" {
+		file, err = delegation.Assess(results, outcomes, thresholds)
+	} else {
+		f, openErr := os.Open(decisionsPath)
+		if openErr != nil {
+			fmt.Fprintln(stderr, openErr)
+			return 1
+		}
+		set, readErr := decisions.Read(f)
+		f.Close()
+		if readErr != nil {
+			fmt.Fprintln(stderr, readErr)
+			return 1
+		}
+		file, err = delegation.AssessByPerson(results, outcomes, thresholds, set, person)
+	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

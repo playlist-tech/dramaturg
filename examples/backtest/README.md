@@ -90,6 +90,13 @@ Each `name.case.json` produces a private `name.result.json` with `schema_version
 Only the first two groups have a boolean `agreed`. A false value is a disagreement.
 Results carry the decision kind, scope, blocker key when present and later `outcome`.
 A fixed-choice result also carries `chosen_option`, the option that was recorded.
+For human fixed choices, `decision_digest` links the scope, case, revision, person asked,
+chosen option and decision time without adding the person's identifier to the result.
+[Personal delegation reports](../../docs/delegation.md#check-one-persons-evidence) use
+it to detect a different decisions file. The digest detects accidental mismatches and
+cannot authenticate a file. A matching `--resume` fills it into older results without a
+new assessment. Update strict readers to accept this optional field before scoring.
+
 `duration_ms` sums both calls when judging was needed. `run_id` and `judge_run_id` link
 to separate [run records](../../docs/run-records.md) with command `backtest`. Use
 `--record FILE` to choose a separate log. Turning telemetry off leaves results available.

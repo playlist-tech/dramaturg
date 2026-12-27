@@ -39,10 +39,46 @@ Each holds `recommended`, `agreed` and `disagreed`, so every figure has its deno
 `prospective_agreed_outcomes` says what followed the prospective decisions that agreed:
 `adverse`, `clean`, `pending` and `unknown`, out of `decisions`.
 
-Agreement means the person chose the option the advice named. It does not say the person
-saw the advice or accepted it; the [responses report](responses.md) covers that. The
-evidence is not split by person either. Before granting a rule, an owner should check that
-the decisions behind it are the ones they would have made.
+Agreement means the recorded option matched the recommendation. Delegation uses neither
+display receipts nor responses. A display anywhere, even in a shared inbox, cannot tell
+you who saw the advice. For that question, check a response from the intended recipient
+before the decision and report it [separately from agreement](responses.md).
+
+## Check one person's evidence
+
+Without `--decisions`, each finding covers the whole scope. A team with enough evidence
+may still have too few decisions from any one owner. To split the evidence, supply the
+same decisions file used for scoring.
+
+```sh
+dramaturg delegation --results recorded-results --decisions decisions.json \
+  --outcomes outcomes.json --for-person owner-a --min-prospective 20
+```
+
+With `--decisions`, the file has `by_person: true` and one assessment per scope, decision
+kind, recommended option and `asked_person_id`. Every threshold applies within that group.
+If 25 recommendations were recorded before decisions and only five were for owner-a,
+owner-a falls short of the 20 required here. Other people's agreement and clean outcomes
+cannot make up the difference. Each qualifying draft carries the same person ID as its
+assessment.
+
+Omit `--for-person` to see every person. With this filter, the file records `for_person`
+and includes only that person's assessments. No match yields an empty list and no draft.
+The exclusion counts include `no_person` for otherwise eligible decisions without an ID
+and `other_person` for those outside the filter. Zero values are omitted.
+
+Use stable, opaque IDs of 1 to 128 letters (A–Z or a–z), digits, underscores or hyphens.
+Never supply names or email addresses. The ID identifies the person asked. The host must
+verify who actually decided before using these findings. For recorded advice, use
+[`--match-asked-person`](recorded-advice.md) when scoring to check the intended recipient.
+
+The command checks the source and option against the decision with the same scope, case ID
+and revision before filtering. A missing or inconsistent decision stops the command and
+names the case. A [decision digest](../examples/backtest/README.md#reading-the-results)
+also checks the person and decision time when available. `legacy_decisions` counts included
+results without that digest. For those, the original recipient and time cannot be checked
+independently. Use the original export and refresh older results with `--resume` before
+relying on them for a personal rule.
 
 ## Thresholds
 
@@ -83,6 +119,6 @@ file.
 
 ## Keep the file private
 
-The file holds scopes, decision kinds, option identifiers and counts. It holds no question,
+The file holds scopes, decision kinds, option identifiers, optional recipient IDs and counts. It holds no question,
 answer or reason text. Small counts can still describe a person's decisions, so treat it
 like the results it was built from.

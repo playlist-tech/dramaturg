@@ -601,6 +601,10 @@ func (s *compiledSchema) validate(val any, segments []pathSegment) []FieldError 
 		if _, ok := val.(string); !ok {
 			return []FieldError{{Field: formatPath(segments), Message: "must be a string"}}
 		}
+	case "boolean":
+		if _, ok := val.(bool); !ok {
+			return []FieldError{{Field: formatPath(segments), Message: "must be a boolean"}}
+		}
 	case "integer":
 		number, ok := val.(json.Number)
 		if !ok {

@@ -92,9 +92,12 @@ type Excluded struct {
 	Abstained          int `json:"abstained"`
 	NoComparison       int `json:"no_comparison"`
 	NoAdviceLead       int `json:"no_advice_lead"`
+	NoPerson           int `json:"no_person,omitempty"`
+	OtherPerson        int `json:"other_person,omitempty"`
 }
 
 type Rule struct {
+	AskedPersonID      string   `json:"asked_person_id,omitempty"`
 	Status             string   `json:"status"`
 	Scope              string   `json:"scope"`
 	DecisionKind       string   `json:"decision_kind"`
@@ -107,6 +110,7 @@ type Rule struct {
 }
 
 type Assessment struct {
+	AskedPersonID     string                `json:"asked_person_id,omitempty"`
 	Scope             string                `json:"scope"`
 	DecisionKind      string                `json:"decision_kind"`
 	RecommendedOption string                `json:"recommended_option"`
@@ -120,6 +124,9 @@ type Assessment struct {
 
 type File struct {
 	SchemaVersion        string       `json:"schema_version"`
+	ByPerson             bool         `json:"by_person,omitempty"`
+	ForPerson            string       `json:"for_person,omitempty"`
+	LegacyDecisions      int          `json:"legacy_decisions,omitempty"`
 	Thresholds           Thresholds   `json:"thresholds"`
 	Assessments          []Assessment `json:"assessments"`
 	Counterfactual       int          `json:"counterfactual"`
@@ -133,19 +140,27 @@ type decisionKey struct {
 }
 
 type unit struct {
-	scope, kind, option string
+	scope, kind, option, person string
 }
 
 type gathered struct {
+	legacy   int
 	evidence Evidence
 	agreed   []backtest.Result
 }
 
 func Assess(results []backtest.Result, outcomes *report.Outcomes, thresholds Thresholds) (File, error) {
+	return assess(results, outcomes, thresholds, nil)
+}
+
+func assess(results []backtest.Result, outcomes *report.Outcomes, thresholds Thresholds, people *personIndex) (File, error) {
 	if err := thresholds.check(); err != nil {
 		return File{}, err
 	}
 	file := File{SchemaVersion: SchemaVersion, Thresholds: thresholds, Assessments: []Assessment{}}
+	if people != nil {
+		file.ByPerson, file.ForPerson = true, people.target
+	}
 	var recorded, replayed []backtest.Result
 	wasRecorded := make(map[decisionKey]bool)
 	wasReplayed := make(map[decisionKey]bool)
@@ -176,8 +191,8 @@ func Assess(results []backtest.Result, outcomes *report.Outcomes, thresholds Thr
 		return false
 	})
 	units := make(map[unit]bool)
-	prospective := gather(recorded, &file.ProspectiveExcluded)
-	backtested := gather(replayed, &file.BacktestExcluded)
+	prospective := gather(recorded, &file.ProspectiveExcluded, people)
+	backtested := gather(replayed, &file.BacktestExcluded, people)
 	for key := range prospective {
 		units[key] = true
 	}
@@ -186,12 +201,15 @@ func Assess(results []backtest.Result, outcomes *report.Outcomes, thresholds Thr
 	}
 	for key := range units {
 		a := Assessment{Scope: key.scope, DecisionKind: key.kind, RecommendedOption: key.option, Finding: FindingNotEnough, Reasons: []string{}}
+		a.AskedPersonID = key.person
 		var agreed []backtest.Result
 		if found := prospective[key]; found != nil {
 			a.Prospective, agreed = found.evidence, found.agreed
+			file.LegacyDecisions += found.legacy
 		}
 		if found := backtested[key]; found != nil {
 			a.Backtest = found.evidence
+			file.LegacyDecisions += found.legacy
 		}
 		all := a.Prospective.plus(a.Backtest)
 		switch {
@@ -232,12 +250,12 @@ func Assess(results []backtest.Result, outcomes *report.Outcomes, thresholds Thr
 		file.Assessments = append(file.Assessments, a)
 	}
 	slices.SortFunc(file.Assessments, func(a, b Assessment) int {
-		return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.DecisionKind, b.DecisionKind), cmp.Compare(a.RecommendedOption, b.RecommendedOption))
+		return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.DecisionKind, b.DecisionKind), cmp.Compare(a.RecommendedOption, b.RecommendedOption), cmp.Compare(a.AskedPersonID, b.AskedPersonID))
 	})
 	return file, nil
 }
 
-func gather(results []backtest.Result, excluded *Excluded) map[unit]*gathered {
+func gather(results []backtest.Result, excluded *Excluded, people *personIndex) map[unit]*gathered {
 	units := make(map[unit]*gathered)
 	for _, r := range results {
 		recommends := r.Advice != nil && r.Advice.Verdict == format.VerdictRecommend
@@ -261,11 +279,25 @@ func gather(results []backtest.Result, excluded *Excluded) map[unit]*gathered {
 		case r.Agreed == nil || r.Status != backtest.StatusExact || r.Advice.RecommendedOption == "":
 			excluded.NoComparison++
 		default:
-			key := unit{r.Scope, r.DecisionKind, r.Advice.RecommendedOption}
+			key := unit{scope: r.Scope, kind: r.DecisionKind, option: r.Advice.RecommendedOption}
+			if people != nil {
+				key.person = people.ids[decisionKey{r.Scope, r.CaseID, r.CaseRevision}]
+				if key.person == "" {
+					excluded.NoPerson++
+					continue
+				}
+				if people.target != "" && people.target != key.person {
+					excluded.OtherPerson++
+					continue
+				}
+			}
 			if units[key] == nil {
 				units[key] = &gathered{}
 			}
 			found := units[key]
+			if people != nil && r.DecisionDigest == "" {
+				found.legacy++
+			}
 			found.evidence.Recommended++
 			if *r.Agreed {
 				found.evidence.Agreed++
@@ -284,7 +316,8 @@ func leads(recorded string) bool {
 }
 
 func draft(key unit, thresholds Thresholds) *Rule {
-	return &Rule{
+	rule := &Rule{
+		AskedPersonID:     key.person,
 		Status:            StatusDraft,
 		Scope:             key.scope,
 		DecisionKind:      key.kind,
@@ -308,6 +341,10 @@ func draft(key unit, thresholds Thresholds) *Rule {
 			"the rule expires",
 		},
 	}
+	if key.person != "" {
+		rule.Conditions = append(rule.Conditions, "the current person asked matches this draft's asked_person_id")
+	}
+	return rule
 }
 
 func Parse(data []byte) (File, error) {
@@ -318,8 +355,12 @@ func Parse(data []byte) (File, error) {
 	if err := file.Thresholds.check(); err != nil {
 		return File{}, err
 	}
-	counts := []int{file.Counterfactual, file.BacktestAlsoRecorded}
+	if err := file.checkPeople(); err != nil {
+		return File{}, err
+	}
+	counts := []int{file.Counterfactual, file.BacktestAlsoRecorded, file.LegacyDecisions}
 	for _, e := range []Excluded{file.ProspectiveExcluded, file.BacktestExcluded} {
+		counts = append(counts, e.NoPerson, e.OtherPerson)
 		counts = append(counts, e.NotHuman, e.UnknownSource, e.NoScope, e.SingleOption, e.FreeText, e.OptionsNotRecorded, e.Abstained, e.NoComparison, e.NoAdviceLead)
 	}
 	for _, a := range file.Assessments {

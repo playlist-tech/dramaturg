@@ -10,6 +10,9 @@
   ],
   "properties": {
     "schema_version": {"type": "string", "const": "v1"},
+    "by_person": {"type": "boolean"},
+    "for_person": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
+    "legacy_decisions": {"type": "integer"},
     "thresholds": {
       "type": "object",
       "additionalProperties": false,
@@ -34,6 +37,8 @@
       "additionalProperties": false,
       "required": ["not_human", "unknown_source", "no_scope", "single_option", "free_text", "options_not_recorded", "abstained", "no_comparison", "no_advice_lead"],
       "properties": {
+        "no_person": {"type": "integer"},
+        "other_person": {"type": "integer"},
         "not_human": {"type": "integer"},
         "unknown_source": {"type": "integer"},
         "no_scope": {"type": "integer"},
@@ -50,6 +55,8 @@
       "additionalProperties": false,
       "required": ["not_human", "unknown_source", "no_scope", "single_option", "free_text", "options_not_recorded", "abstained", "no_comparison", "no_advice_lead"],
       "properties": {
+        "no_person": {"type": "integer"},
+        "other_person": {"type": "integer"},
         "not_human": {"type": "integer"},
         "unknown_source": {"type": "integer"},
         "no_scope": {"type": "integer"},
@@ -70,6 +77,7 @@
           "scope", "decision_kind", "recommended_option", "finding", "reasons", "prospective", "backtest"
         ],
         "properties": {
+          "asked_person_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
           "scope": {"type": "string", "pattern": "\\S"},
           "decision_kind": {"type": "string", "pattern": "\\S"},
           "recommended_option": {"type": "string", "pattern": "\\S"},
@@ -127,6 +135,7 @@
             ],
             "properties": {
               "status": {"type": "string", "const": "draft"},
+              "asked_person_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$"},
               "scope": {"type": "string", "pattern": "\\S"},
               "decision_kind": {"type": "string", "pattern": "\\S"},
               "recommended_option": {"type": "string", "pattern": "\\S"},

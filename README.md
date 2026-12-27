@@ -178,13 +178,15 @@ See [proposed lessons](docs/lessons.md).
 ## Check the evidence for delegating a decision
 
 ```sh
-dramaturg delegation --results DIR... [--outcomes FILE] [--out FILE]
+dramaturg delegation --results DIR... [--outcomes FILE] [--decisions FILE [--for-person ID]] [--out FILE]
 ```
 
 `delegation` says, for each scope, decision kind and recommended option, whether the
 evidence supports handing that decision to a rule. The answer is "not enough evidence"
 until every threshold is met, and backtest evidence alone never meets them. When they are
 met it drafts a rule with limits, an expiry and an audit sample. It grants nothing.
+Supply the scoring decisions file to apply every threshold separately to each person.
+Use `--for-person ID` to restrict that report to one opaque recipient ID.
 See [delegation evidence](docs/delegation.md).
 
 ## Score advice given before a decision
