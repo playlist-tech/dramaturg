@@ -404,6 +404,17 @@ func TestADecisionWithTwoResultsIsRefusedSoItCannotCountTwice(t *testing.T) {
 	}
 }
 
+func TestResultsThatAreNotEvidenceMayShareAnIdentity(t *testing.T) {
+	results, set := history(t, past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"})
+	unreadable := backtest.Result{SchemaVersion: format.SchemaVersionV1, Status: backtest.StatusFailed, Failure: "invalid_case"}
+
+	file, err := Build(append(results, unreadable, unreadable), set, 1)
+
+	if err != nil || len(file.Proposals) != 1 || file.Skipped.NotHuman != 2 {
+		t.Errorf("error %v, %d proposals, skipped %+v; two results for unreadable cases should be skipped, not refused", err, len(file.Proposals), file.Skipped)
+	}
+}
+
 func TestBuildRefusesAMinimumBelowOne(t *testing.T) {
 	if _, err := Build(nil, decisions.Set{}, 0); err == nil {
 		t.Error("accepted a minimum of 0")

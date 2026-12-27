@@ -394,6 +394,19 @@ func TestLessonsChecksEveryProposalBeforeTheFirstRunnerCall(t *testing.T) {
 	}
 }
 
+func TestLessonsStillDraftsWhenRunRecordsHaveNowhereToGo(t *testing.T) {
+	for _, name := range []string{"HOME", "USERPROFILE", "DRAMATURG_RECORD_FILE", "DRAMATURG_TELEMETRY", "DO_NOT_TRACK"} {
+		t.Setenv(name, "")
+	}
+	runner := draftingRunner + `recommend '"recommended_answer":"Send back plans that list no rollback step.","evidence_ids":["supporting-1"]'`
+
+	p, warned := draftedLesson(t, runner)
+
+	if p.Draft == nil || p.Draft.Status != lessons.DraftDrafted || !strings.Contains(warned, "run record not written") {
+		t.Errorf("draft %+v, stderr %q; a missing record location should warn and not stop the draft", p.Draft, warned)
+	}
+}
+
 func TestLessonsRunnerInputErrors(t *testing.T) {
 	t.Setenv("DRAMATURG_TELEMETRY", "off")
 	results, decided := lessonInputs(t)

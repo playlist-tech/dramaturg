@@ -134,7 +134,7 @@ func runLessons(args []string, stdout, stderr io.Writer) (code int) {
 func keepRecordsApart(recordPath, resultsDir, decisionsPath, reasonsPath, outPath string) error {
 	log, enabled, err := record.Location(recordPath, os.LookupEnv)
 	if err != nil || !enabled {
-		return err
+		return nil
 	}
 	conflict := errors.New("run records must be kept apart from the results, the decisions, the reasons and the output")
 	inputs := []string{decisionsPath, reasonsPath, outPath}
