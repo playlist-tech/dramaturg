@@ -521,21 +521,31 @@ func buildAdvisorCaseEvidence(ask AdvisorAsk, slug digester) []format.Evidence {
 	if ev, ok := buildAdvisorRelatedEvidence(ask, slug); ok {
 		evidence = append(evidence, ev)
 	}
+	usedIDs := make(map[string]bool, len(evidence)+len(extraParts)+1)
+	for _, ev := range evidence {
+		usedIDs[ev.ID] = true
+	}
 	for _, part := range extraParts {
-		id := slug.safeSlug(part.ID)
+		summary := renderRawAdvisorPart(part)
+		if summary == "" {
+			continue
+		}
+		baseID := slug.safeSlug(part.ID)
+		id := baseID
+		for n := 2; usedIDs[id]; n++ {
+			id = fmt.Sprintf("%s-%d", baseID, n)
+		}
+		usedIDs[id] = true
 		label := trimBlank(part.Label)
 		if label == "" {
 			label = id
 		}
-		summary := renderRawAdvisorPart(part)
-		if summary != "" {
-			evidence = append(evidence, format.Evidence{
-				ID:      id,
-				Label:   label,
-				Ref:     fmt.Sprintf("urn:metronome:ask:%s:%s", slug.safeSlug(ask.FlagID), id),
-				Summary: summary,
-			})
-		}
+		evidence = append(evidence, format.Evidence{
+			ID:      id,
+			Label:   label,
+			Ref:     fmt.Sprintf("urn:metronome:ask:%s:%s", slug.safeSlug(ask.FlagID), id),
+			Summary: summary,
+		})
 	}
 	if len(evidence) == 0 {
 		subjID := trimBlank(ask.Subject.ID)
@@ -1466,6 +1476,7 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 		stem     string
 		caseJSON []byte
 		attJSON  []byte
+		runRec   record.Run
 	}
 	slug := advisorSlugger()
 	contractDigest := assess.ContractDigest()
@@ -1654,7 +1665,7 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 				runRec.Verdict = res.Advice.Verdict
 				runRec.Confidence = res.Advice.Confidence
 				runRec.DurationMS = time.Since(startedWall).Milliseconds()
-				appendRunRecord(runRec)
+				out.runRec = runRec
 
 				completed[item.index] = out
 			}
@@ -1662,10 +1673,23 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 	}
 	wg.Wait()
 
+	flushCompletedRecords := func(outcome string) {
+		for _, entry := range completed {
+			if entry == nil {
+				continue
+			}
+			rec := entry.runRec
+			rec.Outcome = outcome
+			appendRunRecord(rec)
+		}
+	}
+
 	if firstErr != nil {
+		flushCompletedRecords(record.OutcomeOutputFailed)
 		return firstErr
 	}
 	if err := runCtx.Err(); err != nil {
+		flushCompletedRecords(record.OutcomeOutputFailed)
 		if cause := context.Cause(runCtx); cause != nil {
 			return cause
 		}
@@ -1680,6 +1704,7 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 	}
 	encoded, err := encodeAdvisorEnvelope(ordered, batch.Limits.MaxReplyBytes)
 	if err != nil {
+		flushCompletedRecords(record.OutcomeOutputFailed)
 		return err
 	}
 
@@ -1697,12 +1722,14 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 			casePath := filepath.Join(cleanAttachmentsDir, entry.stem+".case.json")
 			if err := writeExclusiveArtifact(casePath, entry.caseJSON); err != nil {
 				cleanupArchives()
+				flushCompletedRecords(record.OutcomeOutputFailed)
 				return fmt.Errorf("archive case snapshot %s: %w", entry.stem, err)
 			}
 			writtenPaths = append(writtenPaths, casePath)
 			attPath := filepath.Join(cleanAttachmentsDir, entry.stem+".attachment.json")
 			if err := writeExclusiveArtifact(attPath, entry.attJSON); err != nil {
 				cleanupArchives()
+				flushCompletedRecords(record.OutcomeOutputFailed)
 				return fmt.Errorf("archive attachment %s: %w", entry.stem, err)
 			}
 			writtenPaths = append(writtenPaths, attPath)
@@ -1710,8 +1737,10 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 	}
 	if _, err = w.Write(encoded); err != nil {
 		cleanupArchives()
+		flushCompletedRecords(record.OutcomeOutputFailed)
 		return err
 	}
+	flushCompletedRecords(record.OutcomeAdvice)
 	return nil
 }
 

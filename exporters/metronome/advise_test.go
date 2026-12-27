@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1334,6 +1335,71 @@ printf '{"schema_version":"v1","case_id":"plan-I4","case_revision":"seq-45","ver
 			if _, statErr := os.Stat(d); !os.IsNotExist(statErr) {
 				t.Fatalf("expected temp workdir %s cleaned up, stat err=%v", d, statErr)
 			}
+		}
+	})
+
+	t.Run("undelivered_sibling_or_stdout_failure_records_output_failed_not_advice", func(t *testing.T) {
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		batch.Asks = batch.Asks[4:6]
+		rawBatch, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		recordPath := filepath.Join(t.TempDir(), "runs.jsonl")
+		err = metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), failingAdviseWriter{}, metronome.AdviseConfig{
+			Runner:     writeFakeAdvisorRunner(t),
+			RecordPath: recordPath,
+			Jobs:       1,
+			Timeout:    10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DO_NOT_TRACK" || k == "DRAMATURG_TELEMETRY" {
+					return "", false
+				}
+				return os.LookupEnv(k)
+			},
+			Now: func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		})
+		if err == nil {
+			t.Fatal("expected stdout write error")
+		}
+		runs, err := record.Read(recordPath)
+		if err != nil {
+			t.Fatalf("record.Read: %v", err)
+		}
+		if len(runs) != 2 {
+			t.Fatalf("expected 2 run records, got %d", len(runs))
+		}
+		for i, r := range runs {
+			if r.Outcome != record.OutcomeOutputFailed {
+				t.Fatalf("runs[%d].Outcome = %q, want %q when batch output was not delivered", i, r.Outcome, record.OutcomeOutputFailed)
+			}
+		}
+	})
+
+	t.Run("extra_context_parts_with_colliding_ids_do_not_fail_case_validation", func(t *testing.T) {
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		ask := batch.Asks[0]
+		ask.Context = append(slices.Clone(ask.Context),
+			metronome.AdvisorPart{ID: "review", Label: "Host review note", Text: "First extra review part."},
+			metronome.AdvisorPart{ID: "review", Label: "Second review note", Text: "Duplicate extra review part."},
+		)
+		c, eligible, _, err := metronome.BuildAdvisorCase(batch, ask)
+		if err != nil || !eligible {
+			t.Fatalf("BuildAdvisorCase with colliding extra part IDs failed: eligible=%v err=%v", eligible, err)
+		}
+		seen := map[string]bool{}
+		for _, ev := range c.Evidence {
+			if seen[ev.ID] {
+				t.Fatalf("duplicate evidence ID %q in built case", ev.ID)
+			}
+			seen[ev.ID] = true
 		}
 	})
 }
