@@ -14,6 +14,12 @@ const (
 
 func Markdown(report Report) []byte {
 	var b strings.Builder
+	if report.Cases == 0 && report.Responses != nil {
+		b.WriteString("# Host response report\n\nNo decision results were given.\n\n")
+		responseMarkdown(&b, report.Responses)
+		openMarkdown(&b, report.Open)
+		return []byte(b.String())
+	}
 	if report.Cases == 0 && report.Open != nil {
 		b.WriteString("# Open questions report\n\nNo decision results were given, so this report has no agreement, wait or outcome figures.\n")
 		openMarkdown(&b, report.Open)
@@ -30,6 +36,7 @@ func Markdown(report Report) []byte {
 	if report.Coverage != nil {
 		coverageMarkdown(&b, report.Coverage)
 	}
+	responseMarkdown(&b, report.Responses)
 	b.WriteString("## Agreement by decision kind\n\n")
 	fmt.Fprintf(&b, "Every rate is a share of all the cases of that kind. A kind with fewer than %d cases is shown as not enough data.\n\n", report.MinCases)
 	b.WriteString("| Decision kind | Cases | Exact match | Judged match | Disagreed | Abstained | Failed | Comparison abstained | Not scored |\n")
@@ -50,7 +57,12 @@ func Markdown(report Report) []byte {
 	missingFactsMarkdown(&b, report)
 
 	a := report.Agreements
-	b.WriteString("\n## Agreements with a decision that later went wrong\n\n")
+	if report.FollowUp != nil {
+		followUpMarkdown(&b, report.FollowUp)
+		b.WriteString("\n## Outcomes supplied in the original results\n\nThese counts use the original outcome labels independently of the follow-up window.\n\n")
+	} else {
+		b.WriteString("\n## Agreements with a decision that later went wrong\n\n")
+	}
 	fmt.Fprintf(&b, "Agreements: %d. With a decision that later went wrong: %d.\n\n", a.Total, a.WentWrong)
 	b.WriteString("| What happened afterwards | Agreements |\n| --- | --- |\n")
 	fmt.Fprintf(&b, "| Clean | %d |\n| Reopened | %d |\n| Reverted | %d |\n| Rolled back | %d |\n| Unknown | %d |\n",

@@ -172,6 +172,10 @@ func daysInMonth(year, month int) int {
 }
 
 func CompareRFC3339(a, b string) (int, error) {
+	return CompareRFC3339After(a, 0, b)
+}
+
+func CompareRFC3339After(a string, elapsed time.Duration, b string) (int, error) {
 	first, err := parseRFC3339Instant(a)
 	if err != nil {
 		return 0, err
@@ -180,7 +184,7 @@ func CompareRFC3339(a, b string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if order := first.continuous.Compare(second.continuous); order != 0 {
+	if order := first.continuous.Add(elapsed).Compare(second.continuous); order != 0 {
 		return order, nil
 	}
 	return strings.Compare(first.subnano, second.subnano), nil

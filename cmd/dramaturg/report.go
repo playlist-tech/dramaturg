@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
@@ -28,6 +29,18 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&recordsPath, "records", "", "run record file to take usage figures from")
 	fs.StringVar(&outPath, "out", "", "path to write the report to")
 	fs.StringVar(&openPath, "open", "", "snapshot of open questions to count beside the results")
+	var responses, outcomes string
+	file := func(target *string) func(string) error {
+		return func(path string) error {
+			if strings.TrimSpace(path) == "" {
+				return errors.New("empty file path")
+			}
+			*target = path
+			return nil
+		}
+	}
+	fs.Func("responses", "host receipts and responses to recorded advice", file(&responses))
+	fs.Func("outcomes", "decision follow-up observations", file(&outcomes))
 	fs.StringVar(&outputFormat, "format", formatMarkdown, "markdown or json")
 	fs.IntVar(&minCases, "min-cases", report.DefaultMinCases, "fewest cases a decision kind needs before rates are shown")
 	var minimum *time.Duration
@@ -41,7 +54,7 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	})
 
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (resultsDir == "" && openPath == "") || minCases < 1 ||
-		(outputFormat != formatMarkdown && outputFormat != formatJSON) {
+		(outcomes != "" && resultsDir == "") || (outputFormat != formatMarkdown && outputFormat != formatJSON) {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
@@ -50,7 +63,8 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 	var err error
 	if resultsDir != "" {
 		results, err = report.ReadResults(resultsDir)
-		if err != nil && !(openPath != "" && errors.Is(err, report.ErrNoResults)) {
+		allowEmpty := outcomes == "" && (openPath != "" || responses != "")
+		if err != nil && !(allowEmpty && errors.Is(err, report.ErrNoResults)) {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -73,6 +87,30 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		opts.Open = &snapshot
 	}
 	built := report.BuildWith(results, records, opts)
+	if responses != "" {
+		host, err := report.ReadResponses(responses)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		built.Responses, err = host.Summarize(results)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
+	if outcomes != "" {
+		observations, err := report.ReadOutcomes(outcomes)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		built.FollowUp, err = observations.Summarize(results)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	document := report.Markdown(built)
 	if outputFormat == formatJSON {
 		if document, err = json.MarshalIndent(built, "", "  "); err != nil {

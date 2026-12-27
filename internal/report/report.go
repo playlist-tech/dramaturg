@@ -71,6 +71,8 @@ type Report struct {
 	HumanWait      HumanWait     `json:"human_wait"`
 	Usage          *Usage        `json:"usage,omitempty"`
 	Open           *Open         `json:"open_questions,omitempty"`
+	Responses      *Responses    `json:"responses,omitempty"`
+	FollowUp       *FollowUp     `json:"follow_up,omitempty"`
 }
 
 type Kind struct {

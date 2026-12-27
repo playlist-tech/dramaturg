@@ -16,3 +16,9 @@ var DecisionsSchemaJSON []byte
 
 //go:embed playbook.schema.json
 var PlaybookSchemaJSON []byte
+
+//go:embed responses.schema.json
+var ResponsesSchemaJSON []byte
+
+//go:embed outcomes.schema.json
+var OutcomesSchemaJSON []byte

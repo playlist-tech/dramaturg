@@ -1,0 +1,31 @@
+{
+  "schema_version": "v1",
+  "observed_through": "2026-02-10T12:00:00Z",
+  "horizon": "168h",
+  "decisions": [
+    {
+      "scope": "demo",
+      "case_id": "export",
+      "case_revision": "v1",
+      "decided_at": "2026-02-08T12:00:00Z",
+      "signals": [
+        {"kind": "defect", "observed_at": "2026-02-09T10:00:00Z"},
+        {"kind": "rolled_back", "observed_at": "2026-02-09T11:00:00Z"}
+      ]
+    },
+    {
+      "scope": "demo",
+      "case_id": "queue",
+      "case_revision": "v1",
+      "decided_at": "2026-02-03T12:00:00Z",
+      "signals": []
+    },
+    {
+      "scope": "demo",
+      "case_id": "store",
+      "case_revision": "v1",
+      "decided_at": "2026-02-09T12:00:00Z",
+      "signals": []
+    }
+  ]
+}
