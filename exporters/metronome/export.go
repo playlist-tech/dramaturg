@@ -1043,11 +1043,16 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 	if err := validatePersonIDOptions(opts.Options); err != nil {
 		return Summary{}, err
 	}
-	dig, err := newDigester(opts.Key)
-	if err != nil {
-		return Summary{}, err
+	var dig digester
+	if opts.AdvisorOwnerIDs {
+		dig = advisorSlugger()
+		dig.advisorOwnerIDs = true
+	} else {
+		dig, err = newDigester(opts.Key)
+		if err != nil {
+			return Summary{}, err
+		}
 	}
-	dig.advisorOwnerIDs = opts.AdvisorOwnerIDs
 
 	var chScope codeHostScope
 	if fetcher != nil {
@@ -1220,11 +1225,16 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err := validatePersonIDOptions(opts); err != nil {
 		return Summary{}, err
 	}
-	dig, err := newDigester(opts.Key)
-	if err != nil {
-		return Summary{}, err
+	var dig digester
+	if opts.AdvisorOwnerIDs {
+		dig = advisorSlugger()
+		dig.advisorOwnerIDs = true
+	} else {
+		dig, err = newDigester(opts.Key)
+		if err != nil {
+			return Summary{}, err
+		}
 	}
-	dig.advisorOwnerIDs = opts.AdvisorOwnerIDs
 
 	var chScope codeHostScope
 	if fetcher != nil {

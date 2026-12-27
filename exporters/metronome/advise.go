@@ -63,9 +63,11 @@ type AdvisorPart struct {
 }
 
 type AdvisorRelated struct {
-	ItemID   string `json:"item_id"`
+	ItemID   string `json:"item_id,omitempty"`
+	Ref      string `json:"ref,omitempty"`
 	Title    string `json:"title,omitempty"`
 	Status   string `json:"status,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 	Relation string `json:"relation"`
 }
 
@@ -152,19 +154,26 @@ type AdviseConfig struct {
 }
 
 type advisorIntegrityDoc struct {
-	SchemaVersion   string   `json:"schema_version"`
-	Scope           string   `json:"scope"`
-	CaseID          string   `json:"case_id"`
-	CaseRevision    string   `json:"case_revision"`
-	DecisionKind    string   `json:"decision_kind"`
-	RecipientDigest string   `json:"recipient_digest"`
-	AssessedAt      string   `json:"assessed_at"`
-	RunID           string   `json:"run_id"`
-	CaseDigest      string   `json:"case_digest"`
-	InputDigest     string   `json:"input_digest"`
-	PlaybookIDs     []string `json:"playbook_ids,omitempty"`
-	PlaybookDigest  string   `json:"playbook_digest,omitempty"`
-	AdviceID        string   `json:"advice_id,omitempty"`
+	SchemaVersion   string `json:"schema_version"`
+	Scope           string `json:"scope"`
+	CaseID          string `json:"case_id"`
+	CaseRevision    string `json:"case_revision"`
+	DecisionKind    string `json:"decision_kind"`
+	RecipientDigest string `json:"recipient_digest"`
+	AssessedAt      string `json:"assessed_at"`
+	RunID           string `json:"run_id"`
+	CaseDigest      string `json:"case_digest"`
+	InputDigest     string `json:"input_digest"`
+	PlaybookDigest  string `json:"playbook_digest,omitempty"`
+	AdviceID        string `json:"advice_id,omitempty"`
+}
+
+type preparedAsk struct {
+	index int
+	batch AdvisorBatch
+	ask   AdvisorAsk
+	token string
+	orig  format.Case
 }
 
 func AdvisorOwnerID(workstream, owner string) string {
@@ -331,12 +340,19 @@ func BuildAdvisorCase(batch AdvisorBatch, ask AdvisorAsk) (format.Case, bool, st
 	} else if amendmentParts == 1 {
 		partKind = "amend"
 	}
-	explicitKind := trimBlank(ask.ProposalKind)
-	if explicitKind != "" && explicitKind != "plan" && explicitKind != "amend" {
-		return format.Case{}, false, "", fmt.Errorf("ask %s has unsupported proposal_kind %q", ask.FlagID, explicitKind)
+	rawExplicitKind := trimBlank(ask.ProposalKind)
+	explicitKind := ""
+	switch rawExplicitKind {
+	case "":
+	case "plan":
+		explicitKind = "plan"
+	case "amendment", "amend":
+		explicitKind = "amend"
+	default:
+		return format.Case{}, false, "", fmt.Errorf("ask %s has unsupported proposal_kind %q", ask.FlagID, ask.ProposalKind)
 	}
 	if explicitKind != "" && partKind != "" && explicitKind != partKind {
-		return format.Case{}, false, "", fmt.Errorf("ask %s proposal_kind %q contradicts context part %q", ask.FlagID, explicitKind, partKind)
+		return format.Case{}, false, "", fmt.Errorf("ask %s proposal_kind %q contradicts context part %q", ask.FlagID, rawExplicitKind, partKind)
 	}
 	resolvedPropKind := explicitKind
 	if resolvedPropKind == "" {
@@ -461,7 +477,7 @@ func buildAdvisorCaseEvidence(ask AdvisorAsk, slug digester) []format.Evidence {
 	for _, part := range ask.Context {
 		id := trimBlank(part.ID)
 		switch id {
-		case "item", "details", "criteria", "slice", "proposal", "amendment", "send_backs", "wait":
+		case "item", "details", "criteria", "slice", "proposal", "amendment", "send_backs", "wait", "slice_wait":
 			partsByID[id] = part
 		default:
 			if id != "" && !part.Missing {
@@ -499,10 +515,8 @@ func buildAdvisorCaseEvidence(ask AdvisorAsk, slug digester) []format.Evidence {
 			evidence = append(evidence, ev)
 		}
 	}
-	if part, has := partsByID["wait"]; has && !part.Missing {
-		if ev, ok := buildAdvisorWaitEvidence(ask, part, slug); ok {
-			evidence = append(evidence, ev)
-		}
+	if ev, ok := buildAdvisorWaitEvidence(ask, partsByID["wait"], partsByID["slice_wait"], slug); ok {
+		evidence = append(evidence, ev)
 	}
 	if ev, ok := buildAdvisorRelatedEvidence(ask, slug); ok {
 		evidence = append(evidence, ev)
@@ -902,36 +916,53 @@ func buildAdvisorHistoryEvidence(ask AdvisorAsk, part AdvisorPart, slug digester
 	}, true
 }
 
-func buildAdvisorWaitEvidence(ask AdvisorAsk, part AdvisorPart, slug digester) (format.Evidence, bool) {
-	var parsed struct {
-		Reason    string `json:"reason"`
-		Since     string `json:"since"`
-		RevisitAt string `json:"revisit_at"`
+func buildAdvisorWaitEvidence(ask AdvisorAsk, itemWait, sliceWait AdvisorPart, slug digester) (format.Evidence, bool) {
+	renderOneWait := func(prefix string, part AdvisorPart) string {
+		if trimBlank(part.ID) == "" || part.Missing {
+			return ""
+		}
+		var parsed struct {
+			Reason    string `json:"reason"`
+			Since     string `json:"since"`
+			RevisitAt string `json:"revisit_at"`
+		}
+		if !part.Truncated && len(bytes.TrimSpace(part.Data)) > 0 && json.Unmarshal(part.Data, &parsed) == nil {
+			var pieces []string
+			if trimBlank(parsed.Since) != "" {
+				pieces = append(pieces, "since "+trimBlank(parsed.Since))
+			}
+			if trimBlank(parsed.RevisitAt) != "" {
+				pieces = append(pieces, "revisit_at "+trimBlank(parsed.RevisitAt))
+			}
+			if trimBlank(parsed.Reason) != "" {
+				pieces = append(pieces, "reason: "+trimBlank(parsed.Reason))
+			}
+			if len(pieces) > 0 {
+				return prefix + ": " + strings.Join(pieces, ", ")
+			}
+			return ""
+		}
+		raw := renderRawAdvisorPart(part)
+		if trimBlank(raw) == "" {
+			return ""
+		}
+		return prefix + ": " + raw
 	}
-	var summary string
-	if !part.Truncated && len(bytes.TrimSpace(part.Data)) > 0 && json.Unmarshal(part.Data, &parsed) == nil {
-		var pieces []string
-		if trimBlank(parsed.Since) != "" {
-			pieces = append(pieces, "since "+trimBlank(parsed.Since))
-		}
-		if trimBlank(parsed.RevisitAt) != "" {
-			pieces = append(pieces, "revisit_at "+trimBlank(parsed.RevisitAt))
-		}
-		if trimBlank(parsed.Reason) != "" {
-			pieces = append(pieces, "reason: "+trimBlank(parsed.Reason))
-		}
-		summary = "Recorded wait: " + strings.Join(pieces, ", ")
-	} else {
-		summary = renderRawAdvisorPart(part)
+	var lines []string
+	if line := renderOneWait("Recorded item wait", itemWait); line != "" {
+		lines = append(lines, line)
 	}
-	if trimBlank(summary) == "" {
+	if line := renderOneWait("Recorded slice wait", sliceWait); line != "" {
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
 		return format.Evidence{}, false
 	}
 	return format.Evidence{
 		ID:      "wait",
 		Label:   "Recorded wait",
 		Ref:     fmt.Sprintf("urn:metronome:wait:%s", slug.safeSlug(ask.FlagID)),
-		Summary: summary,
+		Summary: strings.Join(lines, "\n"),
 	}, true
 }
 
@@ -941,7 +972,19 @@ func buildAdvisorRelatedEvidence(ask AdvisorAsk, slug digester) (format.Evidence
 	}
 	lines := make([]string, 0, len(ask.Related))
 	for _, rel := range ask.Related {
-		line := fmt.Sprintf("- %s", trimBlank(rel.ItemID))
+		itemID := trimBlank(rel.ItemID)
+		ref := trimBlank(rel.Ref)
+		var line string
+		switch {
+		case itemID != "" && ref != "":
+			line = fmt.Sprintf("- %s (ref %s)", itemID, ref)
+		case itemID != "":
+			line = "- " + itemID
+		case ref != "":
+			line = "- unresolved ref " + ref
+		default:
+			line = "- related dependency"
+		}
 		if trimBlank(rel.Title) != "" {
 			line += ": " + trimBlank(rel.Title)
 		}
@@ -950,6 +993,9 @@ func buildAdvisorRelatedEvidence(ask AdvisorAsk, slug digester) (format.Evidence
 		}
 		if trimBlank(rel.Relation) != "" {
 			line += " (" + trimBlank(rel.Relation) + ")"
+		}
+		if trimBlank(rel.Reason) != "" {
+			line += " — reason: " + trimBlank(rel.Reason)
 		}
 		lines = append(lines, line)
 	}
@@ -1007,13 +1053,17 @@ func clipAdvisorText(text string, maxRunes, maxBytes int) string {
 	return strings.TrimRightFunc(prefix, unicode.IsSpace) + ellipsis
 }
 
-func FormatAdvisorReply(ask AdvisorAsk, limits AdvisorReplyLimits, originalCase format.Case, book playbook.Book, att attachment.Attachment) (AdvisorReply, error) {
-	normLimits, err := normalizeAdvisorLimits(limits)
+func formatAdvisorReply(item preparedAsk, book playbook.Book, att attachment.Attachment) (AdvisorReply, error) {
+	ask := item.ask
+	normLimits, err := normalizeAdvisorLimits(item.batch.Limits)
 	if err != nil {
 		return AdvisorReply{}, err
 	}
 	if err := validateAdvisorToken(ask.Token); err != nil {
 		return AdvisorReply{}, err
+	}
+	if item.token == "" || ask.Token != item.token {
+		return AdvisorReply{}, fmt.Errorf("ask %s revision token does not match assessed token", ask.FlagID)
 	}
 	if trimBlank(ask.FlagID) == "" {
 		return AdvisorReply{}, errors.New("ask flag_id is required")
@@ -1021,7 +1071,14 @@ func FormatAdvisorReply(ask AdvisorAsk, limits AdvisorReplyLimits, originalCase 
 	if ask.Choices == nil {
 		return AdvisorReply{}, errors.New("ask choices list is required")
 	}
-	if err := att.CheckCurrent(originalCase, book, ask.Owner); err != nil {
+	currentCase, eligible, skipReason, err := BuildAdvisorCase(item.batch, ask)
+	if err != nil {
+		return AdvisorReply{}, err
+	}
+	if !eligible {
+		return AdvisorReply{}, fmt.Errorf("ask %s is not eligible for advice (%s)", ask.FlagID, skipReason)
+	}
+	if err := att.CheckCurrent(currentCase, book, ask.Owner); err != nil {
 		return AdvisorReply{}, fmt.Errorf("attachment is not current for ask %s: %w", ask.FlagID, err)
 	}
 
@@ -1069,7 +1126,7 @@ func FormatAdvisorReply(ask AdvisorAsk, limits AdvisorReplyLimits, originalCase 
 		reply.Reason = clipAdvisorText(reason, normLimits.MaxReasonRunes, maxMetronomeNoteBytes)
 
 	case "recommend":
-		if len(originalCase.Options) > 0 {
+		if len(currentCase.Options) > 0 {
 			hostChoice := mapDramaturgOptionToHostChoice(advice.RecommendedOption)
 			allowed := false
 			for _, ch := range *ask.Choices {
@@ -1118,9 +1175,8 @@ func FormatAdvisorReply(ask AdvisorAsk, limits AdvisorReplyLimits, originalCase 
 		RunID:           att.RunID,
 		CaseDigest:      att.CaseDigest,
 		InputDigest:     att.InputDigest,
-		PlaybookIDs:     slices.Clone(att.PlaybookIDs),
 		PlaybookDigest:  att.PlaybookDigest,
-		AdviceID:        advice.ID,
+		AdviceID:        record.Opaque(advice.ID),
 	}
 	integrityBytes, err := json.Marshal(integrityDoc)
 	if err != nil {
@@ -1137,15 +1193,72 @@ func FormatAdvisorReply(ask AdvisorAsk, limits AdvisorReplyLimits, originalCase 
 	return reply, nil
 }
 
-func validateAttachmentsDir(rawDir, playbookPath, recordPath string) (string, error) {
-	if rawDir == "" {
+func sameExistingFile(pathA, pathB string) bool {
+	infoA, errA := os.Stat(pathA)
+	if errA != nil {
+		return false
+	}
+	infoB, errB := os.Stat(pathB)
+	if errB != nil {
+		return false
+	}
+	return os.SameFile(infoA, infoB)
+}
+
+func isWithinExistingDirInode(dirInfo os.FileInfo, targetPath string) bool {
+	cur, err := filepath.Abs(filepath.Clean(targetPath))
+	if err != nil {
+		return false
+	}
+	for {
+		if info, err := os.Stat(cur); err == nil && os.SameFile(dirInfo, info) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+func validateAdvisePaths(rawAttachmentsDir, playbookPath, explicitRecordPath, effectiveRecordPath string, recordEnabled bool) (string, error) {
+	cleanPlaybook := trimBlank(playbookPath)
+	var recordCandidates []string
+	if cleanExplicit := trimBlank(explicitRecordPath); cleanExplicit != "" {
+		recordCandidates = append(recordCandidates, cleanExplicit)
+	}
+	if recordEnabled {
+		if cleanEffective := trimBlank(effectiveRecordPath); cleanEffective != "" && !slices.Contains(recordCandidates, cleanEffective) {
+			recordCandidates = append(recordCandidates, cleanEffective)
+		}
+	}
+
+	if cleanPlaybook != "" && len(recordCandidates) > 0 {
+		resolvedPlaybook, err := resolveComparablePath(cleanPlaybook)
+		if err != nil {
+			return "", err
+		}
+		for _, recPath := range recordCandidates {
+			resolvedRec, err := resolveComparablePath(recPath)
+			if err != nil {
+				return "", err
+			}
+			if resolvedPlaybook == resolvedRec || sameExistingFile(cleanPlaybook, recPath) {
+				return "", errors.New("record file must not be the same file as playbook")
+			}
+		}
+	}
+
+	if rawAttachmentsDir == "" {
 		return "", nil
 	}
-	trimmed := trimBlank(rawDir)
+	trimmed := trimBlank(rawAttachmentsDir)
 	if trimmed == "" {
 		return "", errors.New("attachments directory path must not be blank")
 	}
 	cleanDir := filepath.Clean(trimmed)
+	var existingDirInfo os.FileInfo
 	if linfo, err := os.Lstat(cleanDir); err == nil {
 		if linfo.Mode()&os.ModeSymlink != 0 {
 			return "", errors.New("attachments directory must not be a symbolic link")
@@ -1153,6 +1266,7 @@ func validateAttachmentsDir(rawDir, playbookPath, recordPath string) (string, er
 		if !linfo.IsDir() {
 			return "", errors.New("attachments path exists and is not a directory")
 		}
+		existingDirInfo = linfo
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -1160,19 +1274,47 @@ func validateAttachmentsDir(rawDir, playbookPath, recordPath string) (string, er
 	if err != nil {
 		return "", err
 	}
-	for _, other := range []string{playbookPath, recordPath} {
-		if trimBlank(other) == "" {
-			continue
-		}
-		resolvedOther, err := resolveComparablePath(trimBlank(other))
+	others := make([]string, 0, 1+len(recordCandidates))
+	if cleanPlaybook != "" {
+		others = append(others, cleanPlaybook)
+	}
+	others = append(others, recordCandidates...)
+	for _, other := range others {
+		resolvedOther, err := resolveComparablePath(other)
 		if err != nil {
 			return "", err
 		}
 		if resolvedDir == resolvedOther || isStrictlyWithinDir(resolvedDir, resolvedOther) {
 			return "", errors.New("playbook and record paths must be outside attachments directory")
 		}
+		if existingDirInfo != nil && isWithinExistingDirInode(existingDirInfo, other) {
+			return "", errors.New("playbook and record paths must be outside attachments directory")
+		}
 	}
 	return cleanDir, nil
+}
+
+func encodeAdvisorEnvelope(ordered []AdvisorReply, maxReplyBytes int) ([]byte, error) {
+	if ordered == nil {
+		ordered = []AdvisorReply{}
+	}
+	envelope := struct {
+		Recommendations []AdvisorReply `json:"recommendations"`
+	}{
+		Recommendations: ordered,
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, err
+	}
+	encoded = append(encoded, '\n')
+	if !utf8.Valid(encoded) {
+		return nil, errors.New("encoded advisor reply is not valid UTF-8")
+	}
+	if len(encoded) > maxReplyBytes {
+		return nil, fmt.Errorf("encoded advisor reply (%d bytes) exceeds max_reply_bytes (%d)", len(encoded), maxReplyBytes)
+	}
+	return encoded, nil
 }
 
 func writeExclusiveArtifact(path string, data []byte) error {
@@ -1237,7 +1379,8 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	cleanAttachmentsDir, err := validateAttachmentsDir(cfg.AttachmentsDir, cfg.PlaybookPath, cfg.RecordPath)
+	recordPath, recordEnabled, recordLocErr := record.Location(trimBlank(cfg.RecordPath), lookup)
+	cleanAttachmentsDir, err := validateAdvisePaths(cfg.AttachmentsDir, cfg.PlaybookPath, cfg.RecordPath, recordPath, recordEnabled && recordLocErr == nil)
 	if err != nil {
 		return err
 	}
@@ -1250,11 +1393,6 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 		return err
 	}
 
-	type preparedAsk struct {
-		index int
-		ask   AdvisorAsk
-		orig  format.Case
-	}
 	var prepared []preparedAsk
 	for i, ask := range batch.Asks {
 		c, eligible, reason, err := BuildAdvisorCase(batch, ask)
@@ -1267,11 +1405,21 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 			}
 			continue
 		}
-		prepared = append(prepared, preparedAsk{index: i, ask: ask, orig: c})
+		prepared = append(prepared, preparedAsk{
+			index: i,
+			batch: batch,
+			ask:   ask,
+			token: ask.Token,
+			orig:  c,
+		})
 	}
 
 	if len(prepared) == 0 {
-		_, err := io.WriteString(w, "{\"recommendations\":[]}\n")
+		encoded, err := encodeAdvisorEnvelope(nil, batch.Limits.MaxReplyBytes)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(encoded)
 		return err
 	}
 
@@ -1288,7 +1436,6 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 		defer cancelBatch()
 	}
 
-	recordPath, recordEnabled, recordLocErr := record.Location(trimBlank(cfg.RecordPath), lookup)
 	var recordMu sync.Mutex
 	appendRunRecord := func(run record.Run) {
 		if recordLocErr != nil {
@@ -1350,7 +1497,12 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 		go func() {
 			defer wg.Done()
 			for item := range queue {
-				if runCtx.Err() != nil {
+				if err := runCtx.Err(); err != nil {
+					cause := context.Cause(runCtx)
+					if cause == nil {
+						cause = err
+					}
+					recordFailure(fmt.Errorf("ask %s: %w", item.ask.FlagID, cause))
 					return
 				}
 				startedWall := time.Now()
@@ -1454,7 +1606,7 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 					return
 				}
 
-				reply, err := FormatAdvisorReply(item.ask, batch.Limits, item.orig, book, att)
+				reply, err := formatAdvisorReply(item, book, att)
 				if err != nil {
 					runRec.Outcome = record.OutcomeInvalidAdvice
 					runRec.DurationMS = time.Since(startedWall).Milliseconds()
@@ -1498,6 +1650,12 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 	if firstErr != nil {
 		return firstErr
 	}
+	if err := runCtx.Err(); err != nil {
+		if cause := context.Cause(runCtx); cause != nil {
+			return cause
+		}
+		return err
+	}
 
 	ordered := make([]AdvisorReply, 0, len(prepared))
 	for _, entry := range completed {
@@ -1505,37 +1663,41 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 			ordered = append(ordered, entry.reply)
 		}
 	}
-	envelope := struct {
-		Recommendations []AdvisorReply `json:"recommendations"`
-	}{
-		Recommendations: ordered,
-	}
-	encoded, err := json.Marshal(envelope)
+	encoded, err := encodeAdvisorEnvelope(ordered, batch.Limits.MaxReplyBytes)
 	if err != nil {
 		return err
 	}
-	encoded = append(encoded, '\n')
-	if !utf8.Valid(encoded) {
-		return errors.New("encoded advisor reply is not valid UTF-8")
-	}
-	if len(encoded) > batch.Limits.MaxReplyBytes {
-		return fmt.Errorf("encoded advisor reply (%d bytes) exceeds max_reply_bytes (%d)", len(encoded), batch.Limits.MaxReplyBytes)
+
+	var writtenPaths []string
+	cleanupArchives := func() {
+		for i := len(writtenPaths) - 1; i >= 0; i-- {
+			_ = os.Remove(writtenPaths[i])
+		}
 	}
 	if cleanAttachmentsDir != "" {
 		for _, entry := range completed {
 			if entry == nil {
 				continue
 			}
-			if err := writeExclusiveArtifact(filepath.Join(cleanAttachmentsDir, entry.stem+".case.json"), entry.caseJSON); err != nil {
+			casePath := filepath.Join(cleanAttachmentsDir, entry.stem+".case.json")
+			if err := writeExclusiveArtifact(casePath, entry.caseJSON); err != nil {
+				cleanupArchives()
 				return fmt.Errorf("archive case snapshot %s: %w", entry.stem, err)
 			}
-			if err := writeExclusiveArtifact(filepath.Join(cleanAttachmentsDir, entry.stem+".attachment.json"), entry.attJSON); err != nil {
+			writtenPaths = append(writtenPaths, casePath)
+			attPath := filepath.Join(cleanAttachmentsDir, entry.stem+".attachment.json")
+			if err := writeExclusiveArtifact(attPath, entry.attJSON); err != nil {
+				cleanupArchives()
 				return fmt.Errorf("archive attachment %s: %w", entry.stem, err)
 			}
+			writtenPaths = append(writtenPaths, attPath)
 		}
 	}
-	_, err = w.Write(encoded)
-	return err
+	if _, err = w.Write(encoded); err != nil {
+		cleanupArchives()
+		return err
+	}
+	return nil
 }
 
 func classifyAssessError(err error) string {

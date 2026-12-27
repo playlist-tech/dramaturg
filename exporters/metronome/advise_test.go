@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 	"github.com/playlist-tech/dramaturg/internal/backtest"
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
-	"github.com/playlist-tech/dramaturg/internal/playbook"
 	"github.com/playlist-tech/dramaturg/internal/record"
 	"github.com/playlist-tech/dramaturg/internal/report"
 )
@@ -42,7 +42,7 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 		"workstream":     "default",
 		"advisor":        "advice",
 		"as_of":          "2026-11-26T09:00:00Z",
-		"as_of_seq":      56,
+		"as_of_seq":      59,
 		"limits": map[string]any{
 			"max_reply_bytes":        1048576,
 			"max_reason_runes":       2000,
@@ -55,7 +55,7 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 		"asks": []map[string]any{
 			{
 				"flag_id":           "F2",
-				"token":             "v1.7cbe06e51cf97d815c09ff9ff5369109",
+				"token":             "v1.2fe8212244473244d31308dd3c11824f",
 				"delivery":          1,
 				"kind":              "answer",
 				"subject":           map[string]any{"kind": "item", "id": "I1"},
@@ -71,7 +71,7 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 					{"id": "details", "label": "Item details", "missing": true},
 					{"id": "criteria", "label": "Acceptance criteria of the subject", "missing": true},
 					{"id": "send_backs", "label": "Earlier send-backs", "missing": true},
-					{"id": "wait", "label": "Recorded wait", "missing": true},
+					{"id": "wait", "label": "Recorded wait on the item", "missing": true},
 				},
 				"related": []any{},
 				"refs": []map[string]any{
@@ -82,36 +82,12 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 			},
 			{
 				"flag_id":           "F5",
-				"token":             "v1.8eca22a2d595cbae0f05a7e8cfdfb7fc",
+				"token":             "v1.4bc222fea087bde15d6e0d155f8d62ae",
 				"delivery":          1,
 				"kind":              "answer",
 				"subject":           map[string]any{"kind": "item", "id": "I2"},
 				"item_id":           "I2",
 				"question":          "Which database?",
-				"choices":           []any{},
-				"owner":             "o_cb4d11d56e9e3ecf10f2e3e3",
-				"raised_seq":        34,
-				"raised_at":         "2026-11-26T09:00:00Z",
-				"criteria_revision": 0,
-				"context": []map[string]any{
-					{"id": "item", "label": "Item", "data": map[string]any{"id": "I2", "ref": "ACME-2", "title": "item 2", "intent": "Let people export their records.", "status": "executing", "tier": 2, "labels": []string{"export"}}},
-					{"id": "details", "label": "Item details", "text": "Exports run nightly and must finish before the morning report."},
-					{"id": "criteria", "label": "Acceptance criteria of the subject", "data": []string{"records are exported"}},
-					{"id": "send_backs", "label": "Earlier send-backs", "data": []map[string]any{{"revision": 25, "kind": "declined", "reason": "Split the guide into its own slice.", "at": "2026-11-26T09:00:00Z"}}},
-					{"id": "wait", "label": "Recorded wait", "data": map[string]any{"reason": "Waiting for the export schema review", "since": "2026-11-26T09:00:00Z", "revisit_at": "2026-11-27T09:00:00Z"}},
-				},
-				"related": []map[string]any{{"item_id": "I1", "title": "item 1", "status": "deploying", "relation": "depends_on"}},
-				"refs":    []map[string]any{{"kind": "item", "ref": "ACME-2"}},
-			},
-			{
-				"flag_id":           "F6",
-				"token":             "v1.7c761ec3f4e79895a8ba46221cfe9081",
-				"delivery":          1,
-				"kind":              "answer",
-				"subject":           map[string]any{"kind": "slice", "id": "I2.2"},
-				"item_id":           "I2",
-				"slice_id":          "I2.2",
-				"question":          "Which format should the guide show?",
 				"choices":           []any{},
 				"owner":             "o_cb4d11d56e9e3ecf10f2e3e3",
 				"raised_seq":        35,
@@ -120,17 +96,45 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 				"context": []map[string]any{
 					{"id": "item", "label": "Item", "data": map[string]any{"id": "I2", "ref": "ACME-2", "title": "item 2", "intent": "Let people export their records.", "status": "executing", "tier": 2, "labels": []string{"export"}}},
 					{"id": "details", "label": "Item details", "text": "Exports run nightly and must finish before the morning report."},
-					{"id": "criteria", "label": "Acceptance criteria of the subject", "data": []string{"usage is documented"}},
-					{"id": "slice", "label": "Slice", "data": map[string]any{"id": "I2.2", "title": "Guide", "repo": "acme/docs", "status": "queued", "criteria": []string{"usage is documented"}, "approvers": 0}},
+					{"id": "criteria", "label": "Acceptance criteria of the subject", "data": []string{"records are exported"}},
 					{"id": "send_backs", "label": "Earlier send-backs", "data": []map[string]any{{"revision": 25, "kind": "declined", "reason": "Split the guide into its own slice.", "at": "2026-11-26T09:00:00Z"}}},
-					{"id": "wait", "label": "Recorded wait", "data": map[string]any{"reason": "Waiting for the export schema review", "since": "2026-11-26T09:00:00Z", "revisit_at": "2026-11-27T09:00:00Z"}},
+					{"id": "wait", "label": "Recorded wait on the item", "data": map[string]any{"reason": "Waiting for the export schema review", "since": "2026-11-26T09:00:00Z", "revisit_at": "2026-11-27T09:00:00Z"}},
 				},
-				"related": []map[string]any{{"item_id": "I1", "title": "item 1", "status": "deploying", "relation": "depends_on"}},
+				"related": []map[string]any{{"item_id": "I1", "ref": "ACME-1", "title": "item 1", "status": "deploying", "relation": "depends_on"}},
 				"refs":    []map[string]any{{"kind": "item", "ref": "ACME-2"}},
 			},
 			{
+				"flag_id":           "F6",
+				"token":             "v1.880d429145d00af3412bb89a66e6aaed",
+				"delivery":          1,
+				"kind":              "answer",
+				"subject":           map[string]any{"kind": "slice", "id": "I2.2"},
+				"item_id":           "I2",
+				"slice_id":          "I2.2",
+				"question":          "Which format should the guide show?",
+				"choices":           []any{},
+				"owner":             "o_cb4d11d56e9e3ecf10f2e3e3",
+				"raised_seq":        36,
+				"raised_at":         "2026-11-26T09:00:00Z",
+				"criteria_revision": 0,
+				"context": []map[string]any{
+					{"id": "item", "label": "Item", "data": map[string]any{"id": "I2", "ref": "ACME-2", "title": "item 2", "intent": "Let people export their records.", "status": "executing", "tier": 2, "labels": []string{"export"}}},
+					{"id": "details", "label": "Item details", "text": "Exports run nightly and must finish before the morning report."},
+					{"id": "criteria", "label": "Acceptance criteria of the subject", "data": []string{"usage is documented"}},
+					{"id": "slice", "label": "Slice", "data": map[string]any{"id": "I2.2", "title": "Guide", "repo": "acme/docs", "status": "queued", "criteria": []string{"usage is documented"}, "approvers": 0}},
+					{"id": "send_backs", "label": "Earlier send-backs", "data": []map[string]any{{"revision": 25, "kind": "declined", "reason": "Split the guide into its own slice.", "at": "2026-11-26T09:00:00Z"}}},
+					{"id": "wait", "label": "Recorded wait on the item", "data": map[string]any{"reason": "Waiting for the export schema review", "since": "2026-11-26T09:00:00Z", "revisit_at": "2026-11-27T09:00:00Z"}},
+					{"id": "slice_wait", "label": "Recorded wait on the slice", "data": map[string]any{"reason": "Waiting for the style guide", "since": "2026-11-26T09:00:00Z", "revisit_at": "2026-11-28T09:00:00Z"}},
+				},
+				"related": []map[string]any{
+					{"item_id": "I1", "ref": "ACME-1", "title": "item 1", "status": "deploying", "relation": "depends_on"},
+					{"item_id": "I3", "ref": "ACME-3", "title": "item 3", "status": "executing", "relation": "depends_on"},
+				},
+				"refs": []map[string]any{{"kind": "item", "ref": "ACME-2"}},
+			},
+			{
 				"flag_id":             "F8",
-				"token":               "v1.0d54a61aa7f76f022f1e349a0484d5bc",
+				"token":               "v1.1b434ce54771b146a84b632e50b84921",
 				"delivery":            1,
 				"kind":                "answer",
 				"subject":             map[string]any{"kind": "item", "id": "I3"},
@@ -138,7 +142,7 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 				"question":            "Which compression?",
 				"choices":             []any{},
 				"owner":               "o_cb4d11d56e9e3ecf10f2e3e3",
-				"raised_seq":          42,
+				"raised_seq":          43,
 				"raised_at":           "2026-11-26T09:00:00Z",
 				"criteria_revision":   1,
 				"criteria_revised_at": "2026-11-26T09:00:00Z",
@@ -147,14 +151,14 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 					{"id": "details", "label": "Item details", "missing": true},
 					{"id": "criteria", "label": "Acceptance criteria of the subject", "text": truncatedCriteriaText, "truncated": true},
 					{"id": "send_backs", "label": "Earlier send-backs", "missing": true},
-					{"id": "wait", "label": "Recorded wait", "missing": true},
+					{"id": "wait", "label": "Recorded wait on the item", "missing": true},
 				},
 				"related": []any{},
 				"refs":    []map[string]any{{"kind": "item", "ref": "ACME-3"}},
 			},
 			{
 				"flag_id":           "F9",
-				"token":             "v1.d125924d36b434bf85a48fa245ac6751",
+				"token":             "v1.5d548dd974ddd52bc1a2212410141c02",
 				"delivery":          1,
 				"kind":              "approve",
 				"subject":           map[string]any{"kind": "item", "id": "I4"},
@@ -162,25 +166,26 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 				"question":          "Approve the plan for item 4 (1 slices) and confirm tier 2?",
 				"choices":           []map[string]any{{"id": "approve", "label": "Approve the plan"}, {"id": "send-back", "label": "Send the plan back"}},
 				"owner":             "o_cb4d11d56e9e3ecf10f2e3e3",
-				"raised_seq":        45,
+				"raised_seq":        46,
 				"raised_at":         "2026-11-26T09:00:00Z",
 				"criteria_revision": 0,
-				"proposal_seq":      44,
+				"proposal_seq":      45,
 				"proposal_at":       "2026-11-26T09:00:00Z",
+				"proposal_kind":     "plan",
 				"context": []map[string]any{
 					{"id": "item", "label": "Item", "data": map[string]any{"id": "I4", "ref": "ACME-4", "title": "item 4", "status": "planning", "tier": 2}},
 					{"id": "details", "label": "Item details", "missing": true},
 					{"id": "criteria", "label": "Acceptance criteria of the subject", "missing": true},
 					{"id": "proposal", "label": "Proposed plan", "data": []map[string]any{{"title": "slice 1", "repo": "acme/app", "criteria": []string{}, "approvers": 1}}},
 					{"id": "send_backs", "label": "Earlier send-backs", "missing": true},
-					{"id": "wait", "label": "Recorded wait", "missing": true},
+					{"id": "wait", "label": "Recorded wait on the item", "missing": true},
 				},
 				"related": []any{},
 				"refs":    []map[string]any{{"kind": "item", "ref": "ACME-4"}},
 			},
 			{
 				"flag_id":           "F11",
-				"token":             "v1.e1e0db3e829e5555b43f508fb2184d12",
+				"token":             "v1.15f2699ab4c988a2a04b2a5b6c5b47b6",
 				"delivery":          1,
 				"kind":              "approve",
 				"subject":           map[string]any{"kind": "item", "id": "I5"},
@@ -188,11 +193,12 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 				"question":          "Approve the amend for item 5 (affected positions [1])?",
 				"choices":           []map[string]any{{"id": "approve", "label": "Approve the plan"}, {"id": "send-back", "label": "Send the plan back"}},
 				"owner":             "o_cb4d11d56e9e3ecf10f2e3e3",
-				"raised_seq":        56,
+				"raised_seq":        57,
 				"raised_at":         "2026-11-26T09:00:00Z",
 				"criteria_revision": 0,
-				"proposal_seq":      55,
+				"proposal_seq":      56,
 				"proposal_at":       "2026-11-26T09:00:00Z",
+				"proposal_kind":     "amendment",
 				"context": []map[string]any{
 					{"id": "item", "label": "Item", "data": map[string]any{"id": "I5", "ref": "ACME-5", "title": "item 5", "status": "executing", "tier": 2}},
 					{"id": "details", "label": "Item details", "missing": true},
@@ -206,10 +212,33 @@ func sixAskGoldenBatchJSON(t *testing.T) []byte {
 						},
 					}},
 					{"id": "send_backs", "label": "Earlier send-backs", "missing": true},
-					{"id": "wait", "label": "Recorded wait", "missing": true},
+					{"id": "wait", "label": "Recorded wait on the item", "missing": true},
 				},
 				"related": []any{},
 				"refs":    []map[string]any{{"kind": "item", "ref": "ACME-5"}},
+			},
+			{
+				"flag_id":           "F12",
+				"token":             "v1.e81c05bf154b1a9ee4a45638f9644677",
+				"delivery":          1,
+				"kind":              "answer",
+				"subject":           map[string]any{"kind": "item", "id": "I6"},
+				"item_id":           "I6",
+				"question":          "Which vendor?",
+				"choices":           []any{},
+				"owner":             "o_cb4d11d56e9e3ecf10f2e3e3",
+				"raised_seq":        59,
+				"raised_at":         "2026-11-26T09:00:00Z",
+				"criteria_revision": 0,
+				"context": []map[string]any{
+					{"id": "item", "label": "Item", "data": map[string]any{"id": "I6", "ref": "ACME-6", "title": "item 6", "status": "ready", "tier": 2}},
+					{"id": "details", "label": "Item details", "missing": true},
+					{"id": "criteria", "label": "Acceptance criteria of the subject", "missing": true},
+					{"id": "send_backs", "label": "Earlier send-backs", "missing": true},
+					{"id": "wait", "label": "Recorded wait on the item", "missing": true},
+				},
+				"related": []map[string]any{{"ref": "ACME-404", "reason": "not in Metronome", "relation": "depends_on"}},
+				"refs":    []map[string]any{{"kind": "item", "ref": "ACME-6"}},
 			},
 		},
 	}
@@ -231,33 +260,38 @@ func sixAskResolvedEvents(t *testing.T) []metronome.Event {
 		{Seq: 7, ID: "E7", Type: "item_added", At: baseAt, Data: mustRawJSON(t, map[string]any{"workstream": "default", "item_id": "I3", "ref": "ACME-3", "title": "item 3", "owner": "pat", "predicted_tier": 2})},
 		{Seq: 8, ID: "E8", Type: "item_added", At: baseAt, Data: mustRawJSON(t, map[string]any{"workstream": "default", "item_id": "I4", "ref": "ACME-4", "title": "item 4", "owner": "pat", "predicted_tier": 2})},
 		{Seq: 9, ID: "E9", Type: "item_added", At: baseAt, Data: mustRawJSON(t, map[string]any{"workstream": "default", "item_id": "I5", "ref": "ACME-5", "title": "item 5", "owner": "pat", "predicted_tier": 2})},
+		{Seq: 10, ID: "E10", Type: "item_added", At: baseAt, Data: mustRawJSON(t, map[string]any{"workstream": "default", "item_id": "I6", "ref": "ACME-6", "title": "item 6", "after": []string{"ACME-404"}, "owner": "pat", "predicted_tier": 2})},
 		{Seq: 23, ID: "E23", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F2", "subject": map[string]any{"kind": "item", "id": "I1"}, "ask": "answer", "question": "Which rollout order?", "owner": "pat"})},
 		{Seq: 29, ID: "E29", Type: "plan_proposed", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I2", "approver": "pat", "source": "hand", "slices": []map[string]any{{"title": "Export", "repo": "acme/app", "criteria": []string{"records are exported"}}, {"title": "Guide", "repo": "acme/docs", "criteria": []string{"usage is documented"}}}})},
 		{Seq: 30, ID: "E30", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F4", "subject": map[string]any{"kind": "item", "id": "I2"}, "ask": "approve", "question": "Approve plan for item 2?", "owner": "pat"})},
 		{Seq: 31, ID: "E31", Type: "flag_resolved", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F4", "answer": "plan approved", "resolution": "closed_without_answer"})},
 		{Seq: 32, ID: "E32", Type: "plan_approved", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I2", "revision": 29, "confirmed_tier": 2, "slice_ids": []string{"I2.1", "I2.2"}})},
-		{Seq: 34, ID: "E34", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F5", "subject": map[string]any{"kind": "item", "id": "I2"}, "ask": "answer", "question": "Which database?", "owner": "pat"})},
-		{Seq: 35, ID: "E35", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F6", "subject": map[string]any{"kind": "slice", "id": "I2.2"}, "ask": "answer", "question": "Which format should the guide show?", "owner": "pat"})},
-		{Seq: 42, ID: "E42", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F8", "subject": map[string]any{"kind": "item", "id": "I3"}, "ask": "answer", "question": "Which compression?", "owner": "pat"})},
-		{Seq: 43, ID: "E43", Type: "plan_started", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I4"})},
-		{Seq: 44, ID: "E44", Type: "plan_proposed", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I4", "approver": "pat", "source": "hand", "slices": []map[string]any{{"title": "slice 1", "repo": "acme/app", "criteria": []string{}}}})},
-		{Seq: 45, ID: "E45", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F9", "subject": map[string]any{"kind": "item", "id": "I4"}, "ask": "approve", "question": "Approve plan for item 4?", "owner": "pat"})},
-		{Seq: 46, ID: "E46", Type: "plan_started", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5"})},
-		{Seq: 47, ID: "E47", Type: "plan_proposed", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "approver": "pat", "source": "hand", "slices": []map[string]any{{"title": "Export", "repo": "acme/app"}, {"title": "Guide", "repo": "acme/docs"}}})},
-		{Seq: 48, ID: "E48", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F10", "subject": map[string]any{"kind": "item", "id": "I5"}, "ask": "approve", "question": "Approve plan for item 5?", "owner": "pat"})},
-		{Seq: 49, ID: "E49", Type: "flag_resolved", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F10", "answer": "plan approved", "resolution": "closed_without_answer"})},
-		{Seq: 50, ID: "E50", Type: "plan_approved", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "revision": 47, "confirmed_tier": 2, "slice_ids": []string{"I5.1", "I5.2"}})},
-		{Seq: 51, ID: "E51", Type: "amend_queued", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "affected": []int{1}, "changes": []map[string]any{{"decision": 2, "previous": "CSV", "answer": "JSON"}}})},
-		{Seq: 55, ID: "E55", Type: "amend_proposed", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "run_id": "R2", "source": "run", "approver": "pat", "slices": []map[string]any{{"replaces": 1, "title": "Export JSON", "repo": "acme/app"}, {"title": "Validate JSON", "repo": "acme/app"}}})},
-		{Seq: 56, ID: "E56", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F11", "subject": map[string]any{"kind": "item", "id": "I5"}, "ask": "approve", "question": "Approve amend for item 5?", "owner": "pat"})},
-		{Seq: 57, ID: "E57", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F2", "answer": "Canary first, then full rollout.", "resolution": "answered"})},
-		{Seq: 58, ID: "E58", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F5", "answer": "postgres", "resolution": "answered"})},
-		{Seq: 59, ID: "E59", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F6", "answer": "JSON Lines", "resolution": "answered"})},
-		{Seq: 60, ID: "E60", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F8", "answer": "zstd", "resolution": "answered"})},
-		{Seq: 61, ID: "E61", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F9", "answer": "plan approved", "resolution": "closed_without_answer"})},
-		{Seq: 62, ID: "E62", Type: "plan_approved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"item_id": "I4", "revision": 44, "confirmed_tier": 2, "slice_ids": []string{"I4.1"}})},
-		{Seq: 63, ID: "E63", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F11", "answer": "closed: amend declined", "resolution": "closed_without_answer"})},
-		{Seq: 64, ID: "E64", Type: "amend_declined", At: decidedAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "revision": 55, "reason": "Split validation tests."})},
+		{Seq: 35, ID: "E35", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F5", "subject": map[string]any{"kind": "item", "id": "I2"}, "ask": "answer", "question": "Which database?", "owner": "pat"})},
+		{Seq: 36, ID: "E36", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F6", "subject": map[string]any{"kind": "slice", "id": "I2.2"}, "ask": "answer", "question": "Which format should the guide show?", "owner": "pat"})},
+		{Seq: 43, ID: "E43", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F8", "subject": map[string]any{"kind": "item", "id": "I3"}, "ask": "answer", "question": "Which compression?", "owner": "pat"})},
+		{Seq: 44, ID: "E44", Type: "plan_started", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I4"})},
+		{Seq: 45, ID: "E45", Type: "plan_proposed", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I4", "approver": "pat", "source": "hand", "slices": []map[string]any{{"title": "slice 1", "repo": "acme/app", "criteria": []string{}}}})},
+		{Seq: 46, ID: "E46", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F9", "subject": map[string]any{"kind": "item", "id": "I4"}, "ask": "approve", "question": "Approve plan for item 4?", "owner": "pat"})},
+		{Seq: 47, ID: "E47", Type: "plan_started", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5"})},
+		{Seq: 48, ID: "E48", Type: "plan_proposed", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "approver": "pat", "source": "hand", "slices": []map[string]any{{"title": "Export", "repo": "acme/app"}, {"title": "Guide", "repo": "acme/docs"}}})},
+		{Seq: 49, ID: "E49", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F10", "subject": map[string]any{"kind": "item", "id": "I5"}, "ask": "approve", "question": "Approve plan for item 5?", "owner": "pat"})},
+		{Seq: 50, ID: "E50", Type: "flag_resolved", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F10", "answer": "plan approved", "resolution": "closed_without_answer"})},
+		{Seq: 51, ID: "E51", Type: "plan_approved", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "revision": 48, "confirmed_tier": 2, "slice_ids": []string{"I5.1", "I5.2"}})},
+		{Seq: 52, ID: "E52", Type: "amend_queued", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "affected": []int{1}, "changes": []map[string]any{{"decision": 2, "previous": "CSV", "answer": "JSON"}}})},
+		{Seq: 56, ID: "E56", Type: "amend_proposed", At: baseAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "run_id": "R2", "source": "run", "approver": "pat", "slices": []map[string]any{{"replaces": 1, "title": "Export JSON", "repo": "acme/app"}, {"title": "Validate JSON", "repo": "acme/app"}}})},
+		{Seq: 57, ID: "E57", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F11", "subject": map[string]any{"kind": "item", "id": "I5"}, "ask": "approve", "question": "Approve amend for item 5?", "owner": "pat"})},
+		{Seq: 59, ID: "E59", Type: "flag_raised", At: baseAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F12", "subject": map[string]any{"kind": "item", "id": "I6"}, "ask": "answer", "question": "Which vendor?", "owner": "pat"})},
+		{Seq: 60, ID: "E60", Type: "advisor_dispatched", At: baseAt, Data: mustRawJSON(t, map[string]any{"workstream": "default", "name": "advice", "asks": []map[string]any{{"flag_id": "F2", "token": "v1.2fe8212244473244d31308dd3c11824f"}}})},
+		{Seq: 61, ID: "E61", Type: "advisor_finished", At: baseAt, Data: mustRawJSON(t, map[string]any{"workstream": "default", "name": "advice", "asks": []map[string]any{{"flag_id": "F2", "token": "v1.2fe8212244473244d31308dd3c11824f"}}})},
+		{Seq: 62, ID: "E62", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F2", "answer": "Canary first, then full rollout.", "resolution": "answered"})},
+		{Seq: 63, ID: "E63", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F5", "answer": "postgres", "resolution": "answered"})},
+		{Seq: 64, ID: "E64", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F6", "answer": "JSON Lines", "resolution": "answered"})},
+		{Seq: 65, ID: "E65", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F8", "answer": "zstd", "resolution": "answered"})},
+		{Seq: 66, ID: "E66", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F9", "answer": "plan approved", "resolution": "closed_without_answer"})},
+		{Seq: 67, ID: "E67", Type: "plan_approved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"item_id": "I4", "revision": 45, "confirmed_tier": 2, "slice_ids": []string{"I4.1"}})},
+		{Seq: 68, ID: "E68", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F11", "answer": "closed: amend declined", "resolution": "closed_without_answer"})},
+		{Seq: 69, ID: "E69", Type: "amend_declined", At: decidedAt, Data: mustRawJSON(t, map[string]any{"item_id": "I5", "revision": 56, "reason": "Split validation tests."})},
+		{Seq: 70, ID: "E70", Type: "flag_resolved", At: decidedAt, Data: mustRawJSON(t, map[string]any{"flag_id": "F12", "answer": "Vendor B", "resolution": "answered"})},
 	}
 }
 
@@ -338,12 +372,12 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &parsedReply); err != nil {
 		t.Fatalf("unmarshal reply: %v\n%s", err, stdout.Bytes())
 	}
-	if len(parsedReply.Recommendations) != 6 {
-		t.Fatalf("recommendations len = %d, want 6: %+v", len(parsedReply.Recommendations), parsedReply.Recommendations)
+	if len(parsedReply.Recommendations) != 7 {
+		t.Fatalf("recommendations len = %d, want 7: %+v", len(parsedReply.Recommendations), parsedReply.Recommendations)
 	}
 
-	wantOrder := []string{"F2", "F5", "F6", "F8", "F9", "F11"}
-	byFlag := make(map[string]metronome.AdvisorReply, 6)
+	wantOrder := []string{"F2", "F5", "F6", "F8", "F9", "F11", "F12"}
+	byFlag := make(map[string]metronome.AdvisorReply, 7)
 	for i, rec := range parsedReply.Recommendations {
 		if rec.FlagID != wantOrder[i] {
 			t.Fatalf("recommendation[%d].FlagID = %q, want deterministic batch order %q", i, rec.FlagID, wantOrder[i])
@@ -391,6 +425,7 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordedByCase := make(map[string]backtest.Recorded)
+	snapCases := make(map[string]format.Case)
 	for _, entry := range attEntries {
 		if !strings.HasSuffix(entry.Name(), ".attachment.json") {
 			continue
@@ -407,6 +442,7 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 		if err := att.CheckCase(snapCase); err != nil {
 			t.Fatalf("CheckCase(%s): %v", entry.Name(), err)
 		}
+		snapCases[snapCase.ID] = snapCase
 		at, err := format.ParseRFC3339DateTime(att.AssessedAt)
 		if err != nil {
 			t.Fatal(err)
@@ -420,8 +456,33 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 			Recipient:      att.RecipientDigest,
 		}
 	}
-	if len(recordedByCase) != 6 {
-		t.Fatalf("archived attachment count = %d, want 6 (%v)", len(recordedByCase), keysOf(recordedByCase))
+	if len(recordedByCase) != 7 {
+		t.Fatalf("archived attachment count = %d, want 7 (%v)", len(recordedByCase), keysOf(recordedByCase))
+	}
+
+	f6Case := snapCases["ask-F6"]
+	foundSliceWait := false
+	for _, ev := range f6Case.Evidence {
+		if ev.ID == "slice_wait" {
+			t.Fatalf("expected slice_wait folded into structured wait role, got separate slice_wait role: %+v", ev)
+		}
+		if ev.ID == "wait" && strings.Contains(ev.Summary, "Waiting for the style guide") && strings.Contains(ev.Summary, "Waiting for the export schema review") {
+			foundSliceWait = true
+		}
+	}
+	if !foundSliceWait {
+		t.Fatalf("expected ask-F6 wait role to include both item and slice waits, got %+v", f6Case.Evidence)
+	}
+
+	f12Case := snapCases["ask-F12"]
+	foundUnresolvedRel := false
+	for _, ev := range f12Case.Evidence {
+		if ev.ID == "related-items" && strings.Contains(ev.Summary, "ACME-404") && strings.Contains(ev.Summary, "not in Metronome") {
+			foundUnresolvedRel = true
+		}
+	}
+	if !foundUnresolvedRel {
+		t.Fatalf("expected ask-F12 related-items role to include unresolved ref ACME-404 and reason, got %+v", f12Case.Evidence)
 	}
 
 	var cohortCases []format.Case
@@ -436,8 +497,8 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 		}
 		cohortCases = append(cohortCases, c)
 	}
-	if len(cohortCases) != 6 {
-		t.Fatalf("cohort cases = %d, want 6", len(cohortCases))
+	if len(cohortCases) != 7 {
+		t.Fatalf("cohort cases = %d, want 7", len(cohortCases))
 	}
 
 	resultsDir := filepath.Join(root, "results")
@@ -479,7 +540,7 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 		t.Fatalf("report.ReadResults: %v", err)
 	}
 	rep := report.BuildWith(resultList, nil, report.Options{MinCases: 1})
-	if !rep.RecordedAdvice || rep.Coverage == nil || rep.Coverage.Human != 6 || rep.Coverage.Recommended.Count != 3 || rep.Coverage.Abstained != 3 || rep.Coverage.Missing != 0 || rep.Coverage.Unusable != 0 {
+	if !rep.RecordedAdvice || rep.Coverage == nil || rep.Coverage.Human != 7 || rep.Coverage.Recommended.Count != 3 || rep.Coverage.Abstained != 4 || rep.Coverage.Missing != 0 || rep.Coverage.Unusable != 0 {
 		t.Fatalf("unexpected coverage report: RecordedAdvice=%v Coverage=%+v", rep.RecordedAdvice, rep.Coverage)
 	}
 }
@@ -585,6 +646,7 @@ func TestAdviseBatchOmitsUnsupportedAsksAndRejectsAmbiguousOrStaleInputs(t *test
 			t.Fatal(err)
 		}
 		ambiguous := batch.Asks[4]
+		ambiguous.ProposalKind = ""
 		ambiguous.Context = []metronome.AdvisorPart{
 			{ID: "item", Label: "Item", Data: mustRawJSON(t, map[string]any{"id": "I4", "title": "item 4", "status": "planning", "tier": 2})},
 		}
@@ -601,86 +663,72 @@ func TestAdviseBatchOmitsUnsupportedAsksAndRejectsAmbiguousOrStaleInputs(t *test
 		}
 	})
 
-	t.Run("format_reply_refuses_stale_attachment_run_tokens_and_oversized_answers", func(t *testing.T) {
-		var batch metronome.AdvisorBatch
-		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+	t.Run("advise_batch_refuses_run_tokens_oversized_answers_and_stale_case_revisions", func(t *testing.T) {
+		noTrackEnv := func(k string) (string, bool) {
+			if k == "DO_NOT_TRACK" {
+				return "1", true
+			}
+			return os.LookupEnv(k)
+		}
+		var planBatch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &planBatch); err != nil {
 			t.Fatal(err)
 		}
-		planAsk := batch.Asks[4]
-		c, eligible, _, err := metronome.BuildAdvisorCase(batch, planAsk)
-		if err != nil || !eligible {
-			t.Fatalf("BuildAdvisorCase: eligible=%v err=%v", eligible, err)
-		}
-		validAdvice := format.Advice{
-			SchemaVersion:     format.SchemaVersionV1,
-			ID:                "adv-1",
-			CaseID:            c.ID,
-			CaseRevision:      c.Revision,
-			Verdict:           "recommend",
-			RecommendedOption: "approve",
-			Reason:            "Ready.",
-			Confidence:        "high",
-		}
-		attBytes, err := attachment.Encode(c, c, validAdvice, planAsk.Owner, "run-123", ts("2026-11-26T09:01:00Z"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		att, err := attachment.Parse(attBytes)
+		planBatch.Asks = planBatch.Asks[4:5]
+		rawPlanBatch, err := json.Marshal(planBatch)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		mutatedCase := c
-		mutatedCase.Question = "Changed question after assessment?"
-		if _, err := metronome.FormatAdvisorReply(planAsk, batch.Limits, mutatedCase, playbook.Book{}, att); err == nil {
-			t.Fatal("expected FormatAdvisorReply to refuse stale attachment when case changed")
+		writeStaticRunner := func(payload string) string {
+			p := filepath.Join(t.TempDir(), "runner.sh")
+			script := "#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n" + payload + "\nEOF\n"
+			if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return p
 		}
 
-		reassignedAsk := planAsk
-		reassignedAsk.Owner = "o_000000000000000000000000"
-		if _, err := metronome.FormatAdvisorReply(reassignedAsk, batch.Limits, c, playbook.Book{}, att); err == nil {
-			t.Fatal("expected FormatAdvisorReply to refuse attachment when ask owner changed")
+		staleRunner := writeStaticRunner(`{"schema_version":"v1","id":"adv-1","case_id":"plan-I4","case_revision":"seq-10","verdict":"recommend","recommended_option":"approve","reason":"Ready.","confidence":"high"}`)
+		var out bytes.Buffer
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawPlanBatch), &out, metronome.AdviseConfig{
+			Runner:    staleRunner,
+			Timeout:   10 * time.Second,
+			LookupEnv: noTrackEnv,
+			Now:       func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		}); err == nil {
+			t.Fatal("expected AdviseBatch to refuse stale case_revision from runner")
 		}
 
-		tokenLeakAdvice := validAdvice
-		tokenLeakAdvice.Reason = "Contains mrt_runner1_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG secret"
-		leakBytes, err := attachment.Encode(c, c, tokenLeakAdvice, planAsk.Owner, "run-124", ts("2026-11-26T09:01:00Z"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		leakAtt, err := attachment.Parse(leakBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := metronome.FormatAdvisorReply(planAsk, batch.Limits, c, playbook.Book{}, leakAtt); err == nil {
-			t.Fatal("expected FormatAdvisorReply to reject reason containing a Metronome run token")
+		leakRunner := writeStaticRunner(`{"schema_version":"v1","id":"adv-1","case_id":"plan-I4","case_revision":"seq-45","verdict":"recommend","recommended_option":"approve","reason":"Contains mrt_runner1_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG secret","confidence":"high"}`)
+		out.Reset()
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawPlanBatch), &out, metronome.AdviseConfig{
+			Runner:    leakRunner,
+			Timeout:   10 * time.Second,
+			LookupEnv: noTrackEnv,
+			Now:       func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		}); err == nil {
+			t.Fatal("expected AdviseBatch to reject reason containing a Metronome run token")
 		}
 
-		answerAsk := batch.Asks[1]
-		answerCase, _, _, err := metronome.BuildAdvisorCase(batch, answerAsk)
+		var answerBatch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &answerBatch); err != nil {
+			t.Fatal(err)
+		}
+		answerBatch.Asks = answerBatch.Asks[1:2]
+		rawAnswerBatch, err := json.Marshal(answerBatch)
 		if err != nil {
 			t.Fatal(err)
 		}
-		longAnsAdvice := format.Advice{
-			SchemaVersion:     format.SchemaVersionV1,
-			ID:                "adv-2",
-			CaseID:            answerCase.ID,
-			CaseRevision:      answerCase.Revision,
-			Verdict:           "recommend",
-			RecommendedAnswer: strings.Repeat("x", 2001),
-			Reason:            "Too long.",
-			Confidence:        "low",
-		}
-		longBytes, err := attachment.Encode(answerCase, answerCase, longAnsAdvice, answerAsk.Owner, "run-125", ts("2026-11-26T09:01:00Z"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		longAtt, err := attachment.Parse(longBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := metronome.FormatAdvisorReply(answerAsk, batch.Limits, answerCase, playbook.Book{}, longAtt); err == nil {
-			t.Fatal("expected FormatAdvisorReply to refuse answer longer than max_answer_runes")
+		longAnsRunner := writeStaticRunner(fmt.Sprintf(`{"schema_version":"v1","id":"adv-2","case_id":"ask-F5","case_revision":"seq-35","verdict":"recommend","recommended_answer":%q,"reason":"Too long.","confidence":"low"}`, strings.Repeat("x", 2001)))
+		out.Reset()
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawAnswerBatch), &out, metronome.AdviseConfig{
+			Runner:    longAnsRunner,
+			Timeout:   10 * time.Second,
+			LookupEnv: noTrackEnv,
+			Now:       func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		}); err == nil {
+			t.Fatal("expected AdviseBatch to refuse answer longer than max_answer_runes")
 		}
 	})
 
@@ -700,7 +748,7 @@ func TestAdviseBatchOmitsUnsupportedAsksAndRejectsAmbiguousOrStaleInputs(t *test
 		}
 
 		pendingManifest := filepath.Join(t.TempDir(), "pending.json")
-		if _, err := metronome.ExportPendingEvents(events[:len(events)-8], metronome.PendingOptions{
+		if _, err := metronome.ExportPendingEvents(events[:len(events)-9], metronome.PendingOptions{
 			AsOf:    "2026-11-26T09:02:00Z",
 			Options: metronome.Options{Workstream: "default", AdvisorOwnerIDs: true},
 		}, filepath.Join(t.TempDir(), "pending-cases"), pendingManifest); err != nil {
@@ -726,7 +774,7 @@ func TestAdviseBatchOmitsUnsupportedAsksAndRejectsAmbiguousOrStaleInputs(t *test
 			{ID: "proposal", Label: "Proposed plan", Text: `[{"title":"cut plan slice`, Truncated: true},
 		}
 		planCase, eligible, _, err := metronome.BuildAdvisorCase(batch, cutPlan)
-		if err != nil || !eligible || planCase.ID != "plan-I4" || planCase.Revision != "seq-44" {
+		if err != nil || !eligible || planCase.ID != "plan-I4" || planCase.Revision != "seq-45" {
 			t.Fatalf("truncated plan BuildAdvisorCase: id=%q rev=%q eligible=%v err=%v", planCase.ID, planCase.Revision, eligible, err)
 		}
 		foundShortened := false
@@ -745,7 +793,7 @@ func TestAdviseBatchOmitsUnsupportedAsksAndRejectsAmbiguousOrStaleInputs(t *test
 			{ID: "amendment", Label: "Proposed amendment", Text: `{"affected":[1],"patch":[{"title":"cut amend`, Truncated: true},
 		}
 		amendCase, eligible, _, err := metronome.BuildAdvisorCase(batch, cutAmend)
-		if err != nil || !eligible || amendCase.ID != "amend-I5" || amendCase.Revision != "seq-55" {
+		if err != nil || !eligible || amendCase.ID != "amend-I5" || amendCase.Revision != "seq-56" {
 			t.Fatalf("truncated amend BuildAdvisorCase: id=%q rev=%q eligible=%v err=%v", amendCase.ID, amendCase.Revision, eligible, err)
 		}
 	})
@@ -796,8 +844,11 @@ func TestAdviseBatchOmitsUnsupportedAsksAndRejectsAmbiguousOrStaleInputs(t *test
 		}); err != nil {
 			t.Fatalf("AdviseBatch with playbook failed: %v", err)
 		}
-		if !strings.Contains(out.String(), `rule-plan-v1`) {
-			t.Fatalf("expected playbook_ids in reply integrity:\n%s", out.String())
+		if strings.Contains(out.String(), `rule-plan-v1`) {
+			t.Fatalf("expected raw playbook_ids omitted from reply integrity:\n%s", out.String())
+		}
+		if !strings.Contains(out.String(), `playbook_digest`) {
+			t.Fatalf("expected playbook_digest in reply integrity:\n%s", out.String())
 		}
 
 		failRunner := filepath.Join(t.TempDir(), "fail-second.sh")
@@ -808,7 +859,7 @@ if printf '%s' "$input" | grep -q '"id": *"amend-I5"'; then
   exit 1
 fi
 cat <<'EOF'
-{"schema_version":"v1","case_id":"plan-I4","case_revision":"seq-44","verdict":"recommend","recommended_option":"approve","reason":"Ready.","confidence":"high"}
+{"schema_version":"v1","case_id":"plan-I4","case_revision":"seq-45","verdict":"recommend","recommended_option":"approve","reason":"Ready.","confidence":"high"}
 EOF
 `
 		if err := os.WriteFile(failRunner, []byte(failScript), 0o700); err != nil {
@@ -885,4 +936,296 @@ EOF
 			t.Fatalf("expected empty stdout on deadline timeout, got %q", stdout.String())
 		}
 	})
+
+	t.Run("context_cancellation_between_asks_fails_batch_and_leaves_no_partial_outputs", func(t *testing.T) {
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		batch.Asks = batch.Asks[4:6]
+		rawBatch, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancelCause(context.Background())
+		defer cancel(nil)
+		var nowCalls int
+		attDir := filepath.Join(t.TempDir(), "att")
+		var stdout bytes.Buffer
+		err = metronome.AdviseBatch(ctx, bytes.NewReader(rawBatch), &stdout, metronome.AdviseConfig{
+			Runner:         writeFakeAdvisorRunner(t),
+			Jobs:           1,
+			AttachmentsDir: attDir,
+			Timeout:        10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DO_NOT_TRACK" {
+					return "1", true
+				}
+				return os.LookupEnv(k)
+			},
+			Now: func() time.Time {
+				nowCalls++
+				if nowCalls == 2 {
+					cancel(context.DeadlineExceeded)
+				}
+				return ts("2026-11-26T09:01:00Z")
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected AdviseBatch to fail when context cancels between asks, got stdout %q", stdout.String())
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout on cancelled batch, got %q", stdout.String())
+		}
+		if entries, readErr := os.ReadDir(attDir); readErr == nil && len(entries) > 0 {
+			t.Fatalf("expected no partial archived files on cancelled batch, got %v", entries)
+		}
+	})
+
+	t.Run("non_clean_slug_workstream_and_ids_join_between_advise_and_advisor_owner_ids_exports", func(t *testing.T) {
+		ws := "acme..test"
+		rawEvents, err := json.Marshal(sixAskResolvedEvents(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		replaced := strings.ReplaceAll(string(rawEvents), `"default"`, `"`+ws+`"`)
+		var wsEvents []metronome.Event
+		if err := json.Unmarshal([]byte(replaced), &wsEvents); err != nil {
+			t.Fatal(err)
+		}
+
+		ownerDigest := metronome.AdvisorOwnerID(ws, "pat")
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		batch.Workstream = ws
+		batch.Asks = batch.Asks[0:1]
+		batch.Asks[0].Owner = ownerDigest
+		rawBatch, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		attDir := filepath.Join(t.TempDir(), "att")
+		var advOut bytes.Buffer
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), &advOut, metronome.AdviseConfig{
+			Runner:         writeFakeAdvisorRunner(t),
+			AttachmentsDir: attDir,
+			Timeout:        10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DO_NOT_TRACK" {
+					return "1", true
+				}
+				return os.LookupEnv(k)
+			},
+			Now: func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		}); err != nil {
+			t.Fatalf("AdviseBatch on %s failed: %v", ws, err)
+		}
+
+		p1 := filepath.Join(t.TempDir(), "p1.json")
+		p2 := filepath.Join(t.TempDir(), "p2.json")
+		for i, p := range []string{p1, p2} {
+			if _, err := metronome.ExportPendingEvents(wsEvents[:len(wsEvents)-9], metronome.PendingOptions{
+				AsOf:    "2026-11-26T09:02:00Z",
+				Options: metronome.Options{Workstream: ws, AdvisorOwnerIDs: true},
+			}, filepath.Join(t.TempDir(), fmt.Sprintf("pc-%d", i)), p); err != nil {
+				t.Fatalf("ExportPendingEvents %d: %v", i, err)
+			}
+		}
+		b1, _ := os.ReadFile(p1)
+		b2, _ := os.ReadFile(p2)
+		if !bytes.Equal(b1, b2) {
+			t.Fatalf("expected deterministic pending export for non-clean slug workstream:\n%s\nvs\n%s", b1, b2)
+		}
+
+		attFiles, err := filepath.Glob(filepath.Join(attDir, "*.attachment.json"))
+		if err != nil || len(attFiles) != 1 {
+			t.Fatalf("expected 1 attachment file, got %v (err=%v)", attFiles, err)
+		}
+		att, err := attachment.Read(attFiles[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b1), `"scope": "`+att.Scope+`"`) {
+			t.Fatalf("expected pending manifest scope to match advisor scope %q:\n%s", att.Scope, b1)
+		}
+	})
+
+	t.Run("stdout_or_mid_archive_failure_rolls_back_archived_pairs", func(t *testing.T) {
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		batch.Asks = batch.Asks[4:6]
+		rawBatch, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attDir := filepath.Join(t.TempDir(), "att")
+		err = metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), failingAdviseWriter{}, metronome.AdviseConfig{
+			Runner:         writeFakeAdvisorRunner(t),
+			AttachmentsDir: attDir,
+			Timeout:        10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DO_NOT_TRACK" {
+					return "1", true
+				}
+				return os.LookupEnv(k)
+			},
+			Now: func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		})
+		if err == nil {
+			t.Fatal("expected AdviseBatch to return stdout write error")
+		}
+		entries, readErr := os.ReadDir(attDir)
+		if readErr == nil && len(entries) != 0 {
+			t.Fatalf("expected archived pairs rolled back on stdout write failure, got %d entries", len(entries))
+		}
+	})
+
+	t.Run("integrity_omits_raw_playbook_ids_and_opaques_runner_advice_id", func(t *testing.T) {
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		batch.Asks = batch.Asks[4:5]
+		rawBatch, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secretIDRunner := filepath.Join(t.TempDir(), "secret-id.sh")
+		script := `#!/bin/sh
+cat >/dev/null
+cat <<'EOF'
+{"schema_version":"v1","id":"confidential sentence for review","case_id":"plan-I4","case_revision":"seq-45","verdict":"recommend","recommended_option":"approve","reason":"Ready.","confidence":"high"}
+EOF
+`
+		if err := os.WriteFile(secretIDRunner, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), &out, metronome.AdviseConfig{
+			Runner:  secretIDRunner,
+			Timeout: 10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DO_NOT_TRACK" {
+					return "1", true
+				}
+				return os.LookupEnv(k)
+			},
+			Now: func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		}); err != nil {
+			t.Fatalf("AdviseBatch failed: %v", err)
+		}
+		if strings.Contains(out.String(), "confidential sentence for review") {
+			t.Fatalf("raw runner advice.id leaked into integrity:\n%s", out.String())
+		}
+	})
+
+	t.Run("record_path_and_env_refused_when_colliding_with_playbook_or_attachments_dir_including_hardlink", func(t *testing.T) {
+		dir := t.TempDir()
+		bookPath := filepath.Join(dir, "book.json")
+		bookPayload := `{"schema_version":"v1","entries":[]}`
+		if err := os.WriteFile(bookPath, []byte(bookPayload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hardlinkBook := filepath.Join(dir, "book-link.json")
+		if err := os.Link(bookPath, hardlinkBook); err != nil {
+			t.Fatal(err)
+		}
+
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		batch.Asks = batch.Asks[4:5]
+		rawBatch, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runner := writeFakeAdvisorRunner(t)
+
+		var out bytes.Buffer
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), &out, metronome.AdviseConfig{
+			Runner:       runner,
+			PlaybookPath: bookPath,
+			RecordPath:   bookPath,
+			Timeout:      10 * time.Second,
+		}); err == nil {
+			t.Fatal("expected error when RecordPath equals PlaybookPath")
+		}
+
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), &out, metronome.AdviseConfig{
+			Runner:       runner,
+			PlaybookPath: bookPath,
+			Timeout:      10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DRAMATURG_RECORD_FILE" {
+					return hardlinkBook, true
+				}
+				return "", false
+			},
+		}); err == nil {
+			t.Fatal("expected error when DRAMATURG_RECORD_FILE points to same inode as PlaybookPath")
+		}
+
+		afterBook, err := os.ReadFile(bookPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(afterBook) != bookPayload {
+			t.Fatalf("playbook file was modified: %q", string(afterBook))
+		}
+
+		attDir := filepath.Join(dir, "attachments")
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), &out, metronome.AdviseConfig{
+			Runner:         runner,
+			AttachmentsDir: attDir,
+			Timeout:        10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DRAMATURG_RECORD_FILE" {
+					return filepath.Join(attDir, "runs.jsonl"), true
+				}
+				return "", false
+			},
+		}); err == nil {
+			t.Fatal("expected error when DRAMATURG_RECORD_FILE sits inside AttachmentsDir")
+		}
+	})
+
+	t.Run("empty_and_omitted_batches_still_enforce_max_reply_bytes", func(t *testing.T) {
+		var batch metronome.AdvisorBatch
+		if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+			t.Fatal(err)
+		}
+		batch.Limits.MaxReplyBytes = 8
+		batch.Asks = batch.Asks[0:1]
+		fixed := []metronome.AdvisorChoice{{ID: "hold", Label: "Hold"}}
+		batch.Asks[0].Choices = &fixed
+		rawBatch, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(rawBatch), &out, metronome.AdviseConfig{
+			Runner:  writeFakeAdvisorRunner(t),
+			Timeout: 10 * time.Second,
+			LookupEnv: func(k string) (string, bool) {
+				if k == "DO_NOT_TRACK" {
+					return "1", true
+				}
+				return os.LookupEnv(k)
+			},
+		}); err == nil || out.Len() != 0 {
+			t.Fatalf("expected error and empty stdout when omitted-batch reply exceeds max_reply_bytes=8, got err=%v out=%q", err, out.String())
+		}
+	})
+}
+
+type failingAdviseWriter struct{}
+
+func (failingAdviseWriter) Write([]byte) (int, error) {
+	return 0, errors.New("broken stdout pipe")
 }

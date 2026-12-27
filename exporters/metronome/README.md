@@ -283,7 +283,7 @@ dramaturg-metronome-advise \
   `"proposal"` / `proposal_kind: "plan"`) map to `plan-<item_id>@seq-<proposal_seq>` with
   `asked_at = proposal_at` and host `send-back` <-> Dramaturg `send_back` (including
   `approve`-only backlog plans); amendment approvals (`proposal_seq > 0`, context part
-  `"amendment"` / `proposal_kind: "amend"`) map to `amend-<item_id>@seq-<proposal_seq>`;
+  `"amendment"` / `proposal_kind: "amendment"`) map to `amend-<item_id>@seq-<proposal_seq>`;
   free-text item and slice asks (`proposal_seq == 0`, `choices: []`) map to
   `ask-<flag_id>@seq-<raised_seq>` with `asked_at = raised_at`. Asks with incompatible host
   choices (such as non-proposal fixed-choice asks) or non-item/slice subjects are omitted from
