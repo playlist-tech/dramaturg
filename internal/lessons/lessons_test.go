@@ -369,6 +369,73 @@ func TestADecisionsFileThatDoesNotMatchTheResultsIsRefused(t *testing.T) {
 	}
 }
 
+func TestAResultBoundToAnotherPersonsDecisionIsRefused(t *testing.T) {
+	scored := past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"}
+	_, original := history(t, scored)
+	decision, _ := original.Find("acme", "c1", "r1")
+	for name, tc := range map[string]struct {
+		later   past
+		refused bool
+	}{
+		"the same decision": {scored, false},
+		"another recipient": {past{id: "c1", person: "owner-b", chosen: "send_back", day: "02"}, true},
+		"another time":      {past{id: "c1", person: "owner-a", chosen: "send_back", day: "03"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			results, set := history(t, tc.later)
+			results[0].DecisionDigest = backtest.DecisionDigest(decision)
+
+			file, err := Build(results, set, 1)
+
+			if refused := err != nil; refused != tc.refused || (refused && (!strings.Contains(err.Error(), `case "c1"`) || len(file.Proposals) != 0)) {
+				t.Errorf("error %v, proposals %+v; want refused %v", err, file.Proposals, tc.refused)
+			}
+		})
+	}
+}
+
+func TestADecisionWithTwoResultsIsRefusedSoItCannotCountTwice(t *testing.T) {
+	results, set := history(t, past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"})
+
+	file, err := Build(append(results, results[0]), set, 2)
+
+	if err == nil || !strings.Contains(err.Error(), `case "c1"`) || len(file.Proposals) != 0 {
+		t.Errorf("error %v, proposals %+v; want the repeated case refused by name", err, file.Proposals)
+	}
+}
+
+func TestASecondResultForADecisionIsRefusedEvenWhenItWouldBeSkipped(t *testing.T) {
+	results, set := history(t, past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"})
+	one := 1
+	for name, change := range map[string]func(*backtest.Result){
+		"one allowed option":  func(r *backtest.Result) { r.OptionCount = &one },
+		"an automatic source": func(r *backtest.Result) { r.Source = "automatic" },
+		"a failed run":        func(r *backtest.Result) { r.Status, r.Agreed = backtest.StatusFailed, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			second := results[0]
+			change(&second)
+
+			_, err := Build([]backtest.Result{results[0], second}, set, 1)
+
+			if err == nil || !strings.Contains(err.Error(), `case "c1"`) {
+				t.Errorf("error %v; a skipped copy could still supply the evidence shown for the counted decision", err)
+			}
+		})
+	}
+}
+
+func TestResultsWithNoIdentityMayRepeat(t *testing.T) {
+	results, set := history(t, past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"})
+	unreadable := backtest.Result{SchemaVersion: format.SchemaVersionV1, Status: backtest.StatusFailed, Failure: "invalid_case"}
+
+	file, err := Build(append(results, unreadable, unreadable), set, 1)
+
+	if err != nil || len(file.Proposals) != 1 || file.Skipped.NotHuman != 2 {
+		t.Errorf("error %v, %d proposals, skipped %+v; two results for unreadable cases should be skipped, not refused", err, len(file.Proposals), file.Skipped)
+	}
+}
+
 func TestBuildRefusesAMinimumBelowOne(t *testing.T) {
 	if _, err := Build(nil, decisions.Set{}, 0); err == nil {
 		t.Error("accepted a minimum of 0")

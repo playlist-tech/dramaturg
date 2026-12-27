@@ -42,6 +42,8 @@ type Proposal struct {
 	AlreadyAgreed   int       `json:"already_agreed"`
 	Earliest        string    `json:"earliest"`
 	Latest          string    `json:"latest"`
+	ProposedText    string    `json:"proposed_text,omitempty"`
+	Draft           *Draft    `json:"draft,omitempty"`
 }
 
 type Skipped struct {
@@ -82,7 +84,14 @@ func Build(results []backtest.Result, set decisions.Set, minCases int) (File, er
 	}
 	file := File{SchemaVersion: SchemaVersion, MinCases: minCases, Proposals: []Proposal{}}
 	groups := make(map[groupKey][]observed)
+	seen := make(map[decisionKey]bool)
 	for i, r := range results {
+		if identity := (decisionKey{r.Scope, r.CaseID, r.CaseRevision}); r.CaseID != "" && r.CaseRevision != "" {
+			if seen[identity] {
+				return File{}, fmt.Errorf("case %q revision %q has more than one result; each decision can be counted once", r.CaseID, r.CaseRevision)
+			}
+			seen[identity] = true
+		}
 		switch {
 		case r.Counterfactual:
 			file.Skipped.Counterfactual++
@@ -108,7 +117,7 @@ func Build(results []backtest.Result, set decisions.Set, minCases int) (File, er
 			file.Skipped.NoDecision++
 			continue
 		}
-		if d.Source != r.Source || d.OptionID != r.ChosenOption {
+		if d.Source != r.Source || d.OptionID != r.ChosenOption || (r.DecisionDigest != "" && r.DecisionDigest != backtest.DecisionDigest(d)) {
 			return File{}, fmt.Errorf("case %q revision %q: the decisions file does not match the result; use the decisions the results were scored against", r.CaseID, r.CaseRevision)
 		}
 		if d.AskedPersonID == "" {
@@ -235,6 +244,13 @@ func Parse(data []byte) (File, error) {
 		}
 		if order, err := format.CompareRFC3339(p.Earliest, p.Latest); err != nil || order > 0 {
 			return File{}, fmt.Errorf("lessons proposals[%d]: expected earliest at or before latest", i)
+		}
+		drafted := p.Draft != nil && p.Draft.Status == DraftDrafted
+		if drafted != (p.ProposedText != "") {
+			return File{}, fmt.Errorf("lessons proposals[%d].proposed_text: expected text exactly when a draft was produced", i)
+		}
+		if p.Draft != nil && ((p.Draft.Status == DraftFailed) != (p.Draft.Failure != "") || p.Draft.StatedReasons < 0 || p.Draft.StatedReasons > len(p.Supporting)+len(p.Counterexamples)) {
+			return File{}, fmt.Errorf("lessons proposals[%d].draft: expected a failure exactly on a failed draft and no more stated reasons than cases", i)
 		}
 	}
 	return file, nil
