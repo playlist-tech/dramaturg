@@ -87,3 +87,8 @@ the run log and any output files.
 A rule that lets a report stand as sufficient needs cases where the report is wrong. The
 [sign-off examples](../examples/sign-off/README.md) pair one such rule with a reported,
 failed, rolled back, unnamed and contradicted release.
+
+## Find rules that might be missing
+
+[Proposed lessons](lessons.md) lists the decisions where a person chose differently from
+the advice, grouped for review. It proposes; it never adds an entry to a playbook.
