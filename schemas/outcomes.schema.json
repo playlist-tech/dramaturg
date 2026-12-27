@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/outcomes.schema.json",
+  "title": "Decision follow-up observations",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "observed_through", "horizon", "decisions"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "v1"},
+    "observed_through": {"type": "string", "format": "date-time"},
+    "horizon": {"type": "string", "pattern": "\\S", "description": "Positive Go duration, for example 168h"},
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scope", "case_id", "case_revision", "decided_at", "signals"],
+        "properties": {
+          "scope": {"type": "string", "pattern": "\\S"},
+          "case_id": {"type": "string", "pattern": "\\S"},
+          "case_revision": {"type": "string", "pattern": "\\S"},
+          "decided_at": {"type": "string", "format": "date-time"},
+          "signals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "observed_at"],
+              "properties": {
+                "kind": {"type": "string", "enum": ["reopened", "reverted", "defect", "rolled_back"]},
+                "observed_at": {"type": "string", "format": "date-time"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
