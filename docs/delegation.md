@@ -25,8 +25,9 @@ Only decisions a person made with more than one allowed option, and advice that 
 option, are evidence. Everything else is counted by reason in `prospective_excluded` and
 `backtest_excluded`: automatic decisions, decisions of unknown source, results with no
 scope, decisions with one allowed option, free-text answers, results that do not record
-how many options were allowed, abstentions and results with no comparison. Simulated
-results are counted in `counterfactual` and never used.
+how many options were allowed, abstentions, results with no comparison, and recorded
+advice with no `advice_lead` to show it came before the decision. Simulated results are
+counted in `counterfactual` and never used.
 
 Evidence comes in two kinds, reported apart:
 
@@ -53,12 +54,14 @@ The finding is `not_enough_evidence` unless every threshold is met. Then it is
 | `--min-decisions` | 30 | `too_few_decisions`: fewer considered decisions, prospective and backtest together |
 | `--min-prospective` | 20 | `too_few_prospective`, or `no_prospective_evidence` when there are none |
 | `--min-agreement` | 95 | `agreement_below_threshold` on all considered decisions, `prospective_agreement_below_threshold` on the prospective ones |
-| `--min-mature` | 10 | `outcomes_immature`: fewer prospective agreed decisions whose follow-up window has closed |
+| `--min-mature` | 10 | `outcomes_immature`: fewer prospective agreed decisions whose follow-up window closed with no adverse outcome |
 | `--max-adverse` | 0 | `adverse_outcomes`: more of those decisions have a linked adverse outcome |
 
 Without `--outcomes` the reason is `outcomes_not_supplied`. Backtest evidence alone never
 supports delegation, whatever its size. A pending or unobserved decision does not count as
-mature.
+mature, and neither does one with an adverse outcome: an adverse outcome is known as soon
+as it is linked, so it says nothing about whether the follow-up window has closed. It
+counts against `--max-adverse` whether or not the window has closed.
 
 The defaults are deliberately strict. Lower them only with a reason you can state, and
 keep the file: it records the thresholds that were used.

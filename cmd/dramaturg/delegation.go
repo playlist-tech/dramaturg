@@ -22,7 +22,7 @@ func runDelegation(args []string, stdout, stderr io.Writer) int {
 	fs.IntVar(&thresholds.MinDecisions, "min-decisions", thresholds.MinDecisions, "fewest considered decisions")
 	fs.IntVar(&thresholds.MinProspective, "min-prospective", thresholds.MinProspective, "fewest decisions with advice recorded beforehand")
 	fs.IntVar(&thresholds.MinAgreementPercent, "min-agreement", thresholds.MinAgreementPercent, "lowest agreement, as a percentage")
-	fs.IntVar(&thresholds.MinMature, "min-mature", thresholds.MinMature, "fewest agreed decisions whose follow-up window has closed")
+	fs.IntVar(&thresholds.MinMature, "min-mature", thresholds.MinMature, "fewest agreed decisions whose follow-up window closed with no adverse outcome")
 	fs.IntVar(&thresholds.MaxAdverse, "max-adverse", thresholds.MaxAdverse, "most adverse outcomes allowed")
 	fs.IntVar(&thresholds.AuditSamplePercent, "audit-sample", thresholds.AuditSamplePercent, "share of delegated decisions a draft rule samples for review, as a percentage")
 	fs.StringVar(&thresholds.ExpiresAfter, "expires-after", thresholds.ExpiresAfter, "how long a draft rule lasts")

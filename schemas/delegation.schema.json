@@ -32,7 +32,7 @@
     "prospective_excluded": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["not_human", "unknown_source", "no_scope", "single_option", "free_text", "options_not_recorded", "abstained", "no_comparison"],
+      "required": ["not_human", "unknown_source", "no_scope", "single_option", "free_text", "options_not_recorded", "abstained", "no_comparison", "no_advice_lead"],
       "properties": {
         "not_human": {"type": "integer"},
         "unknown_source": {"type": "integer"},
@@ -41,13 +41,14 @@
         "free_text": {"type": "integer"},
         "options_not_recorded": {"type": "integer"},
         "abstained": {"type": "integer"},
-        "no_comparison": {"type": "integer"}
+        "no_comparison": {"type": "integer"},
+        "no_advice_lead": {"type": "integer"}
       }
     },
     "backtest_excluded": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["not_human", "unknown_source", "no_scope", "single_option", "free_text", "options_not_recorded", "abstained", "no_comparison"],
+      "required": ["not_human", "unknown_source", "no_scope", "single_option", "free_text", "options_not_recorded", "abstained", "no_comparison", "no_advice_lead"],
       "properties": {
         "not_human": {"type": "integer"},
         "unknown_source": {"type": "integer"},
@@ -56,7 +57,8 @@
         "free_text": {"type": "integer"},
         "options_not_recorded": {"type": "integer"},
         "abstained": {"type": "integer"},
-        "no_comparison": {"type": "integer"}
+        "no_comparison": {"type": "integer"},
+        "no_advice_lead": {"type": "integer"}
       }
     },
     "assessments": {

@@ -28,6 +28,7 @@ type shape struct {
 	options                 int
 	abstained, unscored     bool
 	unrecorded, unscoped    bool
+	noLead                  bool
 }
 
 func decided(prefix string, count int, s shape) []backtest.Result {
@@ -38,9 +39,15 @@ func decided(prefix string, count int, s shape) []backtest.Result {
 			DecisionKind: orElse(s.kind, "plan_approval"), Source: orElse(s.source, "human"), ChosenOption: s.chosen,
 			RecordedAdvice: s.recorded, Counterfactual: s.simulated, Status: backtest.StatusExact,
 		}
+		if s.recorded && !s.noLead {
+			r.AdviceLead = "1h0m0s"
+		}
 		options := s.options
 		if options == 0 {
 			options = 2
+		}
+		if options < 0 {
+			options = 0
 		}
 		if !s.unrecorded {
 			r.OptionCount = &options
@@ -192,6 +199,11 @@ func TestTheAnswerStaysNotEnoughEvidenceUntilEveryThresholdIsMet(t *testing.T) {
 			follow:  func(t *testing.T, r []backtest.Result) *report.Outcomes { return observed(t, r[:5], nil, r[5:]) },
 			want:    []string{ReasonAdverseOutcomes},
 		},
+		"an adverse outcome is not a mature one": {
+			results: live(6),
+			follow:  func(t *testing.T, r []backtest.Result) *report.Outcomes { return observed(t, r[:2], r[3:], r[2:3]) },
+			want:    []string{ReasonOutcomesImmature, ReasonAdverseOutcomes},
+		},
 		"outcomes not supplied": {
 			results: live(6),
 			follow:  func(*testing.T, []backtest.Result) *report.Outcomes { return nil },
@@ -209,12 +221,26 @@ func TestTheAnswerStaysNotEnoughEvidenceUntilEveryThresholdIsMet(t *testing.T) {
 	}
 }
 
+func TestAnAllowedAdverseOutcomeDoesNotCountAsAClosedFollowUpWindow(t *testing.T) {
+	lenient := Thresholds{MinDecisions: 1, MinProspective: 1, MinAgreementPercent: 100, MinMature: 1, MaxAdverse: 1, AuditSamplePercent: 25, ExpiresAfter: "240h"}
+	recorded := decided("live", 1, approving)
+
+	file, err := Assess(recorded, observed(t, nil, nil, recorded), lenient)
+	got := only(t, file, err)
+
+	if got.Finding != FindingNotEnough || !reflect.DeepEqual(got.Reasons, []string{ReasonOutcomesImmature}) {
+		t.Errorf("finding %q, reasons %v; an adverse outcome within the limit must not stand in for a closed window", got.Finding, got.Reasons)
+	}
+}
+
 func TestDecisionsThatAreNotEvidenceAreLeftOutAndCounted(t *testing.T) {
 	results := slices.Concat(
 		decided("auto", 1, shape{recorded: true, advised: "approve", chosen: "approve", source: "automatic"}),
 		decided("unknown", 1, shape{recorded: true, advised: "approve", chosen: "approve", source: "imported"}),
 		decided("unscoped", 1, shape{recorded: true, advised: "approve", chosen: "approve", unscoped: true}),
 		decided("single", 1, shape{recorded: true, advised: "approve", chosen: "approve", options: 1}),
+		decided("none", 1, shape{recorded: true, advised: "approve", chosen: "approve", options: -1}),
+		decided("late", 1, shape{recorded: true, advised: "approve", chosen: "approve", noLead: true}),
 		decided("text", 1, shape{recorded: true}),
 		decided("unrecorded", 1, shape{recorded: true, advised: "approve", chosen: "approve", unrecorded: true}),
 		decided("abstained", 1, shape{recorded: true, chosen: "approve", abstained: true}),
@@ -228,7 +254,7 @@ func TestDecisionsThatAreNotEvidenceAreLeftOutAndCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := Excluded{NotHuman: 1, UnknownSource: 1, NoScope: 1, SingleOption: 1, FreeText: 1, OptionsNotRecorded: 1, Abstained: 1, NoComparison: 1}
+	want := Excluded{NotHuman: 1, UnknownSource: 1, NoScope: 1, SingleOption: 2, FreeText: 1, OptionsNotRecorded: 1, Abstained: 1, NoComparison: 1, NoAdviceLead: 1}
 	if file.ProspectiveExcluded != want || file.BacktestExcluded != (Excluded{SingleOption: 2}) || file.Counterfactual != 3 {
 		t.Errorf("prospective %+v, backtest %+v, counterfactual %d", file.ProspectiveExcluded, file.BacktestExcluded, file.Counterfactual)
 	}

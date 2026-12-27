@@ -32,6 +32,7 @@ func delegationInputs(t *testing.T) (recorded, replayed, outcomes string) {
 			}
 			if live {
 				result.RunID = "run-" + id
+				result.AdviceLead = "1h0m0s"
 				observed = append(observed, fmt.Sprintf(`{"scope":"acme","case_id":%q,"case_revision":"r1","decided_at":"2026-03-01T09:00:00Z","signals":[]}`, id))
 			}
 			data, err := json.Marshal(result)

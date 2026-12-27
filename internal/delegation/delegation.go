@@ -91,6 +91,7 @@ type Excluded struct {
 	OptionsNotRecorded int `json:"options_not_recorded"`
 	Abstained          int `json:"abstained"`
 	NoComparison       int `json:"no_comparison"`
+	NoAdviceLead       int `json:"no_advice_lead"`
 }
 
 type Rule struct {
@@ -174,9 +175,9 @@ func Assess(results []backtest.Result, outcomes *report.Outcomes, thresholds Thr
 		}
 		return false
 	})
+	units := make(map[unit]bool)
 	prospective := gather(recorded, &file.ProspectiveExcluded)
 	backtested := gather(replayed, &file.BacktestExcluded)
-	units := make(map[unit]bool)
 	for key := range prospective {
 		units[key] = true
 	}
@@ -217,7 +218,7 @@ func Assess(results []backtest.Result, outcomes *report.Outcomes, thresholds Thr
 			}
 			counts := followUp.Agreed
 			a.AgreedOutcomes = &counts
-			if counts.Adverse+counts.Clean < thresholds.MinMature {
+			if counts.Clean < thresholds.MinMature {
 				a.Reasons = append(a.Reasons, ReasonOutcomesImmature)
 			}
 			if counts.Adverse > thresholds.MaxAdverse {
@@ -247,12 +248,14 @@ func gather(results []backtest.Result, excluded *Excluded) map[unit]*gathered {
 			excluded.UnknownSource++
 		case r.Scope == "":
 			excluded.NoScope++
-		case r.OptionCount != nil && *r.OptionCount == 1:
-			excluded.SingleOption++
 		case r.ChosenOption == "":
 			excluded.FreeText++
 		case r.OptionCount == nil:
 			excluded.OptionsNotRecorded++
+		case *r.OptionCount < 2:
+			excluded.SingleOption++
+		case r.RecordedAdvice && !leads(r.AdviceLead):
+			excluded.NoAdviceLead++
 		case !recommends:
 			excluded.Abstained++
 		case r.Agreed == nil || r.Status != backtest.StatusExact || r.Advice.RecommendedOption == "":
@@ -273,6 +276,11 @@ func gather(results []backtest.Result, excluded *Excluded) map[unit]*gathered {
 		}
 	}
 	return units
+}
+
+func leads(recorded string) bool {
+	lead, err := time.ParseDuration(recorded)
+	return err == nil && lead > 0
 }
 
 func draft(key unit, thresholds Thresholds) *Rule {
@@ -312,7 +320,7 @@ func Parse(data []byte) (File, error) {
 	}
 	counts := []int{file.Counterfactual, file.BacktestAlsoRecorded}
 	for _, e := range []Excluded{file.ProspectiveExcluded, file.BacktestExcluded} {
-		counts = append(counts, e.NotHuman, e.UnknownSource, e.NoScope, e.SingleOption, e.FreeText, e.OptionsNotRecorded, e.Abstained, e.NoComparison)
+		counts = append(counts, e.NotHuman, e.UnknownSource, e.NoScope, e.SingleOption, e.FreeText, e.OptionsNotRecorded, e.Abstained, e.NoComparison, e.NoAdviceLead)
 	}
 	for _, a := range file.Assessments {
 		for _, e := range []Evidence{a.Prospective, a.Backtest} {

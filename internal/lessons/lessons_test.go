@@ -51,6 +51,9 @@ func history(t *testing.T, cases ...past) ([]backtest.Result, decisions.Set) {
 		if options == 0 && c.chosen != "" {
 			options = 2
 		}
+		if options < 0 {
+			options = 0
+		}
 		if !c.unrecorded {
 			r.OptionCount = &options
 		}
@@ -186,6 +189,7 @@ func TestOnlyConsideredHumanDecisionsWithAComparisonAreEvidence(t *testing.T) {
 		past{id: "kept", person: "owner-a", chosen: "send_back", day: "02"},
 		past{id: "auto", person: "owner-a", chosen: "send_back", day: "03", source: "automatic"},
 		past{id: "forced", person: "owner-a", chosen: "send_back", day: "04", options: 1},
+		past{id: "optionless", person: "owner-a", chosen: "send_back", day: "04", options: -1},
 		past{id: "abstained", person: "owner-a", chosen: "send_back", day: "05", unscored: true},
 		past{id: "simulated", person: "owner-a", chosen: "send_back", day: "06", counterfactual: true},
 		past{id: "anonymous", chosen: "send_back", day: "07"},
@@ -202,7 +206,7 @@ func TestOnlyConsideredHumanDecisionsWithAComparisonAreEvidence(t *testing.T) {
 	if len(file.Proposals) != 1 || !reflect.DeepEqual(ids(file.Proposals[0].Supporting), []string{"kept"}) {
 		t.Fatalf("proposals %+v, want only the considered human decision", file.Proposals)
 	}
-	want := Skipped{Counterfactual: 1, NotHuman: 1, NoComparison: 1, NoScope: 1, SingleOption: 1, OptionsNotRecorded: 1, NoDecision: 1, NoPerson: 1}
+	want := Skipped{Counterfactual: 1, NotHuman: 1, NoComparison: 1, NoScope: 1, SingleOption: 2, OptionsNotRecorded: 1, NoDecision: 1, NoPerson: 1}
 	if file.Skipped != want {
 		t.Errorf("skipped %+v, want %+v", file.Skipped, want)
 	}
