@@ -110,7 +110,7 @@ func Build(results []backtest.Result, set decisions.Set, minCases int) (File, er
 			file.Skipped.NoDecision++
 			continue
 		}
-		if d.Source != r.Source || d.OptionID != r.ChosenOption {
+		if d.Source != r.Source || d.OptionID != r.ChosenOption || (r.DecisionDigest != "" && r.DecisionDigest != backtest.DecisionDigest(d)) {
 			return File{}, fmt.Errorf("case %q revision %q: the decisions file does not match the result; use the decisions the results were scored against", r.CaseID, r.CaseRevision)
 		}
 		if d.AskedPersonID == "" {

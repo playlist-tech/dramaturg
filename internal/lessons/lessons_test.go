@@ -369,6 +369,31 @@ func TestADecisionsFileThatDoesNotMatchTheResultsIsRefused(t *testing.T) {
 	}
 }
 
+func TestAResultBoundToAnotherPersonsDecisionIsRefused(t *testing.T) {
+	scored := past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"}
+	_, original := history(t, scored)
+	decision, _ := original.Find("acme", "c1", "r1")
+	for name, tc := range map[string]struct {
+		later   past
+		refused bool
+	}{
+		"the same decision": {scored, false},
+		"another recipient": {past{id: "c1", person: "owner-b", chosen: "send_back", day: "02"}, true},
+		"another time":      {past{id: "c1", person: "owner-a", chosen: "send_back", day: "03"}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			results, set := history(t, tc.later)
+			results[0].DecisionDigest = backtest.DecisionDigest(decision)
+
+			file, err := Build(results, set, 1)
+
+			if refused := err != nil; refused != tc.refused || (refused && (!strings.Contains(err.Error(), `case "c1"`) || len(file.Proposals) != 0)) {
+				t.Errorf("error %v, proposals %+v; want refused %v", err, file.Proposals, tc.refused)
+			}
+		})
+	}
+}
+
 func TestBuildRefusesAMinimumBelowOne(t *testing.T) {
 	if _, err := Build(nil, decisions.Set{}, 0); err == nil {
 		t.Error("accepted a minimum of 0")

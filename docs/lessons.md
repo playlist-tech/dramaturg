@@ -27,7 +27,9 @@ results that do not record how many options were allowed, results with no decisi
 file and decisions with no `asked_person_id`.
 
 Pass the decisions file the results were scored against. When a decision in the file names
-a different option or source than the result holds, the command stops and names the case,
+a different option or source than the result holds, or the result carries a
+`decision_digest` that the decision no longer matches because the person asked or the time
+changed, the command stops and names the case,
 so a corrected or replaced file can never credit a person with a choice they did not make.
 Score the results again against the new file first.
 
