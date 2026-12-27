@@ -108,8 +108,11 @@ func (s Sources) DraftCase(p Proposal) (format.Case, int, error) {
 			key := decisionKey{p.Scope, ref.CaseID, ref.CaseRevision}
 			r, found := s.results[key]
 			d, decided := s.set.Find(p.Scope, ref.CaseID, ref.CaseRevision)
-			if !found || !decided || r.Advice == nil {
+			if !found || !decided {
 				return fmt.Errorf("proposal %s: case %q revision %q is not in the results and decisions supplied", p.ID, ref.CaseID, ref.CaseRevision)
+			}
+			if !recommends(r) {
+				return fmt.Errorf("proposal %s: the result for case %q revision %q holds no recommendation to compare with the decision", p.ID, ref.CaseID, ref.CaseRevision)
 			}
 			summary := describe(r, d)
 			if reason := strings.TrimSpace(s.reasons[key]); reason != "" {
@@ -173,6 +176,17 @@ func (p *Proposal) Drafted(advice format.Advice, runID string, stated int) {
 
 func (p *Proposal) DraftFailed(failure, runID string, stated int) {
 	p.Draft = &Draft{Status: DraftFailed, RunID: runID, Failure: failure, StatedReasons: stated}
+}
+
+func recommends(r backtest.Result) bool {
+	if r.Advice == nil || r.Advice.Verdict != format.VerdictRecommend {
+		return false
+	}
+	recommended := r.Advice.RecommendedOption
+	if r.ChosenOption == "" {
+		recommended = r.Advice.RecommendedAnswer
+	}
+	return strings.TrimSpace(recommended) != ""
 }
 
 func latest(refs []CaseRef, limit int) []CaseRef {

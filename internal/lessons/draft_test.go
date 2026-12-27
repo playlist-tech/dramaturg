@@ -188,6 +188,35 @@ func TestADraftCaseNeedsTheResultsTheProposalCameFrom(t *testing.T) {
 	}
 }
 
+func TestADraftCaseNeedsARecommendationOnEveryShownResult(t *testing.T) {
+	for name, tc := range map[string]struct {
+		decision past
+		spoil    func(*backtest.Result)
+	}{
+		"no advice":                     {past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"}, func(r *backtest.Result) { r.Advice = nil }},
+		"an abstention":                 {past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"}, func(r *backtest.Result) { r.Advice.Verdict = format.VerdictAbstain }},
+		"no recommended option":         {past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"}, func(r *backtest.Result) { r.Advice.RecommendedOption = " " }},
+		"no recommended answer":         {past{id: "c1", person: "owner-a", day: "02"}, func(r *backtest.Result) { r.Advice.RecommendedAnswer = "" }},
+		"an option where text is asked": {past{id: "c1", person: "owner-a", day: "02"}, func(r *backtest.Result) { r.Advice.RecommendedAnswer, r.Advice.RecommendedOption = "", "approve" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			results, set := history(t, tc.decision)
+			results = advised(results, set)
+			file, err := Build(results, set, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.spoil(&results[0])
+
+			_, _, err = NewSources(results, set, nil).DraftCase(file.Proposals[0])
+
+			if err == nil || !strings.Contains(err.Error(), `case "c1"`) {
+				t.Errorf("error %v, want the case with no usable recommendation named", err)
+			}
+		})
+	}
+}
+
 func TestADraftIsRecordedOnTheProposalAndSurvivesARoundTrip(t *testing.T) {
 	_, file := drafting(t, nil,
 		past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"},

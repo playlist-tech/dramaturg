@@ -172,14 +172,19 @@ func draftLessons(file *lessons.File, results []backtest.Result, set decisions.S
 		}
 	}
 	sources := lessons.NewSources(results, set, reasons)
+	draftCases := make([]format.Case, len(file.Proposals))
+	statedReasons := make([]int, len(file.Proposals))
+	for i, p := range file.Proposals {
+		var err error
+		if draftCases[i], statedReasons[i], err = sources.DraftCase(p); err != nil {
+			return err
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	for i := range file.Proposals {
 		p := &file.Proposals[i]
-		draftCase, stated, err := sources.DraftCase(*p)
-		if err != nil {
-			return err
-		}
+		draftCase, stated := draftCases[i], statedReasons[i]
 		if !sources.Bound(*p) {
 			fmt.Fprintf(stderr, "dramaturg: proposal %s not drafted: its results carry no decision_digest; run the matching backtest again with --resume to add it\n", p.ID)
 			p.DraftFailed(lessons.FailureNotBound, "", stated)

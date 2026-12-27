@@ -356,6 +356,44 @@ func TestLessonsDoesNotSendUnboundResultsToTheRunner(t *testing.T) {
 	}
 }
 
+func TestLessonsChecksEveryProposalBeforeTheFirstRunnerCall(t *testing.T) {
+	results, decided := lessonInputs(t)
+	bindLessonResults(t, results, decided)
+	disagreed := false
+	unadvised, err := json.Marshal(backtest.Result{
+		SchemaVersion: "v1", Scope: "acme", CaseID: "question-9", CaseRevision: "r1", DecisionKind: "question",
+		Source: "human", Outcome: "unknown", Status: backtest.StatusJudged, Agreed: &disagreed,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(results, "question-9.result.json"), unadvised, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(decided)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := `,{"scope":"acme","case_id":"question-9","case_revision":"r1","source":"human","decided_at":"2026-03-04T09:00:00Z","asked_person_id":"owner-a","answer":"Wait a week."}]}`
+	if err := os.WriteFile(decided, []byte(strings.TrimSuffix(string(body), "]}")+extra), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	called, records := filepath.Join(dir, "called"), filepath.Join(dir, "runs.jsonl")
+	var out, errOut bytes.Buffer
+
+	code := run([]string{"lessons", "--results", results, "--decisions", decided, "--runner", fakeRunner(t, "touch '"+called+"'"), "--record", records}, &out, &errOut)
+
+	if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), `case "question-9"`) {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, &out, &errOut)
+	}
+	for _, path := range []string{called, records} {
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s exists: a runner call was made before every proposal was checked", filepath.Base(path))
+		}
+	}
+}
+
 func TestLessonsRunnerInputErrors(t *testing.T) {
 	t.Setenv("DRAMATURG_TELEMETRY", "off")
 	results, decided := lessonInputs(t)
