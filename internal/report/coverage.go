@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -73,8 +74,11 @@ func coverageMarkdown(b *strings.Builder, c *Coverage) {
 	if c.MedianLeadSeconds != nil {
 		lead := *c.MedianLeadSeconds
 		label := seconds(lead)
-		if lead < 1 {
-			label = time.Duration(lead * float64(time.Second)).String()
+		switch {
+		case lead < 0.001:
+			label = "under 1ms"
+		case lead < 1:
+			label = time.Duration(math.Round(lead * float64(time.Second))).Round(time.Millisecond).String()
 		}
 		fmt.Fprintf(b, "Median lead time for recommendations was %s. ", label)
 	}

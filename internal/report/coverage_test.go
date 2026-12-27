@@ -81,6 +81,30 @@ func TestCoverageRequiresPositiveLeadAndDoesNotReportASmallSampleRate(t *testing
 	}
 }
 
+func TestCoverageRoundsSubsecondMediansOnlyForDisplay(t *testing.T) {
+	for _, tc := range []struct {
+		first, second, label string
+	}{
+		{"1ms", "9ms", "5ms"},
+		{"4ms", "5ms", "5ms"},
+		{"50us", "80us", "under 1ms"},
+	} {
+		first := decided("approve", "approve")
+		first.RecordedAdvice = true
+		second := first
+		first.AdviceLead, second.AdviceLead = tc.first, tc.second
+		report := Build([]backtest.Result{first, second}, nil, 1)
+		if !strings.Contains(string(Markdown(report)), "Median lead time for recommendations was "+tc.label+".") {
+			t.Errorf("leads %s and %s should display %s", tc.first, tc.second, tc.label)
+		}
+		a, _ := time.ParseDuration(tc.first)
+		b, _ := time.ParseDuration(tc.second)
+		if *report.Coverage.MedianLeadSeconds != (a.Seconds()+b.Seconds())/2 {
+			t.Error("rounded the measurement itself")
+		}
+	}
+}
+
 func TestCoverageOmitsUnknownLeadTimeAndDoesNotApplyToReplays(t *testing.T) {
 	automatic := backtest.Result{RecordedAdvice: true, Source: "automatic", Status: backtest.StatusNotScored}
 	report := Build([]backtest.Result{automatic}, nil, 1)
