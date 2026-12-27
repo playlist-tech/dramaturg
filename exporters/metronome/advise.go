@@ -1354,6 +1354,11 @@ func writeExclusiveArtifact(path string, data []byte) error {
 	return excl.Close()
 }
 
+// AdviseBatch assesses every eligible ask in a Metronome v1 advisor batch.
+// Metronome advances its delivery cursor for all asks in a chunk on exit 0 (never
+// retrying omitted asks at that revision token), and on a non-zero exit before the
+// host deadline binary-splits multi-ask chunks to advise healthy siblings, retries a
+// lone failing ask once, and skips only a persistent single-ask failure.
 func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig) error {
 	if trimBlank(cfg.Runner) == "" {
 		return errors.New("a runner command is required")

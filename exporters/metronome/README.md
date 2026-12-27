@@ -299,9 +299,13 @@ dramaturg-metronome-advise \
   control characters, and attach a compact digest-only `integrity` JSON document.
 - **Batch budgets**: `AdviseBatch` bounds overall execution by `batch.limits.deadline_seconds`
   minus a small output margin and runs up to `--jobs N` concurrent assessments while preserving
-  batch order on standard output. Configure modest Metronome advisor batch sizes (for example
-  `batch: 2` to `4`) alongside `--jobs` so slow sibling assessments do not push a batch near
-  its deadline.
+  batch order on standard output. Because Metronome advances its delivery cursor for every ask
+  in a chunk when the advisor exits `0` (treating omitted asks as permanently finished for that
+  revision token), `AdviseBatch` returns an error with empty `stdout` whenever an eligible ask
+  fails or times out; Metronome then binary-splits multi-ask chunks to advise healthy siblings,
+  retries a lone failing ask once, and skips only a persistent single-ask failure. Configure
+  modest Metronome advisor batch sizes (for example `batch: 2` to `4`) alongside `--jobs` so
+  splitting and sibling assessments stay fast and well inside the batch deadline.
 - **End-to-end live cohort scoring**: when `--attachments-dir DIR` is set, each assessed ask
   atomically saves its pre-playbook `NAME.case.json` and `NAME.attachment.json` bound to
   Metronome's pseudonymous `o_<24hex>` owner digest (`ask.owner`), requiring no secret key in

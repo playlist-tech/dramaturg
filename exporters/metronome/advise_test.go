@@ -620,14 +620,28 @@ func TestAdviseBatchOmitsUnsupportedAsksAndRejectsAmbiguousOrStaleInputs(t *test
 			t.Fatal(err)
 		}
 
+		canaryRecord := filepath.Join(t.TempDir(), "should-not-exist.jsonl")
 		var out, errBuf bytes.Buffer
 		if err := metronome.AdviseBatch(context.Background(), bytes.NewReader(raw), &out, metronome.AdviseConfig{
 			Runner:  writeFakeAdvisorRunner(t),
 			Timeout: 10 * time.Second,
 			Stderr:  &errBuf,
-			Now:     func() time.Time { return ts("2026-11-26T09:01:00Z") },
+			LookupEnv: func(k string) (string, bool) {
+				switch k {
+				case "DO_NOT_TRACK":
+					return "1", true
+				case "DRAMATURG_RECORD_FILE":
+					return canaryRecord, true
+				default:
+					return os.LookupEnv(k)
+				}
+			},
+			Now: func() time.Time { return ts("2026-11-26T09:01:00Z") },
 		}); err != nil {
 			t.Fatalf("AdviseBatch failed: %v", err)
+		}
+		if _, statErr := os.Stat(canaryRecord); !os.IsNotExist(statErr) {
+			t.Fatalf("expected DO_NOT_TRACK=1 to leave canary record file unwritten, stat err=%v", statErr)
 		}
 		var reply struct {
 			Recommendations []metronome.AdvisorReply `json:"recommendations"`
@@ -1153,6 +1167,7 @@ EOF
 			PlaybookPath: bookPath,
 			RecordPath:   bookPath,
 			Timeout:      10 * time.Second,
+			LookupEnv:    func(string) (string, bool) { return "", false },
 		}); err == nil {
 			t.Fatal("expected error when RecordPath equals PlaybookPath")
 		}

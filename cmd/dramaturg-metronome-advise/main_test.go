@@ -72,15 +72,20 @@ EOF
 	}
 
 	attachmentsDir := filepath.Join(t.TempDir(), "attachments")
+	recordPath := filepath.Join(t.TempDir(), "runs.jsonl")
 	var stdout, stderr bytes.Buffer
 	code := run([]string{
 		"--runner", runnerPath,
 		"--attachments-dir", attachmentsDir,
+		"--record", recordPath,
+		"--runner-label", "fake-cli",
 	}, bytes.NewReader(rawBatch), func(key string) (string, bool) {
-		if key == "DO_NOT_TRACK" {
-			return "1", true
+		switch key {
+		case "DO_NOT_TRACK", "DRAMATURG_TELEMETRY", "DRAMATURG_RECORD_FILE":
+			return "", false
+		default:
+			return os.LookupEnv(key)
 		}
-		return os.LookupEnv(key)
 	}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("CLI advise failed: exit %d stderr=%q", code, stderr.String())
@@ -91,5 +96,12 @@ EOF
 	entries, err := os.ReadDir(attachmentsDir)
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("expected archived case + attachment in %s, got %v (err=%v)", attachmentsDir, entries, err)
+	}
+	rawRecord, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatalf("expected --record JSONL file written: %v", err)
+	}
+	if !strings.Contains(string(rawRecord), `"command":"advise"`) || !strings.Contains(string(rawRecord), `"runner_label":"fake-cli"`) {
+		t.Fatalf("unexpected --record contents:\n%s", string(rawRecord))
 	}
 }
