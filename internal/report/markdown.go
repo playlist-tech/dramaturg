@@ -22,11 +22,14 @@ func Markdown(report Report) []byte {
 	if report.Counterfactual {
 		fmt.Fprintf(&b, "# Counterfactual policy simulation\n\n%s. These comparisons simulate a new policy on past decisions. They cannot measure historical agreement.\n\n", plural(report.Cases, "case"))
 	} else if report.RecordedAdvice {
-		fmt.Fprintf(&b, "# Recorded advice report\n\n%s. Each piece of advice was recorded before the person decided. A match means the person chose what the advice said, not that they read it.\n\n", plural(report.Cases, "case"))
+		fmt.Fprintf(&b, "# Recorded advice report\n\n%s. Only advice recorded before the decision can be scored. A match means the person chose what the advice recommended.\n\n", plural(report.Cases, "case"))
 	} else {
 		fmt.Fprintf(&b, "# Backtest report\n\n%s.\n\n", plural(report.Cases, "case"))
 	}
 
+	if report.Coverage != nil {
+		coverageMarkdown(&b, report.Coverage)
+	}
 	b.WriteString("## Agreement by decision kind\n\n")
 	fmt.Fprintf(&b, "Every rate is a share of all the cases of that kind. A kind with fewer than %d cases is shown as not enough data.\n\n", report.MinCases)
 	b.WriteString("| Decision kind | Cases | Exact match | Judged match | Disagreed | Abstained | Failed | Comparison abstained | Not scored |\n")
