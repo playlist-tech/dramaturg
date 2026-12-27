@@ -77,6 +77,11 @@ directory, as it does for a backtest.
 alongside the decisions of the person the proposal belongs to, and a reason for a decision
 that is in no proposal is ignored.
 
+The reasons file is trusted input. A reason is matched to a decision by scope, case and
+revision only, and nothing in the file says who wrote it, so the command cannot check that
+a reason came from the person who made the decision. Take it from the same host export as
+the decisions file.
+
 The runner never receives the person's identifier, and never sees another person's
 decisions or reasons.
 
