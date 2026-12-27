@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/playlist-tech/dramaturg/schemas/delegation.schema.json",
+  "title": "Dramaturg delegation evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version", "thresholds", "assessments", "counterfactual", "backtest_also_recorded",
+    "prospective_excluded", "backtest_excluded"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "v1"},
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "min_decisions", "min_prospective", "min_agreement_percent", "min_mature", "max_adverse",
+        "audit_sample_percent", "expires_after"
+      ],
+      "properties": {
+        "min_decisions": {"type": "integer"},
+        "min_prospective": {"type": "integer"},
+        "min_agreement_percent": {"type": "integer"},
+        "min_mature": {"type": "integer"},
+        "max_adverse": {"type": "integer"},
+        "audit_sample_percent": {"type": "integer"},
+        "expires_after": {"type": "string", "pattern": "\\S"}
+      }
+    },
+    "counterfactual": {"type": "integer"},
+    "backtest_also_recorded": {"type": "integer"},
+    "prospective_excluded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["not_human", "unknown_source", "no_scope", "single_option", "free_text", "options_not_recorded", "abstained", "no_comparison"],
+      "properties": {
+        "not_human": {"type": "integer"},
+        "unknown_source": {"type": "integer"},
+        "no_scope": {"type": "integer"},
+        "single_option": {"type": "integer"},
+        "free_text": {"type": "integer"},
+        "options_not_recorded": {"type": "integer"},
+        "abstained": {"type": "integer"},
+        "no_comparison": {"type": "integer"}
+      }
+    },
+    "backtest_excluded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["not_human", "unknown_source", "no_scope", "single_option", "free_text", "options_not_recorded", "abstained", "no_comparison"],
+      "properties": {
+        "not_human": {"type": "integer"},
+        "unknown_source": {"type": "integer"},
+        "no_scope": {"type": "integer"},
+        "single_option": {"type": "integer"},
+        "free_text": {"type": "integer"},
+        "options_not_recorded": {"type": "integer"},
+        "abstained": {"type": "integer"},
+        "no_comparison": {"type": "integer"}
+      }
+    },
+    "assessments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope", "decision_kind", "recommended_option", "finding", "reasons", "prospective", "backtest"
+        ],
+        "properties": {
+          "scope": {"type": "string", "pattern": "\\S"},
+          "decision_kind": {"type": "string", "pattern": "\\S"},
+          "recommended_option": {"type": "string", "pattern": "\\S"},
+          "finding": {"type": "string", "enum": ["not_enough_evidence", "supports_delegation"]},
+          "reasons": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "no_prospective_evidence", "too_few_prospective", "too_few_decisions",
+                "agreement_below_threshold", "prospective_agreement_below_threshold",
+                "outcomes_not_supplied", "outcomes_immature", "adverse_outcomes"
+              ]
+            }
+          },
+          "prospective": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["recommended", "agreed", "disagreed"],
+            "properties": {
+              "recommended": {"type": "integer"},
+              "agreed": {"type": "integer"},
+              "disagreed": {"type": "integer"}
+            }
+          },
+          "backtest": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["recommended", "agreed", "disagreed"],
+            "properties": {
+              "recommended": {"type": "integer"},
+              "agreed": {"type": "integer"},
+              "disagreed": {"type": "integer"}
+            }
+          },
+          "prospective_agreed_outcomes": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["decisions", "adverse", "clean", "pending", "unknown"],
+            "properties": {
+              "decisions": {"type": "integer"},
+              "adverse": {"type": "integer"},
+              "clean": {"type": "integer"},
+              "pending": {"type": "integer"},
+              "unknown": {"type": "integer"}
+            }
+          },
+          "draft_rule": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status", "scope", "decision_kind", "recommended_option", "conditions", "limits",
+              "expires_after", "audit_sample_percent", "restore_review_when"
+            ],
+            "properties": {
+              "status": {"type": "string", "const": "draft"},
+              "scope": {"type": "string", "pattern": "\\S"},
+              "decision_kind": {"type": "string", "pattern": "\\S"},
+              "recommended_option": {"type": "string", "pattern": "\\S"},
+              "conditions": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "\\S"}},
+              "limits": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "\\S"}},
+              "expires_after": {"type": "string", "pattern": "\\S"},
+              "audit_sample_percent": {"type": "integer"},
+              "restore_review_when": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "\\S"}}
+            }
+          }
+        },
+        "if": {"properties": {"finding": {"const": "supports_delegation"}}},
+        "then": {"required": ["draft_rule", "prospective_agreed_outcomes"]},
+        "else": {"not": {"required": ["draft_rule"]}, "properties": {"reasons": {"minItems": 1}}}
+      }
+    }
+  }
+}
