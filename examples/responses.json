@@ -1,0 +1,66 @@
+{
+  "schema_version": "v1",
+  "responses": [
+    {
+      "scope": "demo",
+      "case_id": "export",
+      "case_revision": "v2",
+      "recommendation_id": "rec-0",
+      "state": "superseded",
+      "shown_at": "2026-01-10T00:00:00Z"
+    },
+    {
+      "scope": "demo",
+      "case_id": "plan",
+      "case_revision": "v2",
+      "recommendation_id": "rec-1",
+      "state": "decided",
+      "shown_at": "2026-01-10T01:00:00Z",
+      "response": "accepted_unchanged",
+      "responded_at": "2026-01-10T01:01:00Z"
+    },
+    {
+      "scope": "demo",
+      "case_id": "onboarding",
+      "case_revision": "v2",
+      "recommendation_id": "rec-2",
+      "state": "decided",
+      "shown_at": "2026-01-10T02:00:00Z",
+      "response": "edited",
+      "responded_at": "2026-01-10T02:01:00Z"
+    },
+    {
+      "scope": "demo",
+      "case_id": "storage",
+      "case_revision": "v2",
+      "recommendation_id": "rec-3",
+      "state": "decided",
+      "shown_at": "2026-01-10T03:00:00Z",
+      "response": "rejected",
+      "responded_at": "2026-01-10T03:01:00Z"
+    },
+    {
+      "scope": "demo",
+      "case_id": "export",
+      "case_revision": "v2",
+      "recommendation_id": "rec-4",
+      "state": "decided",
+      "shown_at": "2026-01-10T04:00:00Z"
+    },
+    {
+      "scope": "demo",
+      "case_id": "rollout",
+      "case_revision": "v2",
+      "recommendation_id": "rec-5",
+      "state": "open",
+      "shown_at": "2026-01-10T05:00:00Z"
+    },
+    {
+      "scope": "demo",
+      "case_id": "retire",
+      "case_revision": "v2",
+      "recommendation_id": "rec-6",
+      "state": "closed_without_decision"
+    }
+  ]
+}

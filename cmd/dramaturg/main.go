@@ -9,17 +9,19 @@ import (
 	"strings"
 
 	"github.com/playlist-tech/dramaturg/internal/format"
+	"github.com/playlist-tech/dramaturg/internal/report"
 )
 
 const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FILE] [--advice FILE]\n" +
 	"  dramaturg validate --attachment FILE --case FILE --bind-to KEY [--playbook FILE]\n" +
+	"  dramaturg validate --responses FILE\n" +
 	"  dramaturg assess --case FILE --runner CMD [--out FILE] [--timeout DURATION] [--runner-env NAME]... [--work-dir DIR]\n" +
 	"      [--record FILE] [--runner-label NAME] [--playbook FILE] [--bind-to KEY]\n" +
 	"  dramaturg preflight --cases DIR --decisions FILE [--min-human-wait DURATION] [--require-evidence KIND=ID]... [--format markdown|json]\n" +
 	"  dramaturg backtest --cases DIR --decisions FILE --runner CMD --out DIR [--resume] [--jobs N] [--playbook FILE [--counterfactual]]\n" +
 	"      [--attachments DIR [--match-asked-person]] [--timeout DURATION] [--runner-env NAME]... [--record FILE] [--runner-label NAME]\n" +
 	"  dramaturg report --results DIR [--records FILE] [--min-cases N] [--min-human-wait DURATION]\n" +
-	"      [--open FILE] [--format markdown|json] [--out FILE]\n" +
+	"      [--open FILE] [--responses FILE] [--format markdown|json] [--out FILE]\n" +
 	"  dramaturg report --open FILE [--results DIR] [--format markdown|json] [--out FILE]\n"
 
 func main() {
@@ -70,6 +72,7 @@ func runValidate(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	var casePath, advicePath, attachmentPath, bookPath, recipient string
+	responses := fs.String("responses", "", "host responses file")
 	fs.StringVar(&casePath, "case", "", "path to case JSON file")
 	fs.StringVar(&advicePath, "advice", "", "path to advice JSON file")
 	fs.StringVar(&attachmentPath, "attachment", "", "path to a saved advice attachment")
@@ -88,8 +91,15 @@ func runValidate(args []string, stderr io.Writer) int {
 		}
 	})
 	caseSet, adviceSet := casePath != "", advicePath != ""
+	if !blank && fs.NFlag() == 1 && *responses != "" {
+		if _, err := report.ReadResponses(*responses); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
 	bound := attachmentPath != "" || recipient != "" || bookPath != ""
-	if blank || (!caseSet && !adviceSet) || (bound && (!caseSet || adviceSet || attachmentPath == "" || recipient == "")) {
+	if blank || *responses != "" || (!caseSet && !adviceSet) || (bound && (!caseSet || adviceSet || attachmentPath == "" || recipient == "")) {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
