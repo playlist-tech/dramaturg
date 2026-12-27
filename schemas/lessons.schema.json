@@ -12,12 +12,17 @@
     "skipped": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["counterfactual", "not_human", "no_comparison", "single_option", "no_decision", "no_person"],
+      "required": [
+        "counterfactual", "not_human", "no_comparison", "no_scope", "single_option", "options_not_recorded",
+        "no_decision", "no_person"
+      ],
       "properties": {
         "counterfactual": {"type": "integer"},
         "not_human": {"type": "integer"},
         "no_comparison": {"type": "integer"},
+        "no_scope": {"type": "integer"},
         "single_option": {"type": "integer"},
+        "options_not_recorded": {"type": "integer"},
         "no_decision": {"type": "integer"},
         "no_person": {"type": "integer"}
       }

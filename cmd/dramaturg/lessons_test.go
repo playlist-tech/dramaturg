@@ -24,10 +24,10 @@ func lessonInputs(t *testing.T) (string, string) {
 	if err := os.Mkdir(results, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	agreed, disagreed := true, false
+	agreed, disagreed, options := true, false, 2
 	for _, result := range []backtest.Result{
-		{SchemaVersion: "v1", Scope: "acme", CaseID: "plan-101", CaseRevision: "r1", DecisionKind: "plan_approval", Source: "human", ChosenOption: "send_back", Outcome: "unknown", Status: backtest.StatusExact, Agreed: &disagreed, RunID: "run-101", Advice: recommending("plan-101")},
-		{SchemaVersion: "v1", Scope: "acme", CaseID: "plan-102", CaseRevision: "r1", DecisionKind: "plan_approval", Source: "human", ChosenOption: "approve", Outcome: "unknown", Status: backtest.StatusExact, Agreed: &agreed, RunID: "run-102", Advice: recommending("plan-102")},
+		{SchemaVersion: "v1", Scope: "acme", CaseID: "plan-101", CaseRevision: "r1", DecisionKind: "plan_approval", Source: "human", ChosenOption: "send_back", Outcome: "unknown", Status: backtest.StatusExact, Agreed: &disagreed, OptionCount: &options, RunID: "run-101", Advice: recommending("plan-101")},
+		{SchemaVersion: "v1", Scope: "acme", CaseID: "plan-102", CaseRevision: "r1", DecisionKind: "plan_approval", Source: "human", ChosenOption: "approve", Outcome: "unknown", Status: backtest.StatusExact, Agreed: &agreed, OptionCount: &options, RunID: "run-102", Advice: recommending("plan-102")},
 	} {
 		data, err := json.Marshal(result)
 		if err != nil {

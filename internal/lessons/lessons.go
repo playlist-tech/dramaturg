@@ -45,12 +45,14 @@ type Proposal struct {
 }
 
 type Skipped struct {
-	Counterfactual int `json:"counterfactual"`
-	NotHuman       int `json:"not_human"`
-	NoComparison   int `json:"no_comparison"`
-	SingleOption   int `json:"single_option"`
-	NoDecision     int `json:"no_decision"`
-	NoPerson       int `json:"no_person"`
+	Counterfactual     int `json:"counterfactual"`
+	NotHuman           int `json:"not_human"`
+	NoComparison       int `json:"no_comparison"`
+	NoScope            int `json:"no_scope"`
+	SingleOption       int `json:"single_option"`
+	OptionsNotRecorded int `json:"options_not_recorded"`
+	NoDecision         int `json:"no_decision"`
+	NoPerson           int `json:"no_person"`
 }
 
 type File struct {
@@ -91,14 +93,23 @@ func Build(results []backtest.Result, set decisions.Set, minCases int) (File, er
 		case r.Agreed == nil || (r.Status != backtest.StatusExact && r.Status != backtest.StatusJudged):
 			file.Skipped.NoComparison++
 			continue
+		case r.Scope == "":
+			file.Skipped.NoScope++
+			continue
 		case r.OptionCount != nil && *r.OptionCount == 1:
 			file.Skipped.SingleOption++
+			continue
+		case r.ChosenOption != "" && r.OptionCount == nil:
+			file.Skipped.OptionsNotRecorded++
 			continue
 		}
 		d, found := set.Find(r.Scope, r.CaseID, r.CaseRevision)
 		if !found {
 			file.Skipped.NoDecision++
 			continue
+		}
+		if d.Source != r.Source || d.OptionID != r.ChosenOption {
+			return File{}, fmt.Errorf("case %q revision %q: the decisions file does not match the result; use the decisions the results were scored against", r.CaseID, r.CaseRevision)
 		}
 		if d.AskedPersonID == "" {
 			file.Skipped.NoPerson++
@@ -200,8 +211,8 @@ func Parse(data []byte) (File, error) {
 	}
 	skipped := file.Skipped
 	for _, count := range []int{
-		file.BelowMinimum, skipped.Counterfactual, skipped.NotHuman, skipped.NoComparison,
-		skipped.SingleOption, skipped.NoDecision, skipped.NoPerson,
+		file.BelowMinimum, skipped.Counterfactual, skipped.NotHuman, skipped.NoComparison, skipped.NoScope,
+		skipped.SingleOption, skipped.OptionsNotRecorded, skipped.NoDecision, skipped.NoPerson,
 	} {
 		if count < 0 {
 			return File{}, errors.New("lessons: counts must not be negative")

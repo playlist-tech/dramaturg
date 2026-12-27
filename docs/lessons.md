@@ -20,8 +20,14 @@ A case is examined when a person made the decision, more than one option was all
 advice gave a recommendation that could be compared with the decision, and the decisions
 file names the person who was asked. The file's `skipped` counts say how many results were
 left out for each reason: simulated results, decisions that were not a person's, results
-with no comparison, decisions with one allowed option, results with no decision in the
+with no comparison, results with no scope, decisions with one allowed option, fixed-option
+results that do not record how many options were allowed, results with no decision in the
 file and decisions with no `asked_person_id`.
+
+Pass the decisions file the results were scored against. When a decision in the file names
+a different option or source than the result holds, the command stops and names the case,
+so a corrected or replaced file can never credit a person with a choice they did not make.
+Score the results again against the new file first.
 
 ## What a proposal holds
 

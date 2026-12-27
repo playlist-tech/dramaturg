@@ -21,6 +21,10 @@ type past struct {
 	unscored                bool
 	counterfactual          bool
 	undecided               bool
+	unrecorded              bool
+	unscoped                bool
+	decidedAs               string
+	decidedBy               string
 }
 
 func history(t *testing.T, cases ...past) ([]backtest.Result, decisions.Set) {
@@ -43,21 +47,36 @@ func history(t *testing.T, cases ...past) ([]backtest.Result, decisions.Set) {
 		if c.unscored {
 			r.Status, r.Agreed = backtest.StatusAbstained, nil
 		}
-		if c.options > 0 {
-			r.OptionCount = &c.options
+		options := c.options
+		if options == 0 && c.chosen != "" {
+			options = 2
+		}
+		if !c.unrecorded {
+			r.OptionCount = &options
+		}
+		if c.unscoped {
+			r.Scope = ""
 		}
 		results = append(results, r)
 		if c.undecided {
 			continue
 		}
+		if c.decidedBy != "" {
+			source = c.decidedBy
+		}
 		d := map[string]any{
-			"scope": "acme", "case_id": c.id, "case_revision": "r1", "source": source,
+			"scope": r.Scope, "case_id": c.id, "case_revision": "r1", "source": source,
 			"decided_at": fmt.Sprintf("2026-03-%sT09:00:00Z", c.day),
+		}
+		if r.Scope == "" {
+			delete(d, "scope")
 		}
 		if c.person != "" && source == "human" {
 			d["asked_person_id"] = c.person
 		}
-		if c.chosen != "" {
+		if c.decidedAs != "" {
+			d["option_id"] = c.decidedAs
+		} else if c.chosen != "" {
 			d["option_id"] = c.chosen
 		} else {
 			d["answer"] = "free text"
@@ -171,6 +190,8 @@ func TestOnlyConsideredHumanDecisionsWithAComparisonAreEvidence(t *testing.T) {
 		past{id: "simulated", person: "owner-a", chosen: "send_back", day: "06", counterfactual: true},
 		past{id: "anonymous", chosen: "send_back", day: "07"},
 		past{id: "undecided", person: "owner-a", chosen: "send_back", undecided: true},
+		past{id: "unrecorded", person: "owner-a", chosen: "send_back", day: "08", unrecorded: true},
+		past{id: "unscoped", person: "owner-a", chosen: "send_back", day: "09", unscoped: true},
 	)
 
 	file, err := Build(results, set, 1)
@@ -181,7 +202,7 @@ func TestOnlyConsideredHumanDecisionsWithAComparisonAreEvidence(t *testing.T) {
 	if len(file.Proposals) != 1 || !reflect.DeepEqual(ids(file.Proposals[0].Supporting), []string{"kept"}) {
 		t.Fatalf("proposals %+v, want only the considered human decision", file.Proposals)
 	}
-	want := Skipped{Counterfactual: 1, NotHuman: 1, NoComparison: 1, SingleOption: 1, NoDecision: 1, NoPerson: 1}
+	want := Skipped{Counterfactual: 1, NotHuman: 1, NoComparison: 1, NoScope: 1, SingleOption: 1, OptionsNotRecorded: 1, NoDecision: 1, NoPerson: 1}
 	if file.Skipped != want {
 		t.Errorf("skipped %+v, want %+v", file.Skipped, want)
 	}
@@ -324,6 +345,23 @@ func TestAnApprovedLessonDoesNotReachTheCasesItWasLearnedFrom(t *testing.T) {
 
 	if len(learnedFrom.Playbook) != 0 || len(later.Playbook) != 1 {
 		t.Errorf("entries on the case it was learned from: %d, on a later case: %d; want 0 and 1", len(learnedFrom.Playbook), len(later.Playbook))
+	}
+}
+
+func TestADecisionsFileThatDoesNotMatchTheResultsIsRefused(t *testing.T) {
+	for name, changed := range map[string]past{
+		"another option": {id: "c1", person: "owner-a", chosen: "send_back", day: "02", decidedAs: "approve"},
+		"another source": {id: "c1", person: "owner-a", chosen: "send_back", day: "02", decidedBy: "automatic"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			results, set := history(t, changed, past{id: "c2", person: "owner-a", chosen: "send_back", day: "03"})
+
+			file, err := Build(results, set, 1)
+
+			if err == nil || !strings.Contains(err.Error(), `case "c1"`) || len(file.Proposals) != 0 {
+				t.Errorf("error %v, proposals %+v; want the mismatched case refused by name", err, file.Proposals)
+			}
+		})
 	}
 }
 
