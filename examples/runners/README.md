@@ -87,8 +87,13 @@ An explicit zero is preserved. No reported usage means no usage file.
 | Source | Input and output counts | Cost in USD |
 | --- | --- | --- |
 | Chat | `usage.prompt_tokens`, `usage.completion_tokens` | `usage.cost_usd` |
-| Agent | `usage.input_tokens`, `usage.output_tokens` | `total_cost_usd` or `usage.cost_usd` |
+| Agent | Total input including cache reads and writes, `usage.output_tokens` | `total_cost_usd` or `usage.cost_usd` |
 | Local | `prompt_eval_count`, `eval_count` | `cost_usd` |
+
+The agent wrapper follows [the print client's cache accounting](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+It adds `input_tokens`, `cache_creation_input_tokens` and `cache_read_input_tokens`
+from `usage`. Check that your client reports separate counts before using this mapping.
+The cost comes directly from the client.
 
 Start with [preflight](../../docs/preflight.md), which makes no model calls. Then
 replay the same cases with the runner and read the report. This example uses local

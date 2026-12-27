@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -53,6 +54,9 @@ func TestMain(m *testing.M) {
 			if model != "unmetered" {
 				result["usage"] = map[string]int{"input_tokens": 10, "output_tokens": 0}
 				result["total_cost_usd"] = 0.03
+			}
+			if model == "metered" {
+				result["usage"] = map[string]int{"input_tokens": 2, "cache_creation_input_tokens": 3, "cache_read_input_tokens": 5, "output_tokens": 0}
 			}
 			if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 				os.Exit(5)
@@ -101,6 +105,19 @@ func (fakeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	b, _ := json.Marshal(out)
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, nil
+}
+
+func TestInputTotalKeepsReportedZeroAndOmitsUnknownOrInvalidCounts(t *testing.T) {
+	zero, read, negative, maxCount := int64(0), int64(5), int64(-1), int64(math.MaxInt64)
+	if got := inputTotal(nil, &zero, nil); got == nil || *got != 0 {
+		t.Fatal("missing explicit zero")
+	}
+	if got := inputTotal(nil, nil, &read); got == nil || *got != read {
+		t.Fatal("missing cache-only input")
+	}
+	if inputTotal(nil, nil, nil) != nil || inputTotal(&negative, &read) != nil || inputTotal(&maxCount, &read) != nil {
+		t.Fatal("invented input total")
+	}
 }
 
 func TestAssessmentRunners(t *testing.T) {

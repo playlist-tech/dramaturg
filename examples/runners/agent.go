@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"strings"
@@ -40,19 +41,44 @@ func agent(program, model, prompt string) (string, assess.Usage, error) {
 		return "", empty, errors.New("agent failed")
 	}
 	var reply struct {
-		Result  string
-		IsError bool `json:"is_error"`
-		Usage   assess.Usage
-		Cost    *float64 `json:"total_cost_usd"`
+		Result   string
+		IsError  bool `json:"is_error"`
+		Metering struct {
+			assess.Usage
+			CacheRead  *int64 `json:"cache_read_input_tokens"`
+			CacheWrite *int64 `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
+		Cost *float64 `json:"total_cost_usd"`
 	}
 	if json.Unmarshal(b, &reply) != nil {
 		return "", empty, errors.New("invalid agent reply")
 	}
+	usage := reply.Metering.Usage
+	usage.InputTokens = inputTotal(usage.InputTokens, reply.Metering.CacheRead, reply.Metering.CacheWrite)
 	if reply.Cost != nil {
-		reply.Usage.CostUSD = reply.Cost
+		usage.CostUSD = reply.Cost
 	}
 	if waitErr != nil || reply.IsError {
-		return "", reply.Usage, errors.New("agent failed")
+		return "", usage, errors.New("agent failed")
 	}
-	return reply.Result, reply.Usage, nil
+	return reply.Result, usage, nil
+}
+
+func inputTotal(counts ...*int64) *int64 {
+	var total int64
+	var reported bool
+	for _, count := range counts {
+		if count == nil {
+			continue
+		}
+		if *count < 0 || *count > math.MaxInt64-total {
+			return nil
+		}
+		total += *count
+		reported = true
+	}
+	if !reported {
+		return nil
+	}
+	return &total
 }
