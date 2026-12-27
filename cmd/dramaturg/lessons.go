@@ -46,9 +46,22 @@ func runLessons(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
-	if runner.command == "" && (reasonsPath != "" || runner.label != "" || runner.recordPath != "" || len(runner.passEnv) > 0) {
+	runnerOnly := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "reasons", "runner-label", "record", "timeout", "runner-env":
+			runnerOnly = true
+		}
+	})
+	if runner.command == "" && runnerOnly {
 		fmt.Fprint(stderr, usageText)
 		return 2
+	}
+	if outPath != "" {
+		if _, err := os.Lstat(outPath); err == nil {
+			fmt.Fprintf(stderr, "%s already exists; lessons never replaces a file\n", outPath)
+			return 1
+		}
 	}
 
 	results, err := report.ReadResults(resultsDir)

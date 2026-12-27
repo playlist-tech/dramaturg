@@ -218,6 +218,31 @@ func TestLessonsKeepsAProposalWithoutTextWhenTheRunnerAbstainsOrFails(t *testing
 	}
 }
 
+func TestLessonsDoesNotCallTheRunnerWhenTheOutFileAlreadyExists(t *testing.T) {
+	results, decided := lessonInputs(t)
+	dir := t.TempDir()
+	target, called, records := filepath.Join(dir, "proposals.json"), filepath.Join(dir, "called"), filepath.Join(dir, "runs.jsonl")
+	if err := os.WriteFile(target, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+
+	code := run([]string{"lessons", "--results", results, "--decisions", decided, "--out", target,
+		"--runner", fakeRunner(t, "touch '"+called+"'"), "--record", records}, &out, &errOut)
+
+	if code != 1 || !strings.Contains(errOut.String(), "already exists") {
+		t.Errorf("exit %d, stderr %q", code, &errOut)
+	}
+	for _, path := range []string{called, records} {
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s exists: the runner was called for output that could not be written", filepath.Base(path))
+		}
+	}
+	if kept, err := os.ReadFile(target); err != nil || string(kept) != "kept" {
+		t.Errorf("the existing file changed: %q (%v)", kept, err)
+	}
+}
+
 func TestLessonsRunnerInputErrors(t *testing.T) {
 	t.Setenv("DRAMATURG_TELEMETRY", "off")
 	results, decided := lessonInputs(t)
@@ -226,12 +251,14 @@ func TestLessonsRunnerInputErrors(t *testing.T) {
 		args []string
 		code int
 	}{
-		"reasons without a runner":            {[]string{"--reasons", reasons}, 2},
-		"a label without a runner":            {[]string{"--runner-label", "fake"}, 2},
-		"a record without a runner":           {[]string{"--record", filepath.Join(t.TempDir(), "runs.jsonl")}, 2},
-		"no time for the runner":              {[]string{"--runner", "true", "--timeout", "0s"}, 2},
-		"reasons that are not a reasons file": {[]string{"--runner", "true", "--reasons", decided}, 1},
-		"missing reasons":                     {[]string{"--runner", "true", "--reasons", filepath.Join(t.TempDir(), "none.json")}, 1},
+		"reasons without a runner":             {[]string{"--reasons", reasons}, 2},
+		"a label without a runner":             {[]string{"--runner-label", "fake"}, 2},
+		"a record without a runner":            {[]string{"--record", filepath.Join(t.TempDir(), "runs.jsonl")}, 2},
+		"a timeout without a runner":           {[]string{"--timeout", "10s"}, 2},
+		"an environment name without a runner": {[]string{"--runner-env", "TOKEN"}, 2},
+		"no time for the runner":               {[]string{"--runner", "true", "--timeout", "0s"}, 2},
+		"reasons that are not a reasons file":  {[]string{"--runner", "true", "--reasons", decided}, 1},
+		"missing reasons":                      {[]string{"--runner", "true", "--reasons", filepath.Join(t.TempDir(), "none.json")}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
