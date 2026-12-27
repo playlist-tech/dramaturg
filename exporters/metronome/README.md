@@ -190,6 +190,55 @@ go run ./cmd/dramaturg-metronome-export \
 Keep unredacted exports and `--decisions-out` outside source control and outside any
 assessment runner's working directory.
 
+## Write the host responses file with `--responses-out`
+
+`dramaturg report --responses` needs a [host responses file](../../docs/responses.md): which
+recommendations the host displayed to the person they were prepared for. Add
+`--responses-out FILE` to either export to write it from the same event log. Without the
+flag nothing changes. The file must not exist, and it cannot be the cases directory, a file
+inside it or another output of the same run.
+
+```sh
+go run ./cmd/dramaturg-metronome-export \
+  --events events.json --cases-dir cases --decisions-out decisions.json \
+  --responses-out responses.json
+dramaturg validate --responses responses.json
+```
+
+The file has one row for each `recommendation_attached` event that carries a choice or an
+answer. It covers every recommendation in the `--workstream` filter. `--asked-since`,
+`--decided-since` and `--as-of` do not narrow it.
+
+- The scope, case and revision are the ones this exporter gives the ask the recommendation
+  was attached to. The recommendation's `integrity` document must name the same three and a
+  `run_id`, as an assessment attachment does. The `run_id` becomes the row's
+  `recommendation_id`, and the file sets `id_source` to `run_id`. Use the same `--redact`
+  and `--key-env` settings as the export the advice was prepared from, or nothing matches.
+- `shown_at` is the time of the first `render_receipt` for that recommendation, on any
+  surface, whose recipient is the owner the recommendation was prepared for. A display to
+  anyone else is counted and never sets it. Neither does the workstream's recommendation
+  mode or a delivered message.
+- Earlier recommendations for an ask are `superseded`. The latest is `decided` when this
+  exporter writes a decision for the ask, `open` when the ask is still pending, and
+  `closed_without_decision` when the ask timed out or was closed without an answer.
+  A decision that happens to match the recommendation is not a response.
+- `response` and `responded_at` are never written. Metronome records no explicit accept,
+  edit or reject yet.
+- The file holds no person identifiers, recommendation text or reasons.
+
+The run's summary gains a `responses` object. `written` counts the rows. The other counts
+are recommendations and displays the file leaves out:
+
+| Count | Left out because |
+| --- | --- |
+| `abstained` | the recommendation is an abstention |
+| `no_integrity` | the integrity document is missing, unreadable or lacks one of the four fields |
+| `identity_mismatch` | the integrity document names a different scope, case or revision |
+| `ask_not_exported` | this exporter builds no case for the ask, such as a plan dropped before a decision |
+| `repeated_run_id` | a later recommendation for the same ask carries the same `run_id` |
+| `displays_to_others` | the display went to someone other than the owner |
+| `displays_unplaced` | the display names a recommendation that is not in the event log for that ask |
+
 ## Snapshot currently open pending asks for live advice
 
 Pass `--pending` (with `--cases-dir DIR`, optional `--pending-out FILE` and optional

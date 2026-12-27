@@ -900,3 +900,68 @@ func TestCLIEventsCacheSupportsIncrementalURLPollsAndRejectsInvalidCombinations(
 		t.Fatal(err)
 	}
 }
+
+func TestCLIResponsesOutWritesTheHostResponsesFileOnlyWhenAsked(t *testing.T) {
+	integrity := `{"scope":"acme","case_id":"ask-F1","case_revision":"seq-3","run_id":"run-one"}`
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "workstream_created", "at": "2026-02-15T08:00:00Z", "data": map[string]any{"workstream": "acme"}},
+		{"seq": 2, "id": "E2", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "ref": "https://example.com/issues/1",
+			"title": "Add timeout check", "intent": "Bound runner runtime.", "owner": "pat@example.com",
+		}},
+		{"seq": 3, "id": "E3", "type": "flag_raised", "at": "2026-02-15T08:02:00Z", "data": map[string]any{
+			"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "answer", "question": "Use 5m default timeout?", "owner": "pat@example.com",
+		}},
+		{"seq": 4, "id": "E4", "type": "recommendation_attached", "at": "2026-02-15T08:03:00Z", "data": map[string]any{
+			"id": "F1.r1", "flag_id": "F1", "owner": "pat@example.com", "answer": "Yes.", "reason": "Matches the docs.",
+			"advisor": "example-advisor", "integrity": integrity,
+		}},
+		{"seq": 5, "id": "E5", "type": "render_receipt", "at": "2026-02-15T08:03:30Z", "data": map[string]any{
+			"flag_id": "F1", "recommendation": "F1.r1", "surface": "inbox", "recipient": "pat@example.com",
+		}},
+		{"seq": 6, "id": "E6", "type": "flag_resolved", "at": "2026-02-15T08:04:00Z", "data": map[string]any{
+			"flag_id": "F1", "answer": "Yes, 5m default.", "resolution": "answered",
+		}},
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	eventsPath := filepath.Join(dir, "events.json")
+	if err := os.WriteFile(eventsPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noEnv := func(string) (string, bool) { return "", false }
+
+	var stdout, stderr bytes.Buffer
+	responsesPath := filepath.Join(dir, "responses.json")
+	code := run([]string{"--events", eventsPath, "--cases-dir", filepath.Join(dir, "cases"), "--decisions-out", filepath.Join(dir, "decisions.json"), "--responses-out", responsesPath}, noEnv, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	written, err := os.ReadFile(responsesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"id_source": "run_id"`, `"recommendation_id": "run-one"`, `"state": "decided"`, `"shown_at": "2026-02-15T08:03:30Z"`} {
+		if !strings.Contains(string(written), want) {
+			t.Errorf("responses file lacks %s:\n%s", want, written)
+		}
+	}
+	if !strings.Contains(stdout.String(), `"responses":{"written":1}`) {
+		t.Errorf("summary %s", stdout.String())
+	}
+
+	stdout.Reset()
+	code = run([]string{"--events", eventsPath, "--cases-dir", filepath.Join(dir, "plain"), "--decisions-out", filepath.Join(dir, "plain.json")}, noEnv, &stdout, &stderr)
+	if code != 0 || strings.Contains(stdout.String(), "responses") {
+		t.Errorf("exit %d, summary %s", code, stdout.String())
+	}
+
+	code = run([]string{"--events", eventsPath, "--cases-dir", filepath.Join(dir, "blank"), "--decisions-out", filepath.Join(dir, "blank.json"), "--responses-out", " "}, noEnv, &stdout, &stderr)
+	if code != 2 {
+		t.Errorf("a blank --responses-out exited %d, want usage", code)
+	}
+}

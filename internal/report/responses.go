@@ -56,10 +56,10 @@ func ReadResponses(path string) (HostResponses, error) {
 	if err != nil {
 		return HostResponses{}, err
 	}
-	return parseResponses(data)
+	return ParseResponses(data)
 }
 
-func parseResponses(data []byte) (HostResponses, error) {
+func ParseResponses(data []byte) (HostResponses, error) {
 	var host HostResponses
 	if err := format.DecodeDocument(data, schemas.ResponsesSchemaJSON, &host); err != nil {
 		return HostResponses{}, fmt.Errorf("host responses: %w", err)

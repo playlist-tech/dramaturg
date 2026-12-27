@@ -20,7 +20,7 @@ func TestHostResponseValidation(t *testing.T) {
 		{extra(`"response":"accepted_unchanged","responded_at":"2026-01-01T00:00:01Z","shown_at":"2026-01-01T00:00:01.0000000001Z"`), "responded_at"},
 		{extra(`"notes":"do not include"`), "notes"},
 	} {
-		_, err := parseResponses([]byte(`{"schema_version":"v1","responses":[` + tc.rows + `]}`))
+		_, err := ParseResponses([]byte(`{"schema_version":"v1","responses":[` + tc.rows + `]}`))
 		if err == nil || !strings.Contains(err.Error(), tc.field) {
 			t.Errorf("want error naming %s, got %v", tc.field, err)
 		}
@@ -28,7 +28,7 @@ func TestHostResponseValidation(t *testing.T) {
 }
 
 func TestHostResponseLinksOnlyToItsRecordedRecommendation(t *testing.T) {
-	host, err := parseResponses([]byte(`{"schema_version":"v1","id_source":"run_id","responses":[
+	host, err := ParseResponses([]byte(`{"schema_version":"v1","id_source":"run_id","responses":[
  {"scope":"demo","case_id":"plan","case_revision":"v1","recommendation_id":"run","state":"decided","response":"edited","responded_at":"2026-01-01T00:00:00Z"}
  ]}`))
 	if err != nil {
