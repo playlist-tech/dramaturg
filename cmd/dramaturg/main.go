@@ -25,7 +25,8 @@ const usageText = "usage:\n  dramaturg version\n  dramaturg validate [--case FIL
 	"      [--open FILE] [--responses FILE] [--outcomes FILE] [--format markdown|json] [--out FILE]\n" +
 	"  dramaturg report --open FILE [--results DIR] [--format markdown|json] [--out FILE]\n" +
 	"  dramaturg lessons --results DIR --decisions FILE [--min-cases N] [--out FILE]\n" +
-	"  dramaturg delegation --results DIR... [--outcomes FILE] [--min-decisions N] [--min-prospective N]\n" +
+	"  dramaturg delegation --results DIR... [--outcomes FILE] [--decisions FILE [--for-person ID]]\n" +
+	"      [--min-decisions N] [--min-prospective N]\n" +
 	"      [--min-agreement PERCENT] [--min-mature N] [--max-adverse N] [--audit-sample PERCENT]\n" +
 	"      [--expires-after DURATION] [--out FILE]\n"
 

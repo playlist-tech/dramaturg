@@ -70,7 +70,10 @@ func TestEveryResultRecordsHowManyOptionsTheCaseAllowed(t *testing.T) {
 	}
 	cfg.Resume = true
 
-	rewrite(func(fields map[string]json.RawMessage) { delete(fields, "option_count") })
+	rewrite(func(fields map[string]json.RawMessage) {
+		delete(fields, "option_count")
+		delete(fields, "decision_digest")
+	})
 	assessed = 0
 	if summary, err := Run(t.Context(), cfg); err != nil || summary.Resumed != 3 || assessed != 0 {
 		t.Fatalf("resume over a result without an option count: %+v, %v, %d assessed", summary, err, assessed)
@@ -79,9 +82,19 @@ func TestEveryResultRecordsHowManyOptionsTheCaseAllowed(t *testing.T) {
 	if err != nil || filled.OptionCount == nil || *filled.OptionCount != 2 || filled.RunID != results["rollout"].RunID {
 		t.Errorf("the older result was not filled in from its case: %+v, %v", filled, err)
 	}
+	if filled.DecisionDigest == "" || filled.DecisionDigest != results["rollout"].DecisionDigest {
+		t.Error("resume did not restore the decision digest")
+	}
 
 	rewrite(func(fields map[string]json.RawMessage) { fields["option_count"] = json.RawMessage("1") })
 	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "inputs changed") || assessed != 0 {
 		t.Fatalf("resume over a count that contradicts the case: %v, %d assessed", err, assessed)
+	}
+	rewrite(func(fields map[string]json.RawMessage) {
+		fields["option_count"] = json.RawMessage("2")
+		fields["decision_digest"] = json.RawMessage(`"different"`)
+	})
+	if _, err := Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "inputs changed") || assessed != 0 {
+		t.Fatalf("resume over a changed decision digest: %v, %d assessed", err, assessed)
 	}
 }
