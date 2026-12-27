@@ -216,7 +216,11 @@ answer. It covers every recommendation in the `--workstream` filter. `--asked-si
   `recommendation_id`, and the file sets `id_source` to `run_id`. The host stores the
   integrity document as given, so only a `run_id` in the shape Dramaturg generates
   (`run-` and 24 to 64 lowercase hexadecimal characters) is accepted. Use the same `--redact`
-  and `--key-env` settings as the export the advice was prepared from, or nothing matches.
+  setting and the same `--key-env` key as the export the advice was prepared from. `--redact`
+  without `--key-env` makes a new key on every run, so every row is counted as
+  `identity_mismatch` and none is written. Without a stable key the asked person's
+  identifier also changes between exports, so recorded advice cannot be matched to the
+  person who decided.
 - `shown_at` is the earliest `render_receipt` time for that recommendation, on any
   surface, whose recipient is the owner the recommendation was prepared for. A display to
   anyone else is counted and never sets it. Neither does the workstream's recommendation
