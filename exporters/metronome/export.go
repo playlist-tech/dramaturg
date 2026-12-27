@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,6 +60,7 @@ type Options struct {
 type HTTPRequest struct {
 	BaseURL           string
 	Token             string
+	EventsCachePath   string
 	PageSize          int
 	FetchTimeout      time.Duration
 	AllowInsecureHTTP bool
@@ -74,6 +76,7 @@ type PendingOptions struct {
 type PendingHTTPRequest struct {
 	BaseURL           string
 	Token             string
+	EventsCachePath   string
 	PageSize          int
 	FetchTimeout      time.Duration
 	AllowInsecureHTTP bool
@@ -197,6 +200,9 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 	if err := checkOutputPaths(casesDir, decisionsPath); err != nil {
 		return Summary{}, err
 	}
+	if err := checkEventsCacheOutputPaths(req.EventsCachePath, casesDir, decisionsPath); err != nil {
+		return Summary{}, err
+	}
 	if trimBlank(req.Options.AskedSince) != "" {
 		if err := ValidateAskedSince(req.Options.AskedSince); err != nil {
 			return Summary{}, err
@@ -232,6 +238,9 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 	if err := checkPendingOutputPaths(casesDir, manifestPath); err != nil {
 		return Summary{}, err
 	}
+	if err := checkEventsCacheOutputPaths(req.EventsCachePath, casesDir, manifestPath); err != nil {
+		return Summary{}, err
+	}
 	if trimBlank(req.Options.DecidedSince) != "" {
 		return Summary{}, errors.New("--decided-since cannot be combined with --pending")
 	}
@@ -260,6 +269,7 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 	events, err := FetchEvents(fetchCtx, HTTPRequest{
 		BaseURL:           req.BaseURL,
 		Token:             req.Token,
+		EventsCachePath:   req.EventsCachePath,
 		PageSize:          req.PageSize,
 		FetchTimeout:      req.FetchTimeout,
 		AllowInsecureHTTP: req.AllowInsecureHTTP,
@@ -283,6 +293,10 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 }
 
 func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
+	cleanCache, cacheExists, err := validateEventsCacheFileTarget(req.EventsCachePath)
+	if err != nil {
+		return nil, err
+	}
 	token := trimBlank(req.Token)
 	eventsURL, err := validateEventsEndpoint(req.BaseURL, token, req.AllowInsecureHTTP)
 	if err != nil {
@@ -291,14 +305,34 @@ func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
 	if hasHeaderControl(token) {
 		return nil, errors.New("API token contains invalid control characters")
 	}
+
+	var cachedEvents []Event
+	var cachedRaw []json.RawMessage
+	if cacheExists {
+		cachedEvents, cachedRaw, err = readEventsCacheFile(cleanCache)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	pageSize := req.PageSize
 	if pageSize <= 0 {
 		pageSize = DefaultPageSize
 	}
 
 	client := buildReadOnlyClient(req.Client)
-	var all []Event
+	all := slices.Clone(cachedEvents)
+	var deltaRaw []json.RawMessage
+
 	var cursor int64
+	var anchor Event
+	anchorVerified := true
+	if len(cachedEvents) > 0 {
+		anchor = cachedEvents[len(cachedEvents)-1]
+		cursor = anchor.Seq - 1
+		anchorVerified = false
+	}
+
 	for {
 		pageURL := *eventsURL
 		query := url.Values{}
@@ -308,22 +342,66 @@ func FetchEvents(ctx context.Context, req HTTPRequest) ([]Event, error) {
 		query.Set("limit", strconv.Itoa(pageSize))
 		pageURL.RawQuery = query.Encode()
 
-		page, err := fetchEventsPage(ctx, client, pageURL.String(), token)
+		page, pageRaw, err := fetchEventsPageRaw(ctx, client, pageURL.String(), token)
 		if err != nil {
+			if cleanCache != "" && anchorVerified && len(deltaRaw) > 0 && isRetryableEventsPageError(err) {
+				combinedRaw := make([]json.RawMessage, 0, len(cachedRaw)+len(deltaRaw))
+				combinedRaw = append(combinedRaw, cachedRaw...)
+				combinedRaw = append(combinedRaw, deltaRaw...)
+				_ = writeEventsCacheAtomic(cleanCache, combinedRaw)
+			}
 			return nil, err
 		}
 		if len(page) == 0 {
+			if !anchorVerified {
+				return nil, fmt.Errorf("events cache anchor mismatch at seq %d: remote event stream ended before cached sequence", anchor.Seq)
+			}
 			break
 		}
-		for _, ev := range page {
+		pageEvents := make([]Event, 0, len(page))
+		var pageDeltaRaw []json.RawMessage
+		if cleanCache != "" {
+			pageDeltaRaw = make([]json.RawMessage, 0, len(page))
+		}
+		for i, ev := range page {
+			if !anchorVerified {
+				if !matchesEventsCacheAnchor(anchor, ev) {
+					return nil, fmt.Errorf("events cache anchor mismatch at seq %d: remote event stream does not match cached history", anchor.Seq)
+				}
+				anchorVerified = true
+				cursor = ev.Seq
+				continue
+			}
 			if ev.Seq <= cursor {
 				return nil, fmt.Errorf("event API pagination did not advance after seq %d (got seq %d)", cursor, ev.Seq)
 			}
+			if cleanCache != "" {
+				if ev.Seq != cursor+1 {
+					return nil, fmt.Errorf("events cache requires contiguous event sequences: expected seq %d after seq %d, got seq %d", cursor+1, cursor, ev.Seq)
+				}
+				if ev.At.IsZero() {
+					return nil, fmt.Errorf("event seq %d is missing timestamp", ev.Seq)
+				}
+			}
 			cursor = ev.Seq
-			all = append(all, ev)
-			if len(all) > MaxTotalEvents {
+			pageEvents = append(pageEvents, ev)
+			if len(all)+len(pageEvents) > MaxTotalEvents {
 				return nil, fmt.Errorf("event history exceeds %d event limit", MaxTotalEvents)
 			}
+			if cleanCache != "" {
+				pageDeltaRaw = append(pageDeltaRaw, pageRaw[i])
+			}
+		}
+		all = append(all, pageEvents...)
+		deltaRaw = append(deltaRaw, pageDeltaRaw...)
+	}
+
+	if cleanCache != "" && (!cacheExists || len(deltaRaw) > 0) {
+		combinedRaw := make([]json.RawMessage, 0, len(cachedRaw)+len(deltaRaw))
+		combinedRaw = append(combinedRaw, cachedRaw...)
+		combinedRaw = append(combinedRaw, deltaRaw...)
+		if err := writeEventsCacheAtomic(cleanCache, combinedRaw); err != nil {
+			return nil, err
 		}
 	}
 	return all, nil
@@ -374,6 +452,20 @@ func hasHeaderControl(value string) bool {
 	})
 }
 
+var errRefusedEventsRedirect = errors.New("refusing HTTP redirect from Metronome event API")
+
+type retryableEventsPageError struct {
+	err error
+}
+
+func (e retryableEventsPageError) Error() string { return e.err.Error() }
+func (e retryableEventsPageError) Unwrap() error { return e.err }
+
+func isRetryableEventsPageError(err error) bool {
+	var target retryableEventsPageError
+	return errors.As(err, &target)
+}
+
 func buildReadOnlyClient(base *http.Client) *http.Client {
 	var client http.Client
 	if base != nil {
@@ -382,15 +474,15 @@ func buildReadOnlyClient(base *http.Client) *http.Client {
 		client.Timeout = defaultHTTPTimeout
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return errors.New("refusing HTTP redirect from Metronome event API")
+		return errRefusedEventsRedirect
 	}
 	return &client
 }
 
-func fetchEventsPage(ctx context.Context, client *http.Client, endpoint, token string) ([]Event, error) {
+func fetchEventsPageRaw(ctx context.Context, client *http.Client, endpoint, token string) ([]Event, []json.RawMessage, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build event API request: %w", err)
+		return nil, nil, fmt.Errorf("build event API request: %w", err)
 	}
 	httpReq.Header.Set("Accept", "application/json")
 	if token != "" {
@@ -399,23 +491,336 @@ func fetchEventsPage(ctx context.Context, client *http.Client, endpoint, token s
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("request Metronome events: %w", err)
+		wrapped := fmt.Errorf("request Metronome events: %w", err)
+		if !errors.Is(err, errRefusedEventsRedirect) {
+			return nil, nil, retryableEventsPageError{err: wrapped}
+		}
+		return nil, nil, wrapped
 	}
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, MaxPageBytes+1))
 	closeErr := resp.Body.Close()
 	if readErr != nil {
-		return nil, fmt.Errorf("read Metronome events response: %w", readErr)
+		return nil, nil, retryableEventsPageError{err: fmt.Errorf("read Metronome events response: %w", readErr)}
 	}
 	if closeErr != nil {
-		return nil, fmt.Errorf("close Metronome events response: %w", closeErr)
+		return nil, nil, fmt.Errorf("close Metronome events response: %w", closeErr)
 	}
 	if len(body) > MaxPageBytes {
-		return nil, fmt.Errorf("Metronome events page exceeds %d byte limit", MaxPageBytes)
+		return nil, nil, fmt.Errorf("Metronome events page exceeds %d byte limit", MaxPageBytes)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Metronome event API returned HTTP %d", resp.StatusCode)
+		statusErr := fmt.Errorf("Metronome event API returned HTTP %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode <= 599) {
+			return nil, nil, retryableEventsPageError{err: statusErr}
+		}
+		return nil, nil, statusErr
 	}
-	return decodeEventsArray(body)
+	return decodeEventsPageRaw(body)
+}
+
+func decodeEventsPageRaw(data []byte) ([]Event, []json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, nil, errors.New("empty events payload")
+	}
+	if trimmed[0] != '[' {
+		return nil, nil, errors.New("expected JSON array from Metronome event API")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var rawList []json.RawMessage
+	if err := dec.Decode(&rawList); err != nil {
+		return nil, nil, fmt.Errorf("decode events array: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, nil, errors.New("unexpected trailing JSON data after events array")
+	}
+	if rawList == nil {
+		return nil, nil, errors.New("expected JSON array of events")
+	}
+	events := make([]Event, 0, len(rawList))
+	cleanedRaw := make([]json.RawMessage, 0, len(rawList))
+	for i, raw := range rawList {
+		elem := bytes.TrimSpace(raw)
+		if len(elem) == 0 || elem[0] != '{' {
+			return nil, nil, fmt.Errorf("decode events array: entry %d is not a JSON object", i)
+		}
+		var ev Event
+		if err := json.Unmarshal(elem, &ev); err != nil {
+			return nil, nil, fmt.Errorf("decode events array: %w", err)
+		}
+		events = append(events, ev)
+		cleanedRaw = append(cleanedRaw, json.RawMessage(slices.Clone(elem)))
+	}
+	return events, cleanedRaw, nil
+}
+
+func matchesEventsCacheAnchor(cached, remote Event) bool {
+	return remote.Seq == cached.Seq &&
+		remote.ID == cached.ID &&
+		remote.Type == cached.Type &&
+		remote.At.Equal(cached.At) &&
+		remote.Actor == cached.Actor &&
+		equalJSONPayload(cached.Data, remote.Data)
+}
+
+func equalJSONPayload(a, b json.RawMessage) bool {
+	ta := bytes.TrimSpace(a)
+	tb := bytes.TrimSpace(b)
+	if len(ta) == 0 && len(tb) == 0 {
+		return true
+	}
+	if bytes.Equal(ta, tb) {
+		return true
+	}
+	if len(ta) == 0 || len(tb) == 0 {
+		return false
+	}
+	va, errA := decodeCanonicalJSONValue(ta)
+	vb, errB := decodeCanonicalJSONValue(tb)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return reflect.DeepEqual(va, vb)
+}
+
+func decodeCanonicalJSONValue(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var val any
+	if err := dec.Decode(&val); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing JSON tokens")
+	}
+	return val, nil
+}
+
+func validateEventsCacheFileTarget(rawPath string) (string, bool, error) {
+	if rawPath == "" {
+		return "", false, nil
+	}
+	trimmed := trimBlank(rawPath)
+	if trimmed == "" {
+		return "", false, errors.New("events cache file path must not be blank")
+	}
+	cleanCache := filepath.Clean(trimmed)
+	linfo, err := os.Lstat(cleanCache)
+	if errors.Is(err, os.ErrNotExist) {
+		return cleanCache, false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return "", false, errors.New("events cache path must not be a symbolic link")
+	}
+	if linfo.IsDir() {
+		return "", false, errors.New("events cache path is an existing directory")
+	}
+	if !linfo.Mode().IsRegular() {
+		return "", false, errors.New("events cache path must be a regular file")
+	}
+	return cleanCache, true, nil
+}
+
+func checkEventsCacheOutputPaths(rawCachePath, casesDir, otherOutputPath string) error {
+	cleanCache, _, err := validateEventsCacheFileTarget(rawCachePath)
+	if err != nil || cleanCache == "" {
+		return err
+	}
+	resolvedCache, err := resolveComparablePath(cleanCache)
+	if err != nil {
+		return err
+	}
+	resolvedCases, err := resolveComparablePath(casesDir)
+	if err != nil {
+		return err
+	}
+	if resolvedCache == resolvedCases {
+		return errors.New("events cache file and cases directory must be distinct paths")
+	}
+	if isStrictlyWithinDir(resolvedCases, resolvedCache) {
+		return errors.New("events cache file must not be placed inside cases directory")
+	}
+	if isStrictlyWithinDir(resolvedCache, resolvedCases) {
+		return errors.New("cases directory must not be placed inside events cache path")
+	}
+	if trimmedOther := trimBlank(otherOutputPath); trimmedOther != "" {
+		resolvedOther, err := resolveComparablePath(trimmedOther)
+		if err != nil {
+			return err
+		}
+		if resolvedCache == resolvedOther {
+			return errors.New("events cache file and output file must be distinct paths")
+		}
+	}
+	return nil
+}
+
+func resolveComparablePath(raw string) (string, error) {
+	cur, err := filepath.Abs(filepath.Clean(raw))
+	if err != nil {
+		return "", err
+	}
+	const maxSymlinkHops = 40
+	hops := 0
+	var suffix []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			parts := make([]string, 0, 1+len(suffix))
+			parts = append(parts, resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if linfo, lerr := os.Lstat(cur); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return "", errors.New("too many symbolic link levels")
+			}
+			linkTarget, rerr := os.Readlink(cur)
+			if rerr != nil {
+				return "", rerr
+			}
+			if !filepath.IsAbs(linkTarget) {
+				linkTarget = filepath.Join(filepath.Dir(cur), linkTarget)
+			}
+			cur = filepath.Clean(linkTarget)
+			continue
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			parts := make([]string, 0, 1+len(suffix))
+			parts = append(parts, cur)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isStrictlyWithinDir(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func readEventsCacheFile(cleanCache string) ([]Event, []json.RawMessage, error) {
+	f, err := os.Open(cleanCache)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, errors.New("events cache path must be a regular file")
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxEventsFileBytes+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(data) > MaxEventsFileBytes {
+		return nil, nil, fmt.Errorf("events cache exceeds %d byte limit", MaxEventsFileBytes)
+	}
+
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, nil, errors.New("events cache file is empty")
+	}
+	if trimmed[0] != '[' {
+		return nil, nil, errors.New("events cache must be a /v1/events JSON array")
+	}
+
+	events, cleanedRaw, err := decodeEventsPageRaw(trimmed)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read events cache: %w", err)
+	}
+	if len(events) > MaxTotalEvents {
+		return nil, nil, fmt.Errorf("events cache exceeds %d event limit", MaxTotalEvents)
+	}
+	for i, ev := range events {
+		if ev.Seq <= 0 {
+			return nil, nil, fmt.Errorf("events cache entry %d has non-positive seq %d", i, ev.Seq)
+		}
+		expectedSeq := int64(i + 1)
+		if ev.Seq != expectedSeq {
+			return nil, nil, fmt.Errorf("events cache must contain contiguous sequences starting at 1 (expected seq %d at entry %d, got seq %d)", expectedSeq, i, ev.Seq)
+		}
+		if ev.At.IsZero() {
+			return nil, nil, fmt.Errorf("events cache seq %d is missing timestamp", ev.Seq)
+		}
+	}
+	return events, cleanedRaw, nil
+}
+
+func writeEventsCacheAtomic(cleanCache string, rawEvents []json.RawMessage) error {
+	var buf bytes.Buffer
+	if len(rawEvents) == 0 {
+		buf.WriteString("[]\n")
+	} else {
+		buf.WriteString("[\n")
+		for i, raw := range rawEvents {
+			if i > 0 {
+				buf.WriteString(",\n")
+			}
+			trimmed := bytes.TrimSpace(raw)
+			if buf.Len()+len(trimmed)+3 > MaxEventsFileBytes {
+				return fmt.Errorf("events cache exceeds %d byte limit", MaxEventsFileBytes)
+			}
+			buf.Write(trimmed)
+		}
+		buf.WriteString("\n]\n")
+	}
+	if buf.Len() > MaxEventsFileBytes {
+		return fmt.Errorf("events cache exceeds %d byte limit", MaxEventsFileBytes)
+	}
+
+	dir := filepath.Dir(cleanCache)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".dramaturg-events-cache-*")
+	if err != nil {
+		return err
+	}
+	tmpName := f.Name()
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, cleanCache); err != nil {
+		return err
+	}
+	tmpName = ""
+	return nil
 }
 
 func ReadEventsFile(path string) ([]Event, error) {

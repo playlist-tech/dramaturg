@@ -17,9 +17,9 @@ import (
 )
 
 const usageText = `usage:
-  dramaturg-metronome-export --url URL --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --url URL [--events-cache FILE] --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
   dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
-  dramaturg-metronome-export --url URL --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
+  dramaturg-metronome-export --url URL [--events-cache FILE] --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
   dramaturg-metronome-export --events FILE --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--timeout DURATION]
 `
 
@@ -48,7 +48,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs := flag.NewFlagSet("dramaturg-metronome-export", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	var baseURL, eventsFile, casesDir, decisionsOut, pendingOut, asOf, askedSince, decidedSince, workstream, tokenEnv, keyEnv string
+	var baseURL, eventsFile, eventsCache, casesDir, decisionsOut, pendingOut, asOf, askedSince, decidedSince, workstream, tokenEnv, keyEnv string
 	var githubAPI, githubTokenEnv string
 	var githubRepos, githubRepoAliases stringSliceFlag
 	var pending, relatedItems, githubEnabled, redact, allowInsecureHTTP bool
@@ -57,6 +57,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 
 	fs.StringVar(&baseURL, "url", "", "Metronome base URL")
 	fs.StringVar(&eventsFile, "events", "", "path to saved Metronome /v1/events JSON file")
+	fs.StringVar(&eventsCache, "events-cache", "", "optional path to a local raw /v1/events cache file for incremental --url fetches (0600, never inside --cases-dir)")
 	fs.StringVar(&casesDir, "cases-dir", "", "directory to write exported *.case.json files")
 	fs.StringVar(&decisionsOut, "decisions-out", "", "path to write held-out decisions JSON file")
 	fs.BoolVar(&pending, "pending", false, "export currently open, undecided pending asks instead of resolved decisions")
@@ -88,7 +89,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	explicitEmpty := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "url", "events", "cases-dir", "decisions-out", "pending-out", "as-of", "asked-since", "decided-since", "workstream", "token-env", "key-env", "github-api", "github-token-env":
+		case "url", "events", "events-cache", "cases-dir", "decisions-out", "pending-out", "as-of", "asked-since", "decided-since", "workstream", "token-env", "key-env", "github-api", "github-token-env":
 			if strings.TrimSpace(f.Value.String()) == "" {
 				explicitEmpty = true
 			}
@@ -113,6 +114,10 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	hasEvents := strings.TrimSpace(eventsFile) != ""
 	if hasURL == hasEvents || strings.TrimSpace(casesDir) == "" {
 		fmt.Fprint(stderr, usageText)
+		return 2
+	}
+	if hasEvents && strings.TrimSpace(eventsCache) != "" {
+		fmt.Fprintln(stderr, "dramaturg-metronome-export: --events-cache requires --url and cannot be combined with --events")
 		return 2
 	}
 	if strings.TrimSpace(askedSince) != "" {
@@ -258,6 +263,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			summary, err = metronome.ExportPendingHTTP(sigCtx, metronome.PendingHTTPRequest{
 				BaseURL:           baseURL,
 				Token:             strings.TrimSpace(token),
+				EventsCachePath:   strings.TrimSpace(eventsCache),
 				PageSize:          pageSize,
 				FetchTimeout:      timeout,
 				AllowInsecureHTTP: allowInsecureHTTP,
@@ -271,6 +277,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			summary, err = metronome.ExportHTTP(sigCtx, metronome.HTTPRequest{
 				BaseURL:           baseURL,
 				Token:             strings.TrimSpace(token),
+				EventsCachePath:   strings.TrimSpace(eventsCache),
 				PageSize:          pageSize,
 				FetchTimeout:      timeout,
 				AllowInsecureHTTP: allowInsecureHTTP,
