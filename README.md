@@ -173,6 +173,18 @@ proposals, each with its supporting cases and the cases that contradict it. It w
 rule text and changes no playbook: a person reviews a proposal and writes the rule.
 See [proposed lessons](docs/lessons.md).
 
+## Check the evidence for delegating a decision
+
+```sh
+dramaturg delegation --results DIR... [--outcomes FILE] [--out FILE]
+```
+
+`delegation` says, for each scope, decision kind and recommended option, whether the
+evidence supports handing that decision to a rule. The answer is "not enough evidence"
+until every threshold is met, and backtest evidence alone never meets them. When they are
+met it drafts a rule with limits, an expiry and an audit sample. It grants nothing.
+See [delegation evidence](docs/delegation.md).
+
 ## Score advice given before a decision
 
 In a pilot, advice is recorded while a question is open and the person then decides.
