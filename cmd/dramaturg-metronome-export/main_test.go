@@ -735,3 +735,168 @@ func TestCLIRelatedItemsFlagIsOptInDefaultOff(t *testing.T) {
 		t.Fatalf("expected related-items with explicit after link when --related-items is passed:\n%s", string(onBytes))
 	}
 }
+
+func TestCLIEventsCacheSupportsIncrementalURLPollsAndRejectsInvalidCombinations(t *testing.T) {
+	savedEventsPath := filepath.Join(t.TempDir(), "saved.json")
+	if err := os.WriteFile(savedEventsPath, []byte("[]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	noNetworkTransport := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected HTTP call on invalid --events-cache flags: %s %s", r.Method, r.URL.String())
+			return nil, nil
+		}),
+	}
+	lookup := func(key string) (string, bool) {
+		if key == "METRONOME_TOKEN" {
+			return "cli-cache-token", true
+		}
+		if key == "PILOT_KEY" {
+			return "stable-pilot-key", true
+		}
+		return "", false
+	}
+
+	for _, badArgs := range [][]string{
+		{"--events", savedEventsPath, "--events-cache", filepath.Join(t.TempDir(), "cache.json"), "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json")},
+		{"--url", "https://metronome.example.com", "--events-cache", "", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json")},
+		{"--url", "https://metronome.example.com", "--events-cache", "   ", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json")},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := runWithClient(badArgs, lookup, noNetworkTransport, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v: want exit 2 before FetchEvents, got %d (%s)", badArgs, code, stderr.String())
+		}
+	}
+
+	badCasesDir := filepath.Join(t.TempDir(), "cases")
+	var badOut, badErr bytes.Buffer
+	if code := runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--events-cache", filepath.Join(badCasesDir, "events.json"),
+		"--cases-dir", badCasesDir,
+		"--decisions-out", filepath.Join(t.TempDir(), "d.json"),
+	}, lookup, noNetworkTransport, &badOut, &badErr); code != 1 {
+		t.Fatalf("cache inside --cases-dir: want exit 1 before network, got %d (%s)", code, badErr.String())
+	}
+
+	serverEvents := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "item_added", "at": "2026-02-15T08:00:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "title": "Incremental poll item", "owner": "pat@example.com",
+		}},
+		{"seq": 2, "id": "E2", "type": "flag_raised", "at": "2026-02-15T08:02:00Z", "data": map[string]any{
+			"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "verify", "question": "Sign off release?", "owner": "pat@example.com",
+		}},
+	}
+	var seenAfter []string
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			if r.Header.Get("Authorization") != "Bearer cli-cache-token" {
+				http.Error(rec, "unauthorized", http.StatusUnauthorized)
+				return rec.Result(), nil
+			}
+			afterStr := r.URL.Query().Get("after")
+			seenAfter = append(seenAfter, afterStr)
+			var after int
+			if afterStr != "" {
+				for _, ch := range afterStr {
+					after = after*10 + int(ch-'0')
+				}
+			}
+			out := make([]map[string]any, 0)
+			for _, ev := range serverEvents {
+				if ev["seq"].(int) > after {
+					out = append(out, ev)
+				}
+			}
+			rec.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(rec).Encode(out)
+			return rec.Result(), nil
+		}),
+	}
+
+	root := t.TempDir()
+	cachePath := filepath.Join(root, "cache", "events.json")
+
+	var out1, err1 bytes.Buffer
+	code := runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--events-cache", cachePath,
+		"--pending",
+		"--as-of", "2026-02-15T08:05:00Z",
+		"--key-env", "PILOT_KEY",
+		"--cases-dir", filepath.Join(root, "poll1-cases"),
+		"--pending-out", filepath.Join(root, "poll1.json"),
+	}, lookup, client, &out1, &err1)
+	if code != 0 {
+		t.Fatalf("poll 1 failed: exit %d stderr=%q", code, err1.String())
+	}
+	cacheAfterPoll1, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	seenAfter = nil
+	var out2, err2 bytes.Buffer
+	code = runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--events-cache", cachePath,
+		"--pending",
+		"--as-of", "2026-02-15T08:06:00Z",
+		"--key-env", "PILOT_KEY",
+		"--cases-dir", filepath.Join(root, "poll2-cases"),
+		"--pending-out", filepath.Join(root, "poll2.json"),
+	}, lookup, client, &out2, &err2)
+	if code != 0 {
+		t.Fatalf("poll 2 (empty delta) failed: exit %d stderr=%q", code, err2.String())
+	}
+	if len(seenAfter) != 2 || seenAfter[0] != "1" || seenAfter[1] != "2" {
+		t.Fatalf("poll 2 after queries = %v, want [1 2]", seenAfter)
+	}
+	cacheAfterPoll2, err := os.ReadFile(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(cacheAfterPoll2, cacheAfterPoll1) {
+		t.Fatalf("expected cache bytes unchanged on empty delta")
+	}
+
+	serverEvents = append(serverEvents, map[string]any{
+		"seq": 3, "id": "E3", "type": "flag_resolved", "at": "2026-02-15T08:08:00Z",
+		"data": map[string]any{"flag_id": "F1", "answer": "Signed off.", "resolution": "answered"},
+	})
+	seenAfter = nil
+	resolvedCases := filepath.Join(root, "resolved-cases")
+	resolvedDec := filepath.Join(root, "decisions.json")
+	var out3, err3 bytes.Buffer
+	code = runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--events-cache", cachePath,
+		"--key-env", "PILOT_KEY",
+		"--cases-dir", resolvedCases,
+		"--decisions-out", resolvedDec,
+	}, lookup, client, &out3, &err3)
+	if code != 0 {
+		t.Fatalf("resolved incremental export failed: exit %d stderr=%q", code, err3.String())
+	}
+	if len(seenAfter) != 2 || seenAfter[0] != "1" || seenAfter[1] != "3" {
+		t.Fatalf("resolved after queries = %v, want [1 3]", seenAfter)
+	}
+	c, err := format.ReadCaseFile(filepath.Join(resolvedCases, "ask-F1-seq-2.case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decBytes, err := os.ReadFile(resolvedDec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set, err := decisions.Parse(decBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := set.Lookup(c); err != nil {
+		t.Fatal(err)
+	}
+}

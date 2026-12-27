@@ -124,10 +124,43 @@ and refuses to send a bearer token over cleartext `http://` to non-loopback host
 export METRONOME_TOKEN="..."
 go run ./cmd/dramaturg-metronome-export \
   --url https://metronome.example.com \
+  --events-cache /tmp/acme-private/events-cache.json \
   --workstream acme \
   --cases-dir /tmp/acme-backtest/cases \
   --decisions-out /tmp/acme-backtest/decisions.json
 ```
+
+### Incremental HTTP fetches with `--events-cache`
+
+Pass `--events-cache FILE` (`HTTPRequest.EventsCachePath` /
+`PendingHTTPRequest.EventsCachePath`, valid only with `--url`) on repeated `--pending` polls
+or incremental `--decisions-out` exports to avoid re-downloading the entire `/v1/events`
+stream from `seq 1` on every run while still replaying full `1..latest_seq` history:
+
+- When `FILE` does not yet exist, the exporter fetches all pages from the start of the
+  stream and atomically writes the validated JSON array via a same-directory temporary file
+  and rename with `0600` owner-only permissions (bounded by `MaxTotalEvents` and
+  `MaxEventsFileBytes`).
+- `FILE` stores a **raw, unredacted local copy of the host `/v1/events` log** (even when
+  `--redact` is enabled for the exported cases and decisions). Keep it in a private local
+  directory outside source control, outside shared folders and outside any assessment
+  runner's working directory, and keep separate cache files per Metronome endpoint and
+  credential or access scope (never reuse a cache across tokens whose event payload
+  visibility differs). The exporter refuses `--events-cache` paths inside `--cases-dir` (or
+  colliding with `--cases-dir`, `--decisions-out` or `--pending-out`) as well as directories
+  and symbolic links.
+- When `FILE` already exists and ends at `last_seq`, the exporter validates the cached
+  strictly ascending event array, queries `GET /v1/events?after=<last_seq - 1>`, and verifies
+  that the first returned event matches the cached anchor at `last_seq` on `(seq, id, type,
+  at, actor, data)`. It appends only new events (`seq > last_seq`), leaves `FILE` untouched
+  when no new events arrived, and produces `*.case.json`, `decisions.json` and
+  `--pending-out` outputs that are byte-identical to a fresh uncached `--url` export.
+- If the remote stream ended before `last_seq` or its event or payload at `last_seq` differs
+  from the cached anchor (for example after a local server reset, rewritten history,
+  credential-visibility change or pointing at a different `--url`), the exporter fails closed
+  with an anchor-mismatch error without refetching, overwriting `FILE` or writing output
+  files. Delete or rotate `FILE` explicitly when intentionally switching credentials or
+  resetting a server.
 
 ## Export from a saved event file or redact for sharing
 
