@@ -43,6 +43,9 @@ matches the case identifier, revision, defined option identifiers and evidence r
 checked against the case. Dramaturg ships no model: the runner is any command you choose
 that reads the prompt on standard input and prints one advice JSON object.
 
+The [runner examples](examples/runners/README.md) show how to use an HTTP chat API,
+a signed-in command-line agent or a local model server and measure the results.
+
 ```sh
 ./dramaturg assess \
   --case examples/fixed-option-plan.case.json \

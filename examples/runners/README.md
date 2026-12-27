@@ -1,0 +1,118 @@
+# Try a model with Dramaturg
+
+These examples put the model connection in a separate executable. Choose the mode that
+matches a model source you already have. Start with the fictional case below. Inspect the
+case and make sure its evidence and any playbook may go to that source before using your
+own data.
+
+Build from the repository root in a private directory. Keep this shell open for the
+remaining examples.
+
+```sh
+trial=$(mktemp -d)
+go build -o "$trial/dramaturg" ./cmd/dramaturg
+go build -o "$trial/model-runner" ./examples/runners
+export PATH="$trial:$PATH"
+case_file=examples/fixed-option-plan.case.json
+```
+
+Set and export `MODEL_NAME` for your source. All modes take a model name explicitly.
+`assess` passes the prompt, schema and case on standard input. With `--work-dir`,
+[the runner](main.go) rebuilds that prompt from `DRAMATURG_CASE_FILE`. Only the
+answer text goes to standard output. Dramaturg checks the JSON, revision, options
+and evidence references. A malformed reply fails the assessment.
+
+Use a dedicated account with a private home directory. Give the runner **no credential
+that can write, publish or approve**. Dramaturg passes its [base environment](../../README.md#assess-a-case)
+and the variables named by `--runner-env`. It forwards no other credential variables.
+A program can still read its own configuration and saved credentials through `HOME`.
+Only use trusted executables and operator-controlled arguments.
+
+## Chat completions over HTTPS
+
+Export `MODEL_ENDPOINT` with the complete HTTPS chat completions URL. Set
+`MODEL_KEY` through your secret manager. The last argument is the variable's name.
+Keep the value out of the command, history and run records.
+
+```sh
+dramaturg assess --case "$case_file" --work-dir "$trial" \
+  --runner 'model-runner chat "$MODEL_ENDPOINT" "$MODEL_NAME" MODEL_KEY' \
+  --runner-env MODEL_ENDPOINT --runner-env MODEL_NAME --runner-env MODEL_KEY
+```
+
+[Chat](http.go) sends one user message with bearer authentication and reads
+`choices[0].message.content`. It expects one complete response. Both HTTP modes
+connect directly, refuse redirects and reject credentials or query strings in the URL.
+
+## Command-line agent with a signed-in account
+
+Set and export `AGENT_CLI` to the executable name on your path or its absolute path.
+Use an agent with the print-mode interface in [agent.go](agent.go). For example,
+set `AGENT_CLI=claude` for a compatible installation with a dedicated signed-in
+profile. No key variable is needed.
+
+```sh
+dramaturg assess --case "$case_file" --work-dir "$trial" \
+  --runner 'model-runner agent "$AGENT_CLI" "$MODEL_NAME"' \
+  --runner-env AGENT_CLI --runner-env MODEL_NAME
+```
+
+The wrapper starts a fresh process in an empty directory, supplies the prompt on stdin,
+requests JSON with `--print --output-format json` and reads the `result` string.
+It requests an empty tool set and disables session saving and slash commands. Check
+the flags with your client before using real cases. Keep hooks, plugins and external
+tools out of the profile. An agent may send the prompt to its service.
+
+## Keyless local generation
+
+Set and export `MODEL_ENDPOINT` to a generation route on a numeric loopback address,
+for example `http://127.0.0.1:11434/api/generate`. Select an installed model with
+`MODEL_NAME`. Check that the server itself keeps requests on the machine.
+
+```sh
+dramaturg assess --case "$case_file" --work-dir "$trial" \
+  --runner 'model-runner local "$MODEL_ENDPOINT" "$MODEL_NAME"' \
+  --runner-env MODEL_ENDPOINT --runner-env MODEL_NAME
+```
+
+[Local](http.go) sends `model`, `prompt`, `stream=false` and `format=json` over
+HTTP with no authorization header. It reads `response` from a completed generation.
+
+## Measure the runner
+
+With a work directory each mode writes only reported figures to `DRAMATURG_USAGE_FILE`.
+Backtest supplies a private directory for each call. Missing figures stay absent.
+An explicit zero is preserved. No reported usage means no usage file.
+
+| Source | Input and output counts | Cost in USD |
+| --- | --- | --- |
+| Chat | `usage.prompt_tokens`, `usage.completion_tokens` | `usage.cost_usd` |
+| Agent | `usage.input_tokens`, `usage.output_tokens` | `total_cost_usd` or `usage.cost_usd` |
+| Local | `prompt_eval_count`, `eval_count` | `cost_usd` |
+
+Start with [preflight](../../docs/preflight.md), which makes no model calls. Then
+replay the same cases with the runner and read the report. This example uses local
+generation. For another mode copy its `--runner` and `--runner-env` flags together.
+The backtest can incur charges, including a separate comparison call for free text.
+
+```sh
+cases=examples/backtest/cases
+decisions=examples/backtest/decisions.json
+dramaturg preflight --cases "$cases" --decisions "$decisions"
+results=$(mktemp -d)
+dramaturg backtest --cases "$cases" --decisions "$decisions" \
+  --runner 'model-runner local "$MODEL_ENDPOINT" "$MODEL_NAME"' \
+  --runner-env MODEL_ENDPOINT --runner-env MODEL_NAME --timeout 90s \
+  --record "$results/runs.jsonl" --out "$results"
+dramaturg report --results "$results" --records "$results/runs.jsonl"
+```
+
+Repeat on a private sample of past decisions. Give each case only the evidence available
+when it was asked. Keep the decisions file separate. Compare agreement to the preflight
+baseline and inspect missed send-backs, abstentions, failures, duration and reported cost.
+Keep the work directory and results private.
+
+`--timeout` limits each call, including time to start a client or load a local model.
+The default is five minutes. Raising the limit can reduce timeout failures while making
+advice less timely. In [recorded scoring](../../docs/recorded-advice.md), advice must
+be ready strictly before the decision. Advice at or after that point is late.

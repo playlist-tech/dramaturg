@@ -150,6 +150,9 @@ func TestProductionCodeImportsNoNetworkPackages(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if slashRel == "examples/runners/http.go" && (name == "net/http" || name == "net/netip") {
+				continue
+			}
 			if name == "github.com/playlist-tech/dramaturg/exporters" ||
 				strings.HasPrefix(name, "github.com/playlist-tech/dramaturg/exporters/") ||
 				name == "github.com/playlist-tech/dramaturg/cmd/dramaturg-metronome-export" ||
