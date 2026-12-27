@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,9 +21,12 @@ const (
 	responseClosedWithoutDecision = "closed_without_decision"
 )
 
+var generatedRunID = regexp.MustCompile(`^run-[0-9a-f]{24,64}$`)
+
 type ResponsesSummary struct {
 	Written          int `json:"written"`
 	Abstained        int `json:"abstained,omitempty"`
+	NoChoiceOrAnswer int `json:"no_choice_or_answer,omitempty"`
 	NoIntegrity      int `json:"no_integrity,omitempty"`
 	IdentityMismatch int `json:"identity_mismatch,omitempty"`
 	AskNotExported   int `json:"ask_not_exported,omitempty"`
@@ -58,12 +62,12 @@ func parseIntegrity(raw string) (integrityIdentity, bool) {
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
 		return integrityIdentity{}, false
 	}
-	for _, field := range []string{doc.Scope, doc.CaseID, doc.CaseRevision, doc.RunID} {
+	for _, field := range []string{doc.Scope, doc.CaseID, doc.CaseRevision} {
 		if strings.TrimSpace(field) == "" {
 			return integrityIdentity{}, false
 		}
 	}
-	return doc, true
+	return doc, generatedRunID.MatchString(doc.RunID)
 }
 
 type placedAsk struct {
@@ -92,8 +96,9 @@ type attachedRecommendation struct {
 	flagID           string
 	owner            string
 	abstain          bool
+	recommends       bool
 	integrity        string
-	shownAt          string
+	shownAt          time.Time
 	displaysToOthers int
 }
 
@@ -109,6 +114,8 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 				ID        string `json:"id"`
 				FlagID    string `json:"flag_id"`
 				Owner     string `json:"owner"`
+				Choice    string `json:"choice"`
+				Answer    string `json:"answer"`
 				Abstain   bool   `json:"abstain"`
 				Integrity string `json:"integrity"`
 			}
@@ -118,7 +125,10 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			if p.ID == "" || p.FlagID == "" || byID[p.ID] != nil {
 				return nil, ResponsesSummary{}, fmt.Errorf("event seq %d (%s): needs a flag_id and an id not used before", ev.Seq, ev.Type)
 			}
-			rec := &attachedRecommendation{flagID: p.FlagID, owner: p.Owner, abstain: p.Abstain, integrity: p.Integrity}
+			rec := &attachedRecommendation{
+				flagID: p.FlagID, owner: p.Owner, abstain: p.Abstain, integrity: p.Integrity,
+				recommends: strings.TrimSpace(p.Choice) != "" || strings.TrimSpace(p.Answer) != "",
+			}
 			byID[p.ID] = rec
 			if byFlag[p.FlagID] == nil {
 				flagOrder = append(flagOrder, p.FlagID)
@@ -139,8 +149,8 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 				summary.DisplaysUnplaced++
 			case rec.owner == "" || p.Recipient != rec.owner:
 				rec.displaysToOthers++
-			case rec.shownAt == "":
-				rec.shownAt = ev.At.UTC().Format(time.RFC3339Nano)
+			case rec.shownAt.IsZero() || ev.At.Before(rec.shownAt):
+				rec.shownAt = ev.At
 			}
 		}
 	}
@@ -165,6 +175,8 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			switch {
 			case rec.abstain:
 				summary.Abstained++
+			case !rec.recommends:
+				summary.NoChoiceOrAnswer++
 			case !readable:
 				summary.NoIntegrity++
 			case !placed:
@@ -174,7 +186,10 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			default:
 				row := responseRow{
 					Scope: doc.Scope, CaseID: doc.CaseID, CaseRevision: doc.CaseRevision,
-					RecommendationID: doc.RunID, State: responseSuperseded, ShownAt: rec.shownAt,
+					RecommendationID: doc.RunID, State: responseSuperseded,
+				}
+				if !rec.shownAt.IsZero() {
+					row.ShownAt = rec.shownAt.UTC().Format(time.RFC3339Nano)
 				}
 				if i == len(recs)-1 {
 					row.State = ask.state
@@ -208,46 +223,62 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 
 func checkResponsesOutputPath(path, casesDir string, otherOutputs ...string) error {
 	clean := filepath.Clean(path)
+	resolved, err := resolveComparablePath(clean)
+	if err != nil {
+		return fmt.Errorf("responses output path: %w", err)
+	}
+	overlaps, err := pathsOverlap(resolved, casesDir)
+	if err != nil {
+		return err
+	}
+	if overlaps {
+		return errors.New("responses output file must not be the cases directory, inside it or above it")
+	}
+	for _, other := range otherOutputs {
+		if trimBlank(other) == "" {
+			continue
+		}
+		overlaps, err := pathsOverlap(resolved, trimBlank(other))
+		if err != nil {
+			return err
+		}
+		if overlaps {
+			return errors.New("responses output file and another file of this run must be distinct paths, neither inside the other")
+		}
+	}
 	if info, err := os.Lstat(clean); err == nil {
 		if info.IsDir() {
 			return fmt.Errorf("responses output path %s is an existing directory", clean)
 		}
 		return fmt.Errorf("responses output file %s already exists", clean)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	resolved, err := resolveComparablePath(clean)
-	if err != nil {
-		return err
-	}
-	resolvedCases, err := resolveComparablePath(casesDir)
-	if err != nil {
-		return err
-	}
-	if resolved == resolvedCases || isStrictlyWithinDir(resolvedCases, resolved) {
-		return errors.New("responses output file must not be the cases directory or inside it")
-	}
-	for _, other := range otherOutputs {
-		if trimBlank(other) == "" {
-			continue
-		}
-		resolvedOther, err := resolveComparablePath(other)
-		if err != nil {
-			return err
-		}
-		if resolved == resolvedOther {
-			return errors.New("responses output file and the other output file must be distinct paths")
-		}
+		return fmt.Errorf("responses output path: %w", err)
 	}
 	return nil
 }
 
-func prepareResponses(ordered []Event, opts Options, dig digester, casesDir string, otherOutputs ...string) ([]byte, *ResponsesSummary, error) {
+func pathsOverlap(resolved, other string) (bool, error) {
+	resolvedOther, err := resolveComparablePath(other)
+	if err != nil {
+		return false, err
+	}
+	a, b := strings.ToLower(resolved), strings.ToLower(resolvedOther)
+	return a == b || isStrictlyWithinDir(a, b) || isStrictlyWithinDir(b, a), nil
+}
+
+func checkResponsesOutput(opts Options, casesDir string, otherOutputs ...string) error {
 	path := trimBlank(opts.ResponsesPath)
 	if path == "" {
+		return nil
+	}
+	return checkResponsesOutputPath(path, casesDir, otherOutputs...)
+}
+
+func prepareResponses(ordered []Event, opts Options, dig digester, casesDir string, otherOutputs ...string) ([]byte, *ResponsesSummary, error) {
+	if trimBlank(opts.ResponsesPath) == "" {
 		return nil, nil, nil
 	}
-	if err := checkResponsesOutputPath(path, casesDir, otherOutputs...); err != nil {
+	if err := checkResponsesOutput(opts, casesDir, otherOutputs...); err != nil {
 		return nil, nil, err
 	}
 	outcome, err := replayHistoryWithPending(ordered, opts.Redact, false, codeHostScope{}, dig)

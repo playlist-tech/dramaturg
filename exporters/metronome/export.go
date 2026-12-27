@@ -207,6 +207,9 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 	if err := checkEventsCacheOutputPaths(req.EventsCachePath, casesDir, decisionsPath); err != nil {
 		return Summary{}, err
 	}
+	if err := checkResponsesOutput(req.Options, casesDir, decisionsPath, req.EventsCachePath); err != nil {
+		return Summary{}, err
+	}
 	if trimBlank(req.Options.AskedSince) != "" {
 		if err := ValidateAskedSince(req.Options.AskedSince); err != nil {
 			return Summary{}, err
@@ -243,6 +246,9 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 		return Summary{}, err
 	}
 	if err := checkEventsCacheOutputPaths(req.EventsCachePath, casesDir, manifestPath); err != nil {
+		return Summary{}, err
+	}
+	if err := checkResponsesOutput(req.Options.Options, casesDir, manifestPath, req.EventsCachePath); err != nil {
 		return Summary{}, err
 	}
 	if trimBlank(req.Options.DecidedSince) != "" {

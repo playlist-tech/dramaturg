@@ -195,8 +195,9 @@ assessment runner's working directory.
 `dramaturg report --responses` needs a [host responses file](../../docs/responses.md): which
 recommendations the host displayed to the person they were prepared for. Add
 `--responses-out FILE` to either export to write it from the same event log. Without the
-flag nothing changes. The file must not exist, and it cannot be the cases directory, a file
-inside it or another output of the same run.
+flag nothing changes. The file must not exist. It cannot be, contain or sit inside the cases
+directory, another output of the same run or the events cache; the check ignores letter
+case and runs before any event is fetched.
 
 ```sh
 go run ./cmd/dramaturg-metronome-export \
@@ -212,9 +213,11 @@ answer. It covers every recommendation in the `--workstream` filter. `--asked-si
 - The scope, case and revision are the ones this exporter gives the ask the recommendation
   was attached to. The recommendation's `integrity` document must name the same three and a
   `run_id`, as an assessment attachment does. The `run_id` becomes the row's
-  `recommendation_id`, and the file sets `id_source` to `run_id`. Use the same `--redact`
+  `recommendation_id`, and the file sets `id_source` to `run_id`. The host stores the
+  integrity document as given, so only a `run_id` in the shape Dramaturg generates
+  (`run-` and 24 to 64 lowercase hexadecimal characters) is accepted. Use the same `--redact`
   and `--key-env` settings as the export the advice was prepared from, or nothing matches.
-- `shown_at` is the time of the first `render_receipt` for that recommendation, on any
+- `shown_at` is the earliest `render_receipt` time for that recommendation, on any
   surface, whose recipient is the owner the recommendation was prepared for. A display to
   anyone else is counted and never sets it. Neither does the workstream's recommendation
   mode or a delivered message.
@@ -232,7 +235,8 @@ are recommendations and displays the file leaves out:
 | Count | Left out because |
 | --- | --- |
 | `abstained` | the recommendation is an abstention |
-| `no_integrity` | the integrity document is missing, unreadable or lacks one of the four fields |
+| `no_choice_or_answer` | the event carries no choice, no answer and no abstention |
+| `no_integrity` | the integrity document is missing, unreadable, lacks one of the four fields or carries a `run_id` in another shape |
 | `identity_mismatch` | the integrity document names a different scope, case or revision |
 | `ask_not_exported` | this exporter builds no case for the ask, such as a plan dropped before a decision |
 | `repeated_run_id` | a later recommendation for the same ask carries the same `run_id` |

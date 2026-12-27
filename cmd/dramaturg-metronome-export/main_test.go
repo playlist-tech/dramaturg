@@ -902,7 +902,7 @@ func TestCLIEventsCacheSupportsIncrementalURLPollsAndRejectsInvalidCombinations(
 }
 
 func TestCLIResponsesOutWritesTheHostResponsesFileOnlyWhenAsked(t *testing.T) {
-	integrity := `{"scope":"acme","case_id":"ask-F1","case_revision":"seq-3","run_id":"run-one"}`
+	integrity := `{"scope":"acme","case_id":"ask-F1","case_revision":"seq-3","run_id":"run-7692c3ad3540bb803c020b3a"}`
 	events := []map[string]any{
 		{"seq": 1, "id": "E1", "type": "workstream_created", "at": "2026-02-15T08:00:00Z", "data": map[string]any{"workstream": "acme"}},
 		{"seq": 2, "id": "E2", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
@@ -945,7 +945,7 @@ func TestCLIResponsesOutWritesTheHostResponsesFileOnlyWhenAsked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"id_source": "run_id"`, `"recommendation_id": "run-one"`, `"state": "decided"`, `"shown_at": "2026-02-15T08:03:30Z"`} {
+	for _, want := range []string{`"id_source": "run_id"`, `"recommendation_id": "run-7692c3ad3540bb803c020b3a"`, `"state": "decided"`, `"shown_at": "2026-02-15T08:03:30Z"`} {
 		if !strings.Contains(string(written), want) {
 			t.Errorf("responses file lacks %s:\n%s", want, written)
 		}
@@ -963,5 +963,61 @@ func TestCLIResponsesOutWritesTheHostResponsesFileOnlyWhenAsked(t *testing.T) {
 	code = run([]string{"--events", eventsPath, "--cases-dir", filepath.Join(dir, "blank"), "--decisions-out", filepath.Join(dir, "blank.json"), "--responses-out", " "}, noEnv, &stdout, &stderr)
 	if code != 2 {
 		t.Errorf("a blank --responses-out exited %d, want usage", code)
+	}
+}
+
+func TestCLIRefusesAResponsesPathThatOverlapsTheEventsCacheBeforeFetching(t *testing.T) {
+	noNetwork := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("fetched events before refusing the paths: %s", r.URL.String())
+			return nil, nil
+		}),
+	}
+	lookup := func(key string) (string, bool) { return "token", key == "METRONOME_TOKEN" }
+
+	for name, paths := range map[string]func(dir string) (cache, responses string){
+		"the same path": func(dir string) (string, string) {
+			return filepath.Join(dir, "x.json"), filepath.Join(dir, "x.json")
+		},
+		"the same path in another letter case": func(dir string) (string, string) {
+			return filepath.Join(dir, "x.json"), filepath.Join(dir, "X.JSON")
+		},
+		"the same path through a linked directory": func(dir string) (string, string) {
+			if err := os.Mkdir(filepath.Join(dir, "real"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "link")); err != nil {
+				t.Skip(err)
+			}
+			return filepath.Join(dir, "real", "x.json"), filepath.Join(dir, "link", "x.json")
+		},
+		"the cache below the responses path": func(dir string) (string, string) {
+			return filepath.Join(dir, "r", "cache.json"), filepath.Join(dir, "r")
+		},
+	} {
+		for _, mode := range [][]string{{"--decisions-out", "decisions.json"}, {"--pending"}} {
+			t.Run(name+" "+mode[0], func(t *testing.T) {
+				dir := t.TempDir()
+				cache, responses := paths(dir)
+				args := []string{"--url", "https://metronome.example.com", "--redact", "--events-cache", cache, "--responses-out", responses, "--cases-dir", filepath.Join(dir, "cases")}
+				if mode[0] == "--decisions-out" {
+					args = append(args, mode[0], filepath.Join(dir, mode[1]))
+				} else {
+					args = append(args, mode[0])
+				}
+
+				var stdout, stderr bytes.Buffer
+				code := runWithClient(args, lookup, noNetwork, &stdout, &stderr)
+
+				if code != 1 || !strings.Contains(stderr.String(), "responses output") {
+					t.Fatalf("exit %d: %s", code, stderr.String())
+				}
+				for _, path := range []string{cache, responses, filepath.Join(dir, "cases")} {
+					if _, err := os.Lstat(path); err == nil {
+						t.Errorf("%s was written before the refusal", path)
+					}
+				}
+			})
+		}
 	}
 }

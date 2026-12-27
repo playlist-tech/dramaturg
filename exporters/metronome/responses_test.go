@@ -148,12 +148,12 @@ func exportResponses(t *testing.T, events []metronome.Event, opts metronome.Opti
 func TestResponsesAreShownOnlyByADisplayToTheOwnerTheyWerePreparedFor(t *testing.T) {
 	l := askedPlanAndQuestion(t)
 	asks := openAsks(t, l.events, metronome.Options{})
-	l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], "run-plan"))
-	l.recommend("2026-05-01T10:00:01Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-question"))
+	l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], "run-64879f7d6b960a01909762d9"))
+	l.recommend("2026-05-01T10:00:01Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
 	l.display("2026-05-01T10:05:00Z", "F1.r1", "F1", "board", otherViewer)
 	l.display("2026-05-01T10:06:00Z", "F2.r1", "F2", "board", otherViewer)
-	l.display("2026-05-01T10:07:00Z", "F1.r1", "F1", "notification", planOwner)
 	l.display("2026-05-01T10:08:00Z", "F1.r1", "F1", "inbox", planOwner)
+	l.display("2026-05-01T10:07:00Z", "F1.r1", "F1", "notification", planOwner)
 
 	for name, pending := range map[string]bool{"with open asks": true, "with decisions": false} {
 		t.Run(name, func(t *testing.T) {
@@ -163,10 +163,10 @@ func TestResponsesAreShownOnlyByADisplayToTheOwnerTheyWerePreparedFor(t *testing
 				t.Fatalf("got %+v", written)
 			}
 			plan, question := written.Responses[0], written.Responses[1]
-			if plan.RecommendationID != "run-plan" || plan.caseIdentity.CaseID != asks["F1"].CaseID || plan.State != "open" || plan.ShownAt != "2026-05-01T10:07:00Z" {
-				t.Errorf("plan row %+v; want the first display to the owner, on any surface", plan)
+			if plan.RecommendationID != "run-64879f7d6b960a01909762d9" || plan.caseIdentity.CaseID != asks["F1"].CaseID || plan.State != "open" || plan.ShownAt != "2026-05-01T10:07:00Z" {
+				t.Errorf("plan row %+v; want the earliest display to the owner, on any surface, whatever order the receipts were recorded in", plan)
 			}
-			if question.RecommendationID != "run-question" || question.State != "open" || question.ShownAt != "" {
+			if question.RecommendationID != "run-1f5087db919ced5c123c7f50" || question.State != "open" || question.ShownAt != "" {
 				t.Errorf("question row %+v; a display to someone else is not a display to the owner", question)
 			}
 			if plan.Response != nil || plan.RespondedAt != nil {
@@ -185,10 +185,10 @@ func TestResponsesAreShownOnlyByADisplayToTheOwnerTheyWerePreparedFor(t *testing
 func TestAReplacedRecommendationIsSupersededAndTheLatestFollowsTheAsk(t *testing.T) {
 	l := askedPlanAndQuestion(t)
 	asks := openAsks(t, l.events, metronome.Options{})
-	l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], "run-first"))
+	l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], "run-a7937b64b8caa58f03721bb6"))
 	l.display("2026-05-01T10:01:00Z", "F1.r1", "F1", "inbox", planOwner)
-	l.recommend("2026-05-01T10:02:00Z", "F1.r2", "F1", integrityFor(t, asks["F1"], "run-second"))
-	l.recommend("2026-05-01T10:03:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-question"))
+	l.recommend("2026-05-01T10:02:00Z", "F1.r2", "F1", integrityFor(t, asks["F1"], "run-16367aacb67a4a017c8da8ab"))
+	l.recommend("2026-05-01T10:03:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
 	l.add("plan_approved", "2026-05-01T11:00:00Z", map[string]any{"item_id": "I1", "revision": 3, "confirmed_tier": 3, "slice_ids": []string{"I1.1"}})
 	l.add("flag_resolved", "2026-05-01T11:00:01Z", map[string]any{"flag_id": "F1", "owner": planOwner, "answer": "approved", "resolution": "answered"})
 	l.add("flag_resolved", "2026-05-01T11:30:00Z", map[string]any{"flag_id": "F2", "resolution": "closed_without_answer"})
@@ -200,9 +200,9 @@ func TestAReplacedRecommendationIsSupersededAndTheLatestFollowsTheAsk(t *testing
 		got[r.RecommendationID] = r.State + " " + r.ShownAt
 	}
 	want := map[string]string{
-		"run-first":    "superseded 2026-05-01T10:01:00Z",
-		"run-second":   "decided ",
-		"run-question": "closed_without_decision ",
+		"run-a7937b64b8caa58f03721bb6": "superseded 2026-05-01T10:01:00Z",
+		"run-16367aacb67a4a017c8da8ab": "decided ",
+		"run-1f5087db919ced5c123c7f50": "closed_without_decision ",
 	}
 	for id, state := range want {
 		if got[id] != state {
@@ -217,7 +217,7 @@ func TestAReplacedRecommendationIsSupersededAndTheLatestFollowsTheAsk(t *testing
 func TestAnAskThatTimedOutClosedWithoutADecision(t *testing.T) {
 	l := askedPlanAndQuestion(t)
 	asks := openAsks(t, l.events, metronome.Options{})
-	l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-question"))
+	l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
 	l.add("flag_timed_out", "2026-05-02T10:00:00Z", map[string]any{"flag_id": "F2"})
 
 	written, _, _ := exportResponses(t, l.events, metronome.Options{}, true)
@@ -234,26 +234,34 @@ func TestRecommendationsThatCannotBePlacedAreCountedAndLeftOut(t *testing.T) {
 	elsewhere.CaseID = asks["F2"].CaseID
 	l.add("recommendation_attached", "2026-05-01T10:00:00Z", map[string]any{
 		"id": "F1.r1", "flag_id": "F1", "owner": planOwner, "abstain": true, "reason": "Not enough to go on.",
-		"advisor": "example-advisor", "integrity": integrityFor(t, asks["F1"], "run-abstained"),
+		"advisor": "example-advisor", "integrity": integrityFor(t, asks["F1"], "run-4c0714964838a2e06429a7ac"),
 	})
 	l.recommend("2026-05-01T10:01:00Z", "F1.r2", "F1", "")
 	l.recommend("2026-05-01T10:02:00Z", "F1.r3", "F1", `{"scope":"acme","case_id":"plan"}`)
-	l.recommend("2026-05-01T10:03:00Z", "F1.r4", "F1", integrityFor(t, elsewhere, "run-elsewhere"))
-	l.recommend("2026-05-01T10:04:00Z", "F9.r1", "F9", integrityFor(t, asks["F1"], "run-unknown-ask"))
-	l.recommend("2026-05-01T10:05:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-same"))
-	l.recommend("2026-05-01T10:06:00Z", "F2.r2", "F2", integrityFor(t, asks["F2"], "run-same"))
+	l.recommend("2026-05-01T10:03:00Z", "F1.r4", "F1", integrityFor(t, elsewhere, "run-7b1b763ee8f62eb88e4742a7"))
+	l.recommend("2026-05-01T10:03:10Z", "F1.r5", "F1", strings.Replace(integrityFor(t, asks["F1"], "RUNID"), "RUNID", "run-pat@example.com approve it", 1))
+	l.add("recommendation_attached", "2026-05-01T10:03:20Z", map[string]any{
+		"id": "F1.r6", "flag_id": "F1", "owner": planOwner, "reason": "Nothing recommended.",
+		"advisor": "example-advisor", "integrity": integrityFor(t, asks["F1"], "run-5fe15194f78b89a92ed5eadb"),
+	})
+	l.recommend("2026-05-01T10:04:00Z", "F9.r1", "F9", integrityFor(t, asks["F1"], "run-dcc8c7281ea5be253f88acc5"))
+	l.recommend("2026-05-01T10:05:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-0967115f2813a3541eaef77d"))
+	l.recommend("2026-05-01T10:06:00Z", "F2.r2", "F2", integrityFor(t, asks["F2"], "run-0967115f2813a3541eaef77d"))
 	l.display("2026-05-01T10:07:00Z", "F7.r1", "F7", "inbox", planOwner)
 	l.display("2026-05-01T10:08:00Z", "F2.r2", "F1", "inbox", planOwner)
 
-	written, summary, _ := exportResponses(t, l.events, metronome.Options{}, true)
+	written, summary, raw := exportResponses(t, l.events, metronome.Options{}, true)
 
 	want := metronome.ResponsesSummary{
-		Written: 1, Abstained: 1, NoIntegrity: 2, IdentityMismatch: 1, AskNotExported: 1, RepeatedRunID: 1, DisplaysUnplaced: 2,
+		Written: 1, Abstained: 1, NoChoiceOrAnswer: 1, NoIntegrity: 3, IdentityMismatch: 1, AskNotExported: 1, RepeatedRunID: 1, DisplaysUnplaced: 2,
+	}
+	if strings.Contains(raw, "example.com") {
+		t.Errorf("a run id that is not a generated one reached the file:\n%s", raw)
 	}
 	if *summary != want {
 		t.Errorf("summary %+v, want %+v", *summary, want)
 	}
-	if len(written.Responses) != 1 || written.Responses[0].RecommendationID != "run-same" || written.Responses[0].State != "open" || written.Responses[0].ShownAt != "" {
+	if len(written.Responses) != 1 || written.Responses[0].RecommendationID != "run-0967115f2813a3541eaef77d" || written.Responses[0].State != "open" || written.Responses[0].ShownAt != "" {
 		t.Errorf("rows %+v", written.Responses)
 	}
 }
@@ -261,10 +269,10 @@ func TestRecommendationsThatCannotBePlacedAreCountedAndLeftOut(t *testing.T) {
 func TestAnAbstentionThatReplacesARecommendationLeavesNoCurrentRow(t *testing.T) {
 	l := askedPlanAndQuestion(t)
 	asks := openAsks(t, l.events, metronome.Options{})
-	l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], "run-first"))
+	l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], "run-a7937b64b8caa58f03721bb6"))
 	l.add("recommendation_attached", "2026-05-01T10:01:00Z", map[string]any{
 		"id": "F1.r2", "flag_id": "F1", "owner": planOwner, "abstain": true, "reason": "The plan changed.",
-		"advisor": "example-advisor", "integrity": integrityFor(t, asks["F1"], "run-abstained"),
+		"advisor": "example-advisor", "integrity": integrityFor(t, asks["F1"], "run-4c0714964838a2e06429a7ac"),
 	})
 
 	written, summary, _ := exportResponses(t, l.events, metronome.Options{}, true)
@@ -287,14 +295,14 @@ func TestResponsesKeepToOneWorkstreamAndMatchRedactedCases(t *testing.T) {
 	})
 	opts := metronome.Options{Redact: true, Key: []byte("a-stable-key-for-this-test")}
 	asks := openAsks(t, l.events, opts)
-	l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["#2"], "run-kept"))
-	l.recommend("2026-05-01T10:01:00Z", "F3.r1", "F3", integrityFor(t, asks["#3"], "run-left-out"))
-	l.recommend("2026-05-01T10:02:00Z", "F8.r1", "F8", integrityFor(t, asks["#3"], "run-left-out-unknown-ask"))
+	l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["#2"], "run-79f076abdd19a752db7267bf"))
+	l.recommend("2026-05-01T10:01:00Z", "F3.r1", "F3", integrityFor(t, asks["#3"], "run-c9db44a210fca90e326642b4"))
+	l.recommend("2026-05-01T10:02:00Z", "F8.r1", "F8", integrityFor(t, asks["#3"], "run-aaadfe63a914c7faf5197bd5"))
 
 	opts.Workstream = "acme"
 	written, summary, raw := exportResponses(t, l.events, opts, true)
 
-	if len(written.Responses) != 1 || written.Responses[0].RecommendationID != "run-kept" || *summary != (metronome.ResponsesSummary{Written: 1}) {
+	if len(written.Responses) != 1 || written.Responses[0].RecommendationID != "run-79f076abdd19a752db7267bf" || *summary != (metronome.ResponsesSummary{Written: 1}) {
 		t.Errorf("rows %+v, summary %+v", written.Responses, *summary)
 	}
 	if strings.Contains(raw, "acme") || strings.Contains(raw, "F2") {
@@ -312,9 +320,12 @@ func TestResponsesAreNotWrittenOverOrBesideOtherOutputs(t *testing.T) {
 			}
 			return path
 		},
-		"inside the cases directory": func(dir string) string { return filepath.Join(dir, "cases", "responses.json") },
-		"the cases directory":        func(dir string) string { return filepath.Join(dir, "cases") },
-		"the decisions file":         func(dir string) string { return filepath.Join(dir, "decisions.json") },
+		"inside the cases directory":                func(dir string) string { return filepath.Join(dir, "cases", "responses.json") },
+		"the cases directory":                       func(dir string) string { return filepath.Join(dir, "cases") },
+		"above the cases directory":                 func(dir string) string { return dir },
+		"the decisions file":                        func(dir string) string { return filepath.Join(dir, "decisions.json") },
+		"the decisions file in another letter case": func(dir string) string { return filepath.Join(dir, "DECISIONS.json") },
+		"below the decisions file":                  func(dir string) string { return filepath.Join(dir, "decisions.json", "responses.json") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -330,6 +341,36 @@ func TestResponsesAreNotWrittenOverOrBesideOtherOutputs(t *testing.T) {
 			}
 			if kept, readErr := os.ReadFile(filepath.Join(dir, "kept.json")); readErr == nil && string(kept) != "keep" {
 				t.Errorf("the existing file was changed")
+			}
+		})
+	}
+}
+
+func TestResponsesAndTheOtherOutputsCannotContainEachOther(t *testing.T) {
+	l := askedPlanAndQuestion(t)
+	for name, paths := range map[string]func(dir string) (responses, cases, manifest string){
+		"cases below the responses file": func(dir string) (string, string, string) {
+			return filepath.Join(dir, "r"), filepath.Join(dir, "r", "cases"), filepath.Join(dir, "pending.json")
+		},
+		"the manifest below the responses file": func(dir string) (string, string, string) {
+			return filepath.Join(dir, "r"), filepath.Join(dir, "cases"), filepath.Join(dir, "r", "pending.json")
+		},
+		"the responses file below the manifest": func(dir string) (string, string, string) {
+			return filepath.Join(dir, "pending.json", "r"), filepath.Join(dir, "cases"), filepath.Join(dir, "pending.json")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			responses, cases, manifest := paths(dir)
+			opts := metronome.PendingOptions{Options: metronome.Options{ResponsesPath: responses}}
+
+			_, err := metronome.ExportPendingEvents(l.events, opts, cases, manifest)
+
+			if err == nil || !strings.Contains(err.Error(), "responses output") {
+				t.Fatalf("error %v", err)
+			}
+			if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+				t.Errorf("something was written before the refusal: %v", entries)
 			}
 		})
 	}
