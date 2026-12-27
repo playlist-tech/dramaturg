@@ -2,8 +2,10 @@ package backtest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
@@ -27,6 +29,14 @@ func comparison(candidate, reference string) format.Case {
 	}
 }
 
+func DecisionDigest(d decisions.Decision) string {
+	if d.Source != "human" || d.OptionID == "" {
+		return ""
+	}
+	b, _ := json.Marshal([]string{d.Scope, d.CaseID, d.CaseRevision, d.AskedPersonID, d.OptionID, d.DecidedAt.UTC().Format(time.RFC3339Nano)})
+	return record.Digest(b)
+}
+
 func initialResult(c format.Case, d decisions.Decision, err error) Result {
 	options := len(c.Options)
 	r := Result{
@@ -41,6 +51,7 @@ func initialResult(c format.Case, d decisions.Decision, err error) Result {
 		return r
 	}
 	r.Source, r.HumanWait, r.Outcome, r.ChosenOption = d.Source, d.HumanWait, d.Outcome, d.OptionID
+	r.DecisionDigest = DecisionDigest(d)
 	for _, h := range d.Holds {
 		r.Holds = append(r.Holds, Hold{Since: h.SinceRFC3339(), Until: h.UntilRFC3339()})
 	}
@@ -89,6 +100,7 @@ func (r *Result) score(ctx context.Context, c format.Case, d decisions.Decision,
 func (it item) matches(r Result) bool {
 	want := it.result
 	if r.SchemaVersion != want.SchemaVersion || r.InputDigest != want.InputDigest ||
+		(r.DecisionDigest != "" && r.DecisionDigest != want.DecisionDigest) ||
 		r.CaseID != want.CaseID || r.CaseRevision != want.CaseRevision || r.Scope != want.Scope ||
 		r.DecisionKind != want.DecisionKind || r.BlockerKey != want.BlockerKey ||
 		r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||

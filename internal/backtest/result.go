@@ -24,6 +24,7 @@ type Result struct {
 	PlaybookIDs    []string       `json:"playbook_ids,omitempty"`
 	PlaybookDigest string         `json:"playbook_digest,omitempty"`
 	InputDigest    string         `json:"input_digest"`
+	DecisionDigest string         `json:"decision_digest,omitempty"`
 	CaseID         string         `json:"case_id,omitempty"`
 	CaseRevision   string         `json:"case_revision,omitempty"`
 	Scope          string         `json:"scope,omitempty"`
