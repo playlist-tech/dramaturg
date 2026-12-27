@@ -159,6 +159,17 @@ explicit acceptance and decisions that happened to match.
 [Decision follow-up](docs/outcomes.md) shows how many decisions have linked adverse
 signals and how many still need observation.
 
+## Propose lessons from disagreements
+
+```sh
+dramaturg lessons --results DIR --decisions FILE [--min-cases N] [--out FILE]
+```
+
+`lessons` groups the decisions where a person chose differently from the advice into
+proposals, each with its supporting cases and the cases that contradict it. It writes no
+rule text and changes no playbook: a person reviews a proposal and writes the rule.
+See [proposed lessons](docs/lessons.md).
+
 ## Score advice given before a decision
 
 In a pilot, advice is recorded while a question is open and the person then decides.
