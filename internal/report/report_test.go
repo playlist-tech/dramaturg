@@ -552,8 +552,8 @@ func TestRecordedAdviceIsReportedApartFromReplays(t *testing.T) {
 	}
 	built := Build(results, nil, 1)
 	text := string(Markdown(built))
-	if !built.RecordedAdvice || !strings.HasPrefix(text, "# Recorded advice report\n\n3 cases. Each piece of advice was recorded before the person decided.") {
-		t.Fatalf("recorded advice is not named: %s", text)
+	if !built.RecordedAdvice || !strings.HasPrefix(text, "# Recorded advice report\n\n3 cases. Only advice recorded before the decision can be scored.") {
+		t.Fatalf("recorded advice cutoff missing: %s", text)
 	}
 	if !strings.Contains(text, "| `advice_after_decision` | 1 |") || !strings.Contains(text, "| `recipient_changed` | 1 |") {
 		t.Errorf("a recorded-advice failure lost its reason: %s", text)
