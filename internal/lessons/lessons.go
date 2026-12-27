@@ -84,7 +84,13 @@ func Build(results []backtest.Result, set decisions.Set, minCases int) (File, er
 	}
 	file := File{SchemaVersion: SchemaVersion, MinCases: minCases, Proposals: []Proposal{}}
 	groups := make(map[groupKey][]observed)
+	seen := make(map[decisionKey]bool)
 	for i, r := range results {
+		identity := decisionKey{r.Scope, r.CaseID, r.CaseRevision}
+		if seen[identity] {
+			return File{}, fmt.Errorf("case %q revision %q has more than one result; each decision can be counted once", r.CaseID, r.CaseRevision)
+		}
+		seen[identity] = true
 		switch {
 		case r.Counterfactual:
 			file.Skipped.Counterfactual++

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
+	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/lessons"
 )
@@ -149,9 +150,42 @@ func lessonReasons(t *testing.T) string {
 	return path
 }
 
+func bindLessonResults(t *testing.T, results, decided string) {
+	t.Helper()
+	source, err := os.Open(decided)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	set, err := decisions.Read(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"plan-101", "plan-102"} {
+		path := filepath.Join(results, id+".result.json")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result backtest.Result
+		if err := json.Unmarshal(data, &result); err != nil {
+			t.Fatal(err)
+		}
+		d, _ := set.Find("acme", id, "r1")
+		result.DecisionDigest = backtest.DecisionDigest(d)
+		if data, err = json.Marshal(result); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func draftedLesson(t *testing.T, runner string, extra ...string) (lessons.Proposal, string) {
 	t.Helper()
 	results, decided := lessonInputs(t)
+	bindLessonResults(t, results, decided)
 	var out, errOut bytes.Buffer
 	args := append([]string{"lessons", "--results", results, "--decisions", decided, "--runner", fakeRunner(t, runner), "--reasons", lessonReasons(t)}, extra...)
 	if code := run(args, &out, &errOut); code != 0 {
@@ -240,6 +274,85 @@ func TestLessonsDoesNotCallTheRunnerWhenTheOutFileAlreadyExists(t *testing.T) {
 	}
 	if kept, err := os.ReadFile(target); err != nil || string(kept) != "kept" {
 		t.Errorf("the existing file changed: %q (%v)", kept, err)
+	}
+}
+
+func TestLessonsKeepsRunRecordsApartFromItsInputsAndOutputBeforeCallingTheRunner(t *testing.T) {
+	for name, place := range map[string]func(t *testing.T, results, decided, reasons, out string) (flag string){
+		"the reasons file":   func(t *testing.T, _, _, reasons, _ string) string { return reasons },
+		"the decisions file": func(t *testing.T, _, decided, _, _ string) string { return decided },
+		"a result file": func(t *testing.T, results, _, _, _ string) string {
+			return filepath.Join(results, "plan-101.result.json")
+		},
+		"a new file among the results": func(t *testing.T, results, _, _, _ string) string {
+			return filepath.Join(results, "late.result.json")
+		},
+		"the output file": func(t *testing.T, _, _, _, out string) string { return out },
+		"a link to the decisions from the environment": func(t *testing.T, _, decided, _, _ string) string {
+			link := filepath.Join(t.TempDir(), "runs.jsonl")
+			if err := os.Link(decided, link); err != nil {
+				t.Skip(err)
+			}
+			t.Setenv("DRAMATURG_RECORD_FILE", link)
+			return ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			results, decided := lessonInputs(t)
+			reasons := lessonReasons(t)
+			dir := t.TempDir()
+			out, called := filepath.Join(dir, "proposals.json"), filepath.Join(dir, "called")
+			before := map[string][]byte{}
+			for _, path := range []string{decided, reasons, filepath.Join(results, "plan-101.result.json")} {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[path] = data
+			}
+			args := []string{"lessons", "--results", results, "--decisions", decided, "--reasons", reasons, "--out", out, "--runner", fakeRunner(t, "touch '"+called+"'")}
+			if flag := place(t, results, decided, reasons, out); flag != "" {
+				args = append(args, "--record", flag)
+			}
+			var stdout, errOut bytes.Buffer
+
+			code := run(args, &stdout, &errOut)
+
+			if code != 1 || !strings.Contains(errOut.String(), "kept apart") {
+				t.Errorf("exit %d, stderr %q", code, &errOut)
+			}
+			for _, path := range []string{called, out, filepath.Join(results, "late.result.json")} {
+				if _, err := os.Lstat(path); err == nil {
+					t.Errorf("%s exists after a refused run", filepath.Base(path))
+				}
+			}
+			for path, want := range before {
+				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+					t.Errorf("%s changed (%v)", filepath.Base(path), err)
+				}
+			}
+		})
+	}
+}
+
+func TestLessonsDoesNotSendUnboundResultsToTheRunner(t *testing.T) {
+	t.Setenv("DRAMATURG_TELEMETRY", "off")
+	results, decided := lessonInputs(t)
+	called := filepath.Join(t.TempDir(), "called")
+	var out, errOut bytes.Buffer
+
+	code := run([]string{"lessons", "--results", results, "--decisions", decided, "--runner", fakeRunner(t, "touch '"+called+"'")}, &out, &errOut)
+
+	file, err := lessons.Parse(out.Bytes())
+	if code != 0 || err != nil || len(file.Proposals) != 1 {
+		t.Fatalf("exit %d, %v\n%s%s", code, err, &out, &errOut)
+	}
+	p := file.Proposals[0]
+	if p.Draft == nil || p.Draft.Status != lessons.DraftFailed || p.Draft.Failure != lessons.FailureNotBound || p.ProposedText != "" {
+		t.Errorf("draft %+v, text %q", p.Draft, p.ProposedText)
+	}
+	if _, err := os.Stat(called); err == nil || !strings.Contains(errOut.String(), "--resume") {
+		t.Errorf("the runner was called (%v) or the fix was not named: %q", err == nil, &errOut)
 	}
 }
 

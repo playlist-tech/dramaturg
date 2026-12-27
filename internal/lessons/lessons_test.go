@@ -394,6 +394,16 @@ func TestAResultBoundToAnotherPersonsDecisionIsRefused(t *testing.T) {
 	}
 }
 
+func TestADecisionWithTwoResultsIsRefusedSoItCannotCountTwice(t *testing.T) {
+	results, set := history(t, past{id: "c1", person: "owner-a", chosen: "send_back", day: "02"})
+
+	file, err := Build(append(results, results[0]), set, 2)
+
+	if err == nil || !strings.Contains(err.Error(), `case "c1"`) || len(file.Proposals) != 0 {
+		t.Errorf("error %v, proposals %+v; want the repeated case refused by name", err, file.Proposals)
+	}
+}
+
 func TestBuildRefusesAMinimumBelowOne(t *testing.T) {
 	if _, err := Build(nil, decisions.Set{}, 0); err == nil {
 		t.Error("accepted a minimum of 0")

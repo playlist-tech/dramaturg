@@ -20,13 +20,16 @@ const (
 	DraftAbstained = "abstained"
 	DraftFailed    = "failed"
 
+	FailureNotBound = "decision_not_bound"
+
 	shownSupporting      = 12
 	shownCounterexamples = 8
 	shownRunes           = 600
 )
 
-const rubric = "A person repeatedly decided differently from the advice they were given on one kind of decision. " +
-	"Each supporting decision says what the advice recommended and why, what the person chose, and their stated reason when one was recorded. " +
+const rubric = "One person's decisions on one kind of question differed from what an adviser recommended for the same questions. " +
+	"The person may not have seen that advice, and there may be only one such decision. " +
+	"Each supporting decision says what the adviser recommended and why, what the person chose, and their stated reason when one was recorded. " +
 	"Each counterexample is a decision of the same kind where the same person chose otherwise. " +
 	"Answer with one or two sentences stating the preference these decisions show, specific enough to tell the supporting decisions from the counterexamples. " +
 	"Use only what the evidence says and cite the evidence you relied on. " +
@@ -147,6 +150,17 @@ func (s Sources) DraftCase(p Proposal) (format.Case, int, error) {
 	}
 	c.Revision = digest(seen...)
 	return c, stated, nil
+}
+
+func (s Sources) Bound(p Proposal) bool {
+	for _, refs := range [][]CaseRef{latest(p.Supporting, shownSupporting), latest(p.Counterexamples, shownCounterexamples)} {
+		for _, ref := range refs {
+			if s.results[decisionKey{p.Scope, ref.CaseID, ref.CaseRevision}].DecisionDigest == "" {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (p *Proposal) Drafted(advice format.Advice, runID string, stated int) {

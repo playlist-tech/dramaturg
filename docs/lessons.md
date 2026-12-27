@@ -57,7 +57,7 @@ in `below_minimum`. The default is 1.
 
 ```sh
 dramaturg lessons --results results --decisions decisions.json \
-  --runner ./my-runner --reasons reasons.json --out proposals.json
+  --runner /path/to/my-runner --reasons reasons.json --out proposals.json
 ```
 
 With `--runner`, the command asks the runner to state the preference behind each proposal.
@@ -67,6 +67,9 @@ for each of the 12 most recent supporting decisions and the 8 most recent counte
 Each item says what the advice recommended and why, what the person chose, and their
 stated reason when one was supplied. The runner's answer becomes the proposal's
 `proposed_text`.
+
+Give the runner as an absolute path or a command on `PATH`: it starts in a private working
+directory, as it does for a backtest.
 
 `--reasons FILE` supplies what the person said about a decision, in a
 [reasons file](../schemas/reasons.schema.json): one entry per `scope`, `case_id` and
@@ -83,7 +86,18 @@ Each proposal records how drafting went in `draft`:
 | --- | --- |
 | `drafted` | The runner stated a preference. It is in `proposed_text`. |
 | `abstained` | The runner found no consistent preference. There is no text. |
-| `failed` | The call failed or returned invalid advice. `failure` says how, and there is no text. |
+| `failed` | The call failed or returned invalid advice, or was never made. `failure` says how, and there is no text. |
+
+A proposal is only sent to the runner when every decision shown for it carries a
+`decision_digest`, which ties the result to the person asked and the time of the decision.
+Without it the command cannot tell that a decisions file was changed to name someone else,
+so the draft fails with `decision_not_bound` and no call is made. Results written before
+the digest existed gain it when the matching backtest is run again with `--resume`.
+
+Run records are kept apart from everything the command reads and writes. When the record
+file is the decisions file, the reasons file, the output or a file in the results
+directory, the command stops before any call. An existing `--out` file stops it the same
+way, and so does a decision that has more than one result.
 
 `stated_reasons` counts the shown decisions that had a stated reason, and `run_id` names
 the [run record](run-records.md) of the call. Each call appends one record with command

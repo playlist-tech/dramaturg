@@ -7,11 +7,15 @@ import (
 	"testing"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
+	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
 )
 
-func advised(results []backtest.Result) []backtest.Result {
+func advised(results []backtest.Result, set decisions.Set) []backtest.Result {
 	for i, r := range results {
+		if d, found := set.Find(r.Scope, r.CaseID, r.CaseRevision); found {
+			results[i].DecisionDigest = backtest.DecisionDigest(d)
+		}
 		advice := &format.Advice{Verdict: format.VerdictRecommend, Reason: "The checks passed for " + r.CaseID + "."}
 		switch {
 		case r.ChosenOption == "":
@@ -46,7 +50,7 @@ func reasonsFor(t *testing.T, stated map[string]string) Reasons {
 func drafting(t *testing.T, stated map[string]string, cases ...past) (Sources, File) {
 	t.Helper()
 	results, set := history(t, cases...)
-	results = advised(results)
+	results = advised(results, set)
 	file, err := Build(results, set, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -130,6 +134,30 @@ func TestTheDraftCaseShowsTheMostRecentDecisionsAndSaysHowManyThereWere(t *testi
 
 	if len(c.Evidence) != 12 || !strings.Contains(c.Evidence[0].Label, "2026-03-04") || !strings.Contains(c.Context, "15 supporting decisions were found and the most recent 12 are shown") {
 		t.Errorf("%d evidence items, first %q, context %q", len(c.Evidence), c.Evidence[0].Label, c.Context)
+	}
+}
+
+func TestAProposalIsOnlyBoundWhenEveryShownDecisionCarriesItsDigest(t *testing.T) {
+	cases := []past{
+		{id: "c1", person: "owner-a", chosen: "send_back", day: "02"},
+		{id: "c2", person: "owner-a", chosen: "approve", day: "03", agreed: true},
+	}
+	sources, file := drafting(t, nil, cases...)
+	if !sources.Bound(file.Proposals[0]) {
+		t.Fatal("a proposal whose results all carry a digest is not bound")
+	}
+	for _, unbound := range []string{"c1", "c2"} {
+		results, set := history(t, cases...)
+		results = advised(results, set)
+		for i := range results {
+			if results[i].CaseID == unbound {
+				results[i].DecisionDigest = ""
+			}
+		}
+
+		if NewSources(results, set, nil).Bound(file.Proposals[0]) {
+			t.Errorf("bound although the result for %s carries no digest", unbound)
+		}
 	}
 }
 
