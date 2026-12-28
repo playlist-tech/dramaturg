@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +177,7 @@ func TestOutcomesExportClassifiesSignalsHorizonsAndUnlinkedDecisionsAndJoinsRepo
 				Horizon:         "24h",
 				Written:         9,
 				Signals:         7,
+				InferredSignals: 7,
 				Unlinked:        1,
 				Unsettled:       1,
 			}
@@ -811,4 +813,557 @@ func TestOutcomesExportLinksHostPRReopenedAndRejectsSequenceGaps(t *testing.T) {
 			})
 		}
 	})
+}
+
+func makeOutcomeLink(kind, source, askID string, revision, resolutionSeq int64) map[string]any {
+	return map[string]any{
+		"kind": kind, "source": source,
+		"decision": map[string]any{"ask_id": askID, "revision": revision, "resolution_seq": resolutionSeq},
+	}
+}
+
+func addTrackedPlanApproval(l *eventLog, itemID, runID, flagID, propAt, appAt, repo string, tier int, decisions []map[string]any) (int64, int64) {
+	propData := map[string]any{
+		"item_id": itemID, "run_id": runID, "approver": planOwner,
+		"slices": []map[string]any{{"title": "Slice " + itemID, "repo": repo}},
+	}
+	if len(decisions) > 0 {
+		propData["decisions"] = decisions
+	}
+	l.add("plan_proposed", propAt, propData)
+	propSeq := int64(len(l.events))
+	l.add("flag_raised", propAt, map[string]any{
+		"flag_id": flagID, "subject": map[string]any{"kind": "item", "id": itemID},
+		"ask": "approve", "question": "Approve " + itemID + "?", "owner": planOwner,
+	})
+	l.add("flag_resolved", appAt, map[string]any{"flag_id": flagID, "answer": "plan approved", "resolution": "closed_without_answer"})
+	l.add("plan_approved", appAt, map[string]any{"item_id": itemID, "revision": propSeq, "confirmed_tier": tier, "slice_ids": []string{itemID + ".1"}})
+	return propSeq, int64(len(l.events))
+}
+
+func TestOutcomesExportAttributesHostAndHandLinksAndSuppressesItemFallback(t *testing.T) {
+	l := &eventLog{t: t}
+	l.add("workstream_created", "2026-06-01T07:00:00Z", map[string]any{"workstream": "acme"})
+
+	l.add("item_added", "2026-06-01T07:10:00Z", map[string]any{
+		"workstream": "acme", "item_id": "I_EARLIER", "title": "Two approvals where first rolls back", "owner": planOwner, "predicted_tier": 2,
+	})
+	p1Seq, a1Seq := addTrackedPlanApproval(l, "I_EARLIER", "R_E1", "F_PLAN1", "2026-06-01T07:15:00Z", "2026-06-01T07:20:00Z", "acme/service", 2,
+		[]map[string]any{{"question": "Format?", "options": []string{"CSV", "JSON"}, "assumed": "CSV"}})
+	l.add("plan_decided", "2026-06-01T07:25:00Z", map[string]any{
+		"item_id": "I_EARLIER", "revision": p1Seq,
+		"overrides":    []map[string]any{{"decision": 1, "answer": "JSON"}},
+		"changes":      []map[string]any{{"decision": 1, "previous": "CSV", "answer": "JSON"}},
+		"outcome_link": makeOutcomeLink("reversed", "host", "F_PLAN1", p1Seq, a1Seq),
+	})
+	d1Seq := int64(len(l.events))
+	l.add("plan_decided", "2026-06-01T07:26:00Z", map[string]any{
+		"item_id": "I_EARLIER", "revision": d1Seq,
+		"overrides":    []map[string]any{{"decision": 1, "answer": "CSV"}},
+		"changes":      []map[string]any{{"decision": 1, "previous": "JSON", "answer": "CSV"}},
+		"outcome_link": makeOutcomeLink("reversed", "host", "F_PLAN1", d1Seq, d1Seq),
+	})
+	l.add("amend_proposed", "2026-06-01T07:30:00Z", map[string]any{
+		"item_id": "I_EARLIER", "run_id": "R_E2", "approver": planOwner,
+		"slices": []map[string]any{{"replaces": 1, "title": "Export CSV v2", "repo": "acme/service"}},
+	})
+	p2Seq := int64(len(l.events))
+	l.add("flag_raised", "2026-06-01T07:30:01Z", map[string]any{
+		"flag_id": "F_AMEND1", "subject": map[string]any{"kind": "item", "id": "I_EARLIER"}, "ask": "approve", "question": "Approve amendment?", "owner": planOwner,
+	})
+	l.add("flag_resolved", "2026-06-01T07:35:00Z", map[string]any{"flag_id": "F_AMEND1", "answer": "amend approved", "resolution": "closed_without_answer"})
+	l.add("amend_approved", "2026-06-01T07:35:00Z", map[string]any{
+		"item_id": "I_EARLIER", "revision": p2Seq, "slice_ids": []string{"I_EARLIER.1"},
+		"outcome_link": makeOutcomeLink("reversed", "host", "F_PLAN1", p1Seq, a1Seq),
+	})
+	l.add("outcome_link_recorded", "2026-06-01T08:00:00Z", map[string]any{
+		"item_id": "I_EARLIER", "by": "operator-secret", "reason": "Confidential rollback note for initial slice",
+		"outcome_link": makeOutcomeLink("rolled_back", "hand", "F_PLAN1", p1Seq, a1Seq),
+	})
+	l.add("item_done", "2026-06-01T08:30:00Z", map[string]any{"item_id": "I_EARLIER"})
+
+	l.add("item_added", "2026-06-01T09:00:00Z", map[string]any{
+		"workstream": "acme", "item_id": "I_SIGNOFF", "title": "Signoff linked fix-forward and revert", "owner": planOwner, "predicted_tier": 2,
+	})
+	psSeq, _ := addTrackedPlanApproval(l, "I_SIGNOFF", "R_S1", "F_PLAN2", "2026-06-01T09:05:00Z", "2026-06-01T09:10:00Z", "acme/service", 2, nil)
+	l.add("criteria_revised", "2026-06-01T09:15:00Z", map[string]any{
+		"target": map[string]any{"kind": "item", "id": "I_SIGNOFF"}, "criteria": []string{"Health check passes"},
+	})
+	l.add("flag_raised", "2026-06-01T09:20:00Z", map[string]any{
+		"flag_id": "F_SIGN", "subject": map[string]any{"kind": "item", "id": "I_SIGNOFF"},
+		"ask": "verify", "criteria_revision": 1, "question": "Sign off release?", "owner": planOwner,
+	})
+	fSignRaisedSeq := int64(len(l.events))
+	l.add("flag_resolved", "2026-06-01T09:25:00Z", map[string]any{"flag_id": "F_SIGN", "owner": planOwner, "answer": "Signed off", "resolution": "answered"})
+	fSignResolvedSeq := int64(len(l.events))
+	l.add("flag_raised", "2026-06-01T09:40:00Z", map[string]any{
+		"flag_id": "F_RFAIL", "subject": map[string]any{"kind": "item", "id": "I_SIGNOFF"}, "ask": "decide", "question": "Release failed; next step?", "owner": planOwner,
+	})
+	fRfailRaisedSeq := int64(len(l.events))
+	l.add("flag_resolved", "2026-06-01T09:45:00Z", map[string]any{"flag_id": "F_RFAIL", "owner": planOwner, "answer": "fix_forward", "resolution": "answered"})
+	l.add("release_fix_forward", "2026-06-01T09:46:00Z", map[string]any{
+		"item_id": "I_SIGNOFF", "flag_id": "F_RFAIL", "reason": "Health check regressed",
+		"outcome_link": makeOutcomeLink("fixed_forward", "host", "F_SIGN", 1, fSignResolvedSeq),
+	})
+	l.add("flag_raised", "2026-06-01T10:00:00Z", map[string]any{
+		"flag_id": "F_DFAIL", "subject": map[string]any{"kind": "item", "id": "I_SIGNOFF"}, "ask": "decide", "question": "Deploy failed; next step?", "owner": planOwner,
+	})
+	fDfailRaisedSeq := int64(len(l.events))
+	l.add("flag_resolved", "2026-06-01T10:05:00Z", map[string]any{"flag_id": "F_DFAIL", "owner": planOwner, "answer": "revert", "resolution": "answered"})
+	l.add("deploy_revert", "2026-06-01T10:06:00Z", map[string]any{
+		"item_id": "I_SIGNOFF", "flag_id": "F_DFAIL", "reason": "Revert canary",
+		"outcome_link": makeOutcomeLink("reverted", "host", "F_SIGN", 1, fSignResolvedSeq),
+	})
+	l.add("release_done", "2026-06-01T10:30:00Z", map[string]any{"item_id": "I_SIGNOFF"})
+
+	l.add("item_added", "2026-06-01T11:00:00Z", map[string]any{
+		"workstream": "acme", "item_id": "I_AUTO", "title": "Auto-approved plan sent back", "owner": planOwner, "predicted_tier": 1,
+	})
+	paSeq, aaSeq := addTrackedPlanApproval(l, "I_AUTO", "R_A1", "F_AUTO", "2026-06-01T11:05:00Z", "2026-06-01T11:05:02Z", "acme/service", 1, nil)
+	l.add("flag_raised", "2026-06-01T11:05:03Z", map[string]any{
+		"flag_id": "F_NOTICE", "subject": map[string]any{"kind": "item", "id": "I_AUTO"}, "ask": "verify", "question": "Auto-approved notice", "owner": planOwner,
+	})
+	l.add("plan_auto_approved", "2026-06-01T11:05:03Z", map[string]any{"item_id": "I_AUTO", "notice_id": "F_NOTICE"})
+	l.add("plan_sent_back", "2026-06-01T12:00:00Z", map[string]any{
+		"item_id": "I_AUTO", "reason": "Send auto plan back", "slice_ids": []string{"I_AUTO.1"},
+		"outcome_link": makeOutcomeLink("reopened", "host", "F_AUTO", paSeq, aaSeq),
+	})
+
+	l.add("item_added", "2026-06-01T12:30:00Z", map[string]any{
+		"workstream": "acme", "item_id": "I_MIX", "title": "Inferred PR reopen plus unmatched links", "owner": planOwner, "predicted_tier": 2,
+	})
+	pmSeq, amSeq := addTrackedPlanApproval(l, "I_MIX", "R_M1", "F_MIX", "2026-06-01T12:35:00Z", "2026-06-01T12:40:00Z", "acme/service", 2, nil)
+	l.add("pr_opened", "2026-06-01T12:50:00Z", map[string]any{"slice_id": "I_MIX.1", "repo": "acme/service", "number": 77, "head_sha": "abcdef7"})
+	l.add("pr_reopened", "2026-06-01T13:00:00Z", map[string]any{"pr": "acme/service#77"})
+	l.add("outcome_link_recorded", "2026-06-01T13:10:00Z", map[string]any{
+		"item_id": "I_MIX", "by": "pat-recorder", "reason": "Private reason on missing ask",
+		"outcome_link": makeOutcomeLink("reopened", "hand", "F_MISSING", 99, 100),
+	})
+	l.add("outcome_link_recorded", "2026-06-01T13:11:00Z", map[string]any{
+		"item_id": "I_MIX", "by": "pat-recorder", "reason": "Private reason on wrong signoff revision",
+		"outcome_link": makeOutcomeLink("reverted", "hand", "F_SIGN", 999, fSignResolvedSeq),
+	})
+	l.add("outcome_link_recorded", "2026-06-01T13:11:30Z", map[string]any{
+		"item_id": "I_MIX", "by": "pat-recorder", "reason": "Private reason on zero resolution_seq",
+		"outcome_link": makeOutcomeLink("reverted", "hand", "F_MIX", pmSeq, 0),
+	})
+	l.add("outcome_link_recorded", "2026-06-01T13:12:00Z", map[string]any{
+		"item_id": "I_MIX", "by": "pat-recorder", "reason": "Private reason on future kind",
+		"outcome_link": makeOutcomeLink("future_kind", "hand", "F_MIX", pmSeq, amSeq),
+	})
+	l.add("item_done", "2026-06-03T12:00:00Z", map[string]any{"item_id": "I_MIX"})
+
+	for mode, redact := range map[string]bool{"plain": false, "redacted": true} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			casesDir := filepath.Join(root, "cases")
+			decPath := filepath.Join(root, "decisions.json")
+			outPath := filepath.Join(root, "outcomes.json")
+
+			summary, err := metronome.ExportEvents(l.events, metronome.Options{
+				Redact:          redact,
+				Key:             []byte("outcome-links-key"),
+				OutcomesPath:    outPath,
+				OutcomesHorizon: "24h",
+			}, casesDir, decPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			wantSummary := metronome.OutcomesSummary{
+				ObservedThrough:   "2026-06-03T12:00:00Z",
+				Horizon:           "24h",
+				Written:           8,
+				Signals:           5,
+				HostLinkSignals:   3,
+				HandLinkSignals:   1,
+				InferredSignals:   1,
+				ReversedLinks:     2,
+				LinksNotExported:  4,
+				LinksUnrecognized: 1,
+			}
+			if summary.Outcomes == nil || *summary.Outcomes != wantSummary {
+				t.Fatalf("summary.Outcomes = %+v, want %+v", summary.Outcomes, wantSummary)
+			}
+
+			rawOutcomes, err := os.ReadFile(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawSummary, err := json.Marshal(summary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, forbidden := range []string{
+				planOwner,
+				"operator-secret",
+				"pat-recorder",
+				"Confidential rollback note",
+				"Private reason",
+				"Health check regressed",
+				"Revert canary",
+			} {
+				if strings.Contains(string(rawOutcomes), forbidden) {
+					t.Fatalf("outcomes.json leaked %q:\n%s", forbidden, rawOutcomes)
+				}
+				if strings.Contains(string(rawSummary), forbidden) {
+					t.Fatalf("summary leaked %q:\n%s", forbidden, rawSummary)
+				}
+			}
+
+			if !redact {
+				type sigRow struct {
+					Kind       string `json:"kind"`
+					ObservedAt string `json:"observed_at"`
+				}
+				var doc struct {
+					Decisions []struct {
+						CaseID       string   `json:"case_id"`
+						CaseRevision string   `json:"case_revision"`
+						Signals      []sigRow `json:"signals"`
+					} `json:"decisions"`
+				}
+				if err := json.Unmarshal(rawOutcomes, &doc); err != nil {
+					t.Fatal(err)
+				}
+				byKey := map[string][]sigRow{}
+				for _, d := range doc.Decisions {
+					byKey[d.CaseID+"@"+d.CaseRevision] = d.Signals
+				}
+
+				firstApprovalKey := "plan-I_EARLIER@seq-" + itoa64(p1Seq)
+				laterAmendKey := "amend-I_EARLIER@seq-" + itoa64(p2Seq)
+				if got := byKey[firstApprovalKey]; len(got) != 1 || got[0] != (sigRow{Kind: "rolled_back", ObservedAt: "2026-06-01T08:00:00Z"}) {
+					t.Fatalf("%s signals = %+v, want single rolled_back", firstApprovalKey, got)
+				}
+				if got, ok := byKey[laterAmendKey]; !ok || len(got) != 0 {
+					t.Fatalf("%s signals = %+v (present=%t), want present with 0 signals", laterAmendKey, got, ok)
+				}
+
+				signoffPlanKey := "plan-I_SIGNOFF@seq-" + itoa64(psSeq)
+				signoffAskKey := "ask-F_SIGN@seq-" + itoa64(fSignRaisedSeq)
+				rfailKey := "ask-F_RFAIL@seq-" + itoa64(fRfailRaisedSeq)
+				dfailKey := "ask-F_DFAIL@seq-" + itoa64(fDfailRaisedSeq)
+				if got, ok := byKey[signoffPlanKey]; !ok || len(got) != 0 {
+					t.Fatalf("%s signals = %+v (present=%t), want 0 signals (no item fallback on linked events)", signoffPlanKey, got, ok)
+				}
+				if got, ok := byKey[rfailKey]; !ok || len(got) != 0 {
+					t.Fatalf("%s signals = %+v (present=%t), want 0 signals", rfailKey, got, ok)
+				}
+				if got, ok := byKey[dfailKey]; !ok || len(got) != 0 {
+					t.Fatalf("%s signals = %+v (present=%t), want 0 signals", dfailKey, got, ok)
+				}
+				wantSignoffSigs := []sigRow{
+					{Kind: "reopened", ObservedAt: "2026-06-01T09:46:00Z"},
+					{Kind: "reverted", ObservedAt: "2026-06-01T10:06:00Z"},
+				}
+				if got := byKey[signoffAskKey]; len(got) != 2 || got[0] != wantSignoffSigs[0] || got[1] != wantSignoffSigs[1] {
+					t.Fatalf("%s signals = %+v, want %+v", signoffAskKey, got, wantSignoffSigs)
+				}
+
+				autoKey := "plan-I_AUTO@seq-" + itoa64(paSeq)
+				if got := byKey[autoKey]; len(got) != 1 || got[0] != (sigRow{Kind: "reopened", ObservedAt: "2026-06-01T12:00:00Z"}) {
+					t.Fatalf("%s signals = %+v, want single reopened", autoKey, got)
+				}
+
+				mixKey := "plan-I_MIX@seq-" + itoa64(pmSeq)
+				if got := byKey[mixKey]; len(got) != 1 || got[0] != (sigRow{Kind: "reopened", ObservedAt: "2026-06-01T13:00:00Z"}) {
+					t.Fatalf("%s signals = %+v, want single inferred reopened", mixKey, got)
+				}
+			}
+
+			baseDir := t.TempDir()
+			if _, err := metronome.ExportEvents(l.events, metronome.Options{
+				Redact: redact,
+				Key:    []byte("outcome-links-key"),
+			}, filepath.Join(baseDir, "cases"), filepath.Join(baseDir, "decisions.json")); err != nil {
+				t.Fatal(err)
+			}
+			decWith, _ := os.ReadFile(decPath)
+			decWithout, _ := os.ReadFile(filepath.Join(baseDir, "decisions.json"))
+			if string(decWith) != string(decWithout) {
+				t.Fatalf("decisions.json differed when --outcomes-out was enabled")
+			}
+
+			if _, err := report.ReadOutcomes(outPath); err != nil {
+				t.Fatalf("ReadOutcomes failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestOutcomeLinksRespectWorkstreamCohortCutoffsHorizonAndInvalidPayloads(t *testing.T) {
+	link := makeOutcomeLink
+
+	t.Run("workstream and decided-since cohort filtering do not fall back to unrelated decisions", func(t *testing.T) {
+		l := &eventLog{t: t}
+		l.add("workstream_created", "2026-06-01T07:00:00Z", map[string]any{"workstream": "acme"})
+		l.add("workstream_created", "2026-06-01T07:01:00Z", map[string]any{"workstream": "other"})
+		l.add("item_added", "2026-06-01T07:10:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "title": "Pre-cutoff signoff then in-cohort ask", "owner": planOwner})
+		l.add("flag_raised", "2026-06-01T07:15:00Z", map[string]any{"flag_id": "F_OLD_SIGN", "subject": map[string]any{"kind": "item", "id": "I1"}, "ask": "verify", "question": "Old signoff?", "owner": planOwner})
+		l.add("flag_resolved", "2026-06-01T07:20:00Z", map[string]any{"flag_id": "F_OLD_SIGN", "owner": planOwner, "answer": "Signed off", "resolution": "answered"})
+		oldSignResolvedSeq := int64(len(l.events))
+
+		l.add("flag_raised", "2026-06-01T09:00:00Z", map[string]any{"flag_id": "F_IN_COHORT", "subject": map[string]any{"kind": "item", "id": "I1"}, "ask": "answer", "question": "In-cohort question?", "owner": planOwner})
+		l.add("flag_resolved", "2026-06-01T09:05:00Z", map[string]any{"flag_id": "F_IN_COHORT", "owner": planOwner, "answer": "Proceed", "resolution": "answered"})
+		l.add("deploy_fix_forward", "2026-06-01T09:10:00Z", map[string]any{"item_id": "I1", "flag_id": "F_OTHER_FAIL", "outcome_link": link("fixed_forward", "host", "F_OLD_SIGN", 0, oldSignResolvedSeq)})
+		l.add("item_done", "2026-06-03T09:00:00Z", map[string]any{"item_id": "I1"})
+
+		l.add("item_added", "2026-06-01T09:15:00Z", map[string]any{"workstream": "other", "item_id": "I2", "title": "Other workstream item", "owner": planOwner})
+		otherPropSeq, otherAppSeq := addTrackedPlanApproval(l, "I2", "RO1", "F_OTHER", "2026-06-01T09:16:00Z", "2026-06-01T09:17:00Z", "acme/other", 1, nil)
+		l.add("plan_sent_back", "2026-06-01T09:20:00Z", map[string]any{"item_id": "I2", "reason": "Other workstream send-back", "outcome_link": link("reopened", "host", "F_OTHER", otherPropSeq, otherAppSeq)})
+		l.add("outcome_link_recorded", "2026-06-01T09:21:00Z", map[string]any{"item_id": "I2", "by": "pat", "reason": "Other workstream unmatched link", "outcome_link": link("rolled_back", "hand", "F_OTHER", 999, 999)})
+
+		dir := t.TempDir()
+		summary, err := metronome.ExportEvents(l.events, metronome.Options{
+			Workstream: "acme", DecidedSince: "2026-06-01T08:30:00Z", OutcomesPath: filepath.Join(dir, "outcomes.json"), OutcomesHorizon: "24h",
+		}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := metronome.OutcomesSummary{ObservedThrough: "2026-06-03T09:00:00Z", Horizon: "24h", Written: 1, LinksNotExported: 1}
+		if summary.Outcomes == nil || *summary.Outcomes != want {
+			t.Fatalf("summary.Outcomes = %+v, want %+v", summary.Outcomes, want)
+		}
+	})
+
+	t.Run("late hand link on unsettled item stays unsettled and pre-decision skew is omitted", func(t *testing.T) {
+		l := &eventLog{t: t}
+		l.add("workstream_created", "2026-06-01T08:00:00Z", map[string]any{"workstream": "acme"})
+		l.add("item_added", "2026-06-01T08:01:00Z", map[string]any{"workstream": "acme", "item_id": "I_UNSET", "title": "Unsettled late hand link", "owner": planOwner})
+		puSeq, auSeq := addTrackedPlanApproval(l, "I_UNSET", "RU1", "F_UNSET", "2026-06-01T08:02:00Z", "2026-06-01T09:00:00Z", "acme/demo", 2, nil)
+		l.add("outcome_link_recorded", "2026-06-02T10:00:00Z", map[string]any{"item_id": "I_UNSET", "by": "pat", "reason": "Rolled back after 25h", "outcome_link": link("rolled_back", "hand", "F_UNSET", puSeq, auSeq)})
+
+		l.add("item_added", "2026-06-01T10:00:00Z", map[string]any{"workstream": "acme", "item_id": "I_SKEW", "title": "Skewed hand link", "owner": planOwner})
+		pskSeq, askSeq := addTrackedPlanApproval(l, "I_SKEW", "RSK1", "F_SKEW", "2026-06-01T10:01:00Z", "2026-06-01T10:05:00Z", "acme/demo", 2, nil)
+		l.add("outcome_link_recorded", "2026-06-01T10:04:59Z", map[string]any{"item_id": "I_SKEW", "by": "pat", "reason": "Clock skew", "outcome_link": link("reverted", "hand", "F_SKEW", pskSeq, askSeq)})
+		l.add("item_done", "2026-06-03T00:00:00Z", map[string]any{"item_id": "I_SKEW"})
+
+		dir := t.TempDir()
+		summary, err := metronome.ExportEvents(l.events, metronome.Options{
+			OutcomesPath: filepath.Join(dir, "outcomes.json"), OutcomesHorizon: "24h",
+		}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := metronome.OutcomesSummary{ObservedThrough: "2026-06-03T00:00:00Z", Horizon: "24h", Unsettled: 1, TimestampSkew: 1}
+		if summary.Outcomes == nil || *summary.Outcomes != want {
+			t.Fatalf("summary.Outcomes = %+v, want %+v", summary.Outcomes, want)
+		}
+	})
+
+	t.Run("malformed outcome_link payload fails closed before writing files", func(t *testing.T) {
+		l := &eventLog{t: t}
+		l.add("workstream_created", "2026-06-01T08:00:00Z", map[string]any{"workstream": "acme"})
+		l.add("item_added", "2026-06-01T08:01:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "title": "Bad link", "owner": planOwner})
+		l.add("plan_sent_back", "2026-06-01T08:05:00Z", map[string]any{"item_id": "I1", "reason": "Send back", "outcome_link": "not-an-object"})
+		dir := t.TempDir()
+		if _, err := metronome.ExportEvents(l.events, metronome.Options{
+			OutcomesPath: filepath.Join(dir, "outcomes.json"), OutcomesHorizon: "24h",
+		}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json")); err == nil {
+			t.Fatal("expected error for malformed outcome_link payload")
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Fatalf("files written before malformed outcome_link error: %v", entries)
+		}
+	})
+
+	t.Run("cross-item or cross-workstream link cannot attach a signal to another item decision", func(t *testing.T) {
+		l := &eventLog{t: t}
+		l.add("workstream_created", "2026-06-01T08:00:00Z", map[string]any{"workstream": "acme"})
+		l.add("workstream_created", "2026-06-01T08:00:01Z", map[string]any{"workstream": "other"})
+		l.add("item_added", "2026-06-01T08:01:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "title": "Target item", "owner": planOwner})
+		p1Seq, a1Seq := addTrackedPlanApproval(l, "I1", "R1", "F1", "2026-06-01T08:02:00Z", "2026-06-01T08:03:00Z", "acme/demo", 1, nil)
+		l.add("item_done", "2026-06-03T08:00:00Z", map[string]any{"item_id": "I1"})
+
+		l.add("item_added", "2026-06-01T08:10:00Z", map[string]any{"workstream": "other", "item_id": "I_OTHER", "title": "Other workstream", "owner": planOwner})
+		l.add("outcome_link_recorded", "2026-06-01T09:00:00Z", map[string]any{"item_id": "I_OTHER", "by": "pat", "reason": "Cross-workstream spoof attempt", "outcome_link": link("rolled_back", "hand", "F1", p1Seq, a1Seq)})
+		l.add("item_added", "2026-06-01T08:11:00Z", map[string]any{"workstream": "acme", "item_id": "I_SIBLING", "title": "Same workstream other item", "owner": planOwner})
+		l.add("outcome_link_recorded", "2026-06-01T09:01:00Z", map[string]any{"item_id": "I_SIBLING", "by": "pat", "reason": "Cross-item spoof attempt", "outcome_link": link("reverted", "hand", "F1", p1Seq, a1Seq)})
+
+		dir := t.TempDir()
+		summary, err := metronome.ExportEvents(l.events, metronome.Options{
+			OutcomesPath: filepath.Join(dir, "outcomes.json"), OutcomesHorizon: "24h",
+		}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := metronome.OutcomesSummary{ObservedThrough: "2026-06-03T08:00:00Z", Horizon: "24h", Written: 1, LinksNotExported: 2}
+		if summary.Outcomes == nil || *summary.Outcomes != want {
+			t.Fatalf("summary.Outcomes = %+v, want %+v", summary.Outcomes, want)
+		}
+	})
+
+	t.Run("in-window reversal without adverse signal is omitted while adverse or post-horizon reversal follow horizon rules", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			amendAt         string
+			rollbackAt      string
+			wantWritten     int
+			wantHandSig     int
+			wantRevLinks    int
+			wantRevDecs     int
+			wantPlanPresent bool
+			wantPlanFinding string
+		}{
+			{
+				name: "in-window amend reversal at +1h omits superseded plan", amendAt: "2026-06-01T10:00:00Z",
+				wantWritten: 1, wantRevLinks: 1, wantRevDecs: 1, wantPlanPresent: false, wantPlanFinding: delegation.FindingNotEnough,
+			},
+			{
+				name: "exact +24h boundary amend reversal omits superseded plan", amendAt: "2026-06-02T09:00:00Z",
+				wantWritten: 1, wantRevLinks: 1, wantRevDecs: 1, wantPlanPresent: false, wantPlanFinding: delegation.FindingNotEnough,
+			},
+			{
+				name: "in-window amend reversal with adverse rollback writes adverse", amendAt: "2026-06-01T10:00:00Z", rollbackAt: "2026-06-01T11:00:00Z",
+				wantWritten: 2, wantHandSig: 1, wantRevLinks: 1, wantRevDecs: 0, wantPlanPresent: true, wantPlanFinding: delegation.FindingNotEnough,
+			},
+			{
+				name: "post-horizon amend reversal at +25h leaves 24h window clean", amendAt: "2026-06-02T10:00:00Z",
+				wantWritten: 2, wantRevLinks: 1, wantRevDecs: 0, wantPlanPresent: true, wantPlanFinding: delegation.FindingSupports,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := &eventLog{t: t}
+				l.add("workstream_created", "2026-06-01T08:00:00Z", map[string]any{"workstream": "acme"})
+				l.add("item_added", "2026-06-01T08:01:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "title": "Amended plan", "owner": planOwner})
+				l.add("plan_proposed", "2026-06-01T08:05:00Z", map[string]any{
+					"item_id": "I1", "run_id": "R1", "approver": planOwner, "slices": []map[string]any{{"title": "V1", "repo": "acme/demo"}},
+				})
+				p1Seq := int64(len(l.events))
+				l.add("flag_raised", "2026-06-01T08:05:01Z", map[string]any{
+					"flag_id": "F1", "subject": map[string]any{"kind": "item", "id": "I1"}, "ask": "approve", "question": "Approve V1?", "owner": planOwner,
+				})
+				l.add("flag_resolved", "2026-06-01T09:00:00Z", map[string]any{"flag_id": "F1", "answer": "plan approved", "resolution": "closed_without_answer"})
+				l.add("plan_approved", "2026-06-01T09:00:00Z", map[string]any{"item_id": "I1", "revision": p1Seq, "confirmed_tier": 1, "slice_ids": []string{"I1.1"}})
+				a1Seq := int64(len(l.events))
+
+				l.add("amend_proposed", tc.amendAt, map[string]any{
+					"item_id": "I1", "run_id": "R2", "approver": planOwner, "slices": []map[string]any{{"replaces": 1, "title": "V2", "repo": "acme/demo"}},
+				})
+				p2Seq := int64(len(l.events))
+				l.add("flag_raised", tc.amendAt, map[string]any{
+					"flag_id": "F2", "subject": map[string]any{"kind": "item", "id": "I1"}, "ask": "approve", "question": "Approve V2?", "owner": planOwner,
+				})
+				l.add("flag_resolved", tc.amendAt, map[string]any{"flag_id": "F2", "answer": "amend approved", "resolution": "closed_without_answer"})
+				l.add("amend_approved", tc.amendAt, map[string]any{
+					"item_id": "I1", "revision": p2Seq, "slice_ids": []string{"I1.1"},
+					"outcome_link": link("reversed", "host", "F1", p1Seq, a1Seq),
+				})
+				if tc.rollbackAt != "" {
+					l.add("outcome_link_recorded", tc.rollbackAt, map[string]any{
+						"item_id": "I1", "by": "pat", "reason": "Rollback V1",
+						"outcome_link": link("rolled_back", "hand", "F1", p1Seq, a1Seq),
+					})
+				}
+				l.add("item_done", "2026-06-04T12:00:00Z", map[string]any{"item_id": "I1"})
+
+				root := t.TempDir()
+				casesDir, decPath, outPath := filepath.Join(root, "cases"), filepath.Join(root, "decisions.json"), filepath.Join(root, "outcomes.json")
+				sum, err := metronome.ExportEvents(l.events, metronome.Options{
+					Key: []byte("rev-key"), OutcomesPath: outPath, OutcomesHorizon: "24h",
+				}, casesDir, decPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantSum := metronome.OutcomesSummary{
+					ObservedThrough: "2026-06-04T12:00:00Z", Horizon: "24h",
+					Written: tc.wantWritten, Signals: tc.wantHandSig, HandLinkSignals: tc.wantHandSig,
+					ReversedLinks: tc.wantRevLinks, ReversedDecisions: tc.wantRevDecs,
+				}
+				if sum.Outcomes == nil || *sum.Outcomes != wantSum {
+					t.Fatalf("sum.Outcomes = %+v, want %+v", sum.Outcomes, wantSum)
+				}
+				rawOut, _ := os.ReadFile(outPath)
+				if strings.Contains(string(rawOut), `"case_id": "plan-I1"`) != tc.wantPlanPresent {
+					t.Fatalf("plan-I1 presence mismatch in:\n%s", rawOut)
+				}
+				if !strings.Contains(string(rawOut), `"case_id": "amend-I1"`) {
+					t.Fatalf("replacement amend-I1 should remain clean in:\n%s", rawOut)
+				}
+
+				resDir := filepath.Join(root, "results")
+				if _, err := backtest.Run(context.Background(), backtest.Config{
+					CasesDir: casesDir, DecisionsFile: decPath, OutDir: resDir,
+					Recorded: func(c format.Case) []backtest.Recorded {
+						return []backtest.Recorded{{
+							Advice: format.Advice{
+								SchemaVersion: format.SchemaVersionV1, ID: "adv-" + c.ID, CaseID: c.ID, CaseRevision: c.Revision,
+								Verdict: format.VerdictRecommend, RecommendedOption: "approve", Reason: "Proceed.", Confidence: "high",
+							},
+							RunID: "run-0123456789abcdef01234567", AssessedAt: ts("2026-06-01T08:06:00Z"),
+						}}
+					},
+					Invoke: func(_ context.Context, c format.Case, _ bool) (format.Advice, record.Run) {
+						t.Fatalf("unexpected runner call for %s", c.ID)
+						return format.Advice{}, record.Run{}
+					},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				allRes, err := report.ReadResults(resDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var planOnly []backtest.Result
+				for _, r := range allRes {
+					if r.CaseID == "plan-I1" {
+						planOnly = append(planOnly, r)
+					}
+				}
+				obs, err := report.ReadOutcomes(outPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				del, err := delegation.Assess(planOnly, &obs, delegation.Thresholds{
+					MinDecisions: 1, MinProspective: 1, MinAgreementPercent: 95,
+					MinMature: 1, MaxAdverse: 0, AuditSamplePercent: 20, ExpiresAfter: "720h",
+				})
+				if err != nil || len(del.Assessments) != 1 || del.Assessments[0].Finding != tc.wantPlanFinding {
+					t.Fatalf("plan-I1 delegation = %+v (err=%v), want %s", del.Assessments, err, tc.wantPlanFinding)
+				}
+			})
+		}
+	})
+
+	t.Run("events taking early switch continue paths still record outcome links", func(t *testing.T) {
+		l := &eventLog{t: t}
+		l.add("workstream_created", "2026-06-01T08:00:00Z", map[string]any{"workstream": "acme"})
+		l.add("item_added", "2026-06-01T08:01:00Z", map[string]any{"workstream": "acme", "item_id": "I_REV", "title": "Orphan amend_approved reversal", "owner": planOwner})
+		prSeq, arSeq := addTrackedPlanApproval(l, "I_REV", "RR1", "F_REV_PLAN", "2026-06-01T08:02:00Z", "2026-06-01T09:00:00Z", "acme/demo", 1, nil)
+		l.add("amend_approved", "2026-06-01T10:00:00Z", map[string]any{
+			"item_id": "I_REV", "revision": 999, "outcome_link": link("reversed", "host", "F_REV_PLAN", prSeq, arSeq),
+		})
+		l.add("item_done", "2026-06-03T09:00:00Z", map[string]any{"item_id": "I_REV"})
+
+		l.add("item_added", "2026-06-01T08:05:00Z", map[string]any{"workstream": "acme", "item_id": "I_SB", "title": "Blank item_id send-back link", "owner": planOwner})
+		psbSeq, asbSeq := addTrackedPlanApproval(l, "I_SB", "RSB1", "F_SB_PLAN", "2026-06-01T08:06:00Z", "2026-06-01T09:05:00Z", "acme/demo", 1, nil)
+		l.add("plan_sent_back", "2026-06-01T10:05:00Z", map[string]any{
+			"reason": "Blank item_id with explicit link", "outcome_link": link("reopened", "host", "F_SB_PLAN", psbSeq, asbSeq),
+		})
+		l.add("flag_resolved", "2026-06-01T10:06:00Z", map[string]any{
+			"flag_id": "F_SB_PLAN", "answer": "paired close", "resolution": "closed_without_answer",
+			"outcome_link": link("rolled_back", "hand", "F_MISSING_EARLY", 1, 2),
+		})
+
+		dir := t.TempDir()
+		sum, err := metronome.ExportEvents(l.events, metronome.Options{
+			OutcomesPath: filepath.Join(dir, "outcomes.json"), OutcomesHorizon: "24h",
+		}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := metronome.OutcomesSummary{
+			ObservedThrough: "2026-06-03T09:00:00Z", Horizon: "24h",
+			Written: 1, Signals: 1, HostLinkSignals: 1,
+			ReversedLinks: 1, ReversedDecisions: 1, LinksNotExported: 1,
+		}
+		if sum.Outcomes == nil || *sum.Outcomes != want {
+			t.Fatalf("sum.Outcomes = %+v, want %+v", sum.Outcomes, want)
+		}
+	})
+}
+
+func itoa64(v int64) string {
+	return strconv.FormatInt(v, 10)
 }
