@@ -28,6 +28,7 @@ var (
 
 var agentClients = map[string]agentClient{
 	"claude": claudeClient,
+	"codex":  codexClient,
 }
 
 func agentClientNames() string {

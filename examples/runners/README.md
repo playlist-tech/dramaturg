@@ -55,9 +55,21 @@ dramaturg assess --case "$case_file" --work-dir "$trial" \
   --runner-env AGENT_CLI --runner-env MODEL_NAME
 ```
 
+For a signed-in Codex CLI, set `AGENT_CLI` to `codex` or its absolute path and
+`MODEL_NAME` to an available model. Use a dedicated home directory. Codex can read
+a global `~/.codex/AGENTS.md` even when user configuration and project instructions
+are disabled. Check that file and any managed settings before sending a case.
+
+```sh
+dramaturg assess --case "$case_file" --work-dir "$trial" \
+  --runner 'model-runner agent codex "$AGENT_CLI" "$MODEL_NAME"' \
+  --runner-env AGENT_CLI --runner-env MODEL_NAME
+```
+
 | Client | Checked with | What the runner asks of it |
 | --- | --- | --- |
 | `claude` | A client with the print-mode interface in [agent_claude.go](agent_claude.go) | `--print --output-format json`, an empty tool set, no external tool servers, no slash commands and no saved session. It reads the `result` string. |
+| `codex` | Codex CLI 0.180.0 | [An ephemeral, read-only turn](agent_codex.go) with shell, app, plugin, hook, subagent, image, search and update features disabled. Requests no tools and an empty MCP server list. The runner rejects tool events and requires one final answer and a completed turn. |
 
 Any other client name is refused before anything starts. For every client the wrapper
 starts a fresh process in an empty directory with the [base environment](../../README.md#assess-a-case)
@@ -89,10 +101,11 @@ An explicit zero is preserved. No reported usage means no usage file.
 | Source | Input and output counts | Cost in USD |
 | --- | --- | --- |
 | Chat | `usage.prompt_tokens`, `usage.completion_tokens` | `usage.cost_usd` |
-| Agent | Total input including cache reads and writes, `usage.output_tokens` | `total_cost_usd` or `usage.cost_usd` |
+| Claude | Total input including cache reads and writes, `usage.output_tokens` | `total_cost_usd` or `usage.cost_usd` |
+| Codex | `usage.input_tokens` and `usage.output_tokens` from [the completed turn](https://developers.openai.com/codex/noninteractive/). Cached and reasoning tokens are already included. | Not reported by the checked client |
 | Local | `prompt_eval_count`, `eval_count` | `cost_usd` |
 
-The agent wrapper follows [the print client's cache accounting](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+The Claude profile follows [the print client's cache accounting](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
 It adds `input_tokens`, `cache_creation_input_tokens` and `cache_read_input_tokens`
 from `usage`. Check that your client reports separate counts before using this mapping.
 The cost comes directly from the client.
