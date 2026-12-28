@@ -55,8 +55,10 @@ func copilotReply(dir string, data []byte) (string, assess.Usage, error) {
 			return "", usage, errInvalidAgentReply
 		}
 		switch {
-		case strings.HasPrefix(event.Type, "tool."):
+		case event.Type == "" || strings.HasPrefix(event.Type, "tool."):
 			return "", usage, errInvalidAgentReply
+		case event.Type == "error" || strings.HasSuffix(event.Type, ".error"):
+			return "", usage, errAgentFailed
 		case event.Type == "assistant.message":
 			if len(event.Data.ToolRequests) > 0 {
 				return "", usage, errInvalidAgentReply
