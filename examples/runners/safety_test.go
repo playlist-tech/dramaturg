@@ -18,7 +18,7 @@ func TestConfigurationAndEndpointChecksBeforeSending(t *testing.T) {
 	prev := modelHTTP.Transport
 	t.Cleanup(func() { modelHTTP.Transport = prev })
 	modelHTTP.Transport = transportFunc(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected network request"); return nil, nil })
-	for args, missing := range map[string]string{"local": "endpoint", "agent": "executable", "agent cli": "model", "chat url m": "key variable name"} {
+	for args, missing := range map[string]string{"local": "endpoint", "agent": "client", "agent claude": "executable", "agent claude cli": "model", "chat url m": "key variable name"} {
 		if err := run(strings.Fields(args)); err == nil || !strings.Contains(err.Error(), missing) {
 			t.Errorf("%q did not identify %s", args, missing)
 		}
@@ -75,5 +75,23 @@ func TestIncompleteGenerationStillReportsBilledUsage(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || strings.TrimSpace(string(data)) != `{"output_tokens":41}` {
 		t.Errorf("usage missing on truncation %q %v", data, err)
+	}
+}
+
+func TestAnUnknownAgentClientIsRefusedBeforeAnythingStarts(t *testing.T) {
+	t.Setenv("DRAMATURG_CASE_FILE", "../fixed-option-plan.case.json")
+	marker := t.TempDir() + "/started"
+	script := t.TempDir() + "/client"
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	err := run([]string{"agent", "another", script, "m"})
+
+	if err == nil || !strings.Contains(err.Error(), "claude") {
+		t.Fatalf("error %v does not list the supported clients", err)
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatal("the executable was started for an unknown client")
 	}
 }

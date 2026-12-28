@@ -1,27 +1,59 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"math"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/playlist-tech/dramaturg/internal/assess"
 )
 
-func agent(program, model, prompt string) (string, assess.Usage, error) {
+type agentCall struct {
+	args  []string
+	stdin string
+}
+
+type agentClient struct {
+	call  func(dir, model, prompt string) agentCall
+	reply func(dir string, stdout []byte) (answer string, usage assess.Usage, err error)
+}
+
+var (
+	errInvalidAgentReply = errors.New("invalid agent reply")
+	errAgentFailed       = errors.New("agent failed")
+)
+
+var agentClients = map[string]agentClient{
+	"claude": claudeClient,
+}
+
+func agentClientNames() string {
+	names := make([]string, 0, len(agentClients))
+	for name := range agentClients {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
+func agent(client, program, model, prompt string) (string, assess.Usage, error) {
 	var empty assess.Usage
+	profile, known := agentClients[client]
+	if !known {
+		return "", empty, errors.New("unknown agent client; choose one of " + agentClientNames())
+	}
 	dir, err := os.MkdirTemp("", "advice-")
 	if err != nil {
 		return "", empty, errors.New("cannot create a private directory")
 	}
 	defer os.RemoveAll(dir)
-	cmd := exec.Command(program, "--print", "--model", model, "--output-format", "json",
-		"--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence")
+	call := profile.call(dir, model, prompt)
+	cmd := exec.Command(program, call.args...)
 	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Stdin = strings.NewReader(call.stdin)
 	cmd.Env = []string{}
 	for _, name := range []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "SHELL"} {
 		if v, ok := os.LookupEnv(name); ok {
@@ -38,30 +70,16 @@ func agent(program, model, prompt string) (string, assess.Usage, error) {
 	}
 	waitErr := cmd.Wait()
 	if err != nil {
-		return "", empty, errors.New("agent failed")
+		return "", empty, errAgentFailed
 	}
-	var reply struct {
-		Result   string
-		IsError  bool `json:"is_error"`
-		Metering struct {
-			assess.Usage
-			CacheRead  *int64 `json:"cache_read_input_tokens"`
-			CacheWrite *int64 `json:"cache_creation_input_tokens"`
-		} `json:"usage"`
-		Cost *float64 `json:"total_cost_usd"`
+	answer, usage, err := profile.reply(dir, b)
+	if errors.Is(err, errInvalidAgentReply) {
+		return "", empty, err
 	}
-	if json.Unmarshal(b, &reply) != nil {
-		return "", empty, errors.New("invalid agent reply")
+	if waitErr != nil || err != nil {
+		return "", usage, errAgentFailed
 	}
-	usage := reply.Metering.Usage
-	usage.InputTokens = inputTotal(usage.InputTokens, reply.Metering.CacheRead, reply.Metering.CacheWrite)
-	if reply.Cost != nil {
-		usage.CostUSD = reply.Cost
-	}
-	if waitErr != nil || reply.IsError {
-		return "", usage, errors.New("agent failed")
-	}
-	return reply.Result, usage, nil
+	return answer, usage, nil
 }
 
 func inputTotal(counts ...*int64) *int64 {
