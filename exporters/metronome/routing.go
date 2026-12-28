@@ -11,6 +11,13 @@ type flagSettlement struct {
 	RoutedAnswerer string `json:"routed_answerer"`
 }
 
+func (s flagSettlement) allowsOwnerResponse() bool {
+	if s == (flagSettlement{}) {
+		return true
+	}
+	return s.ResolvedVia == "local" && s.ResolvedBy == "person" && s.RoutedAnswerer == ""
+}
+
 func (o *replayOutcome) checkRouting(workstream string) error {
 	for i := range o.resolved {
 		rec := &o.resolved[i]
