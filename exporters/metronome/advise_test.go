@@ -448,6 +448,62 @@ func scoreRecordedAdvice(t *testing.T, casesDir, decisionsPath, resultsDir strin
 	return resultList
 }
 
+func TestAdvisorEvidenceDistinguishesCappedListsFromCutText(t *testing.T) {
+	var answers, related []string
+	related = append(related, `{"item_id":"I1","relation":"depends_on"}`)
+	for i := 0; i < 20; i++ {
+		answers = append(answers, fmt.Sprintf(`{"flag_id":"F%d","answer":"kept"}`, 30-i))
+		related = append(related, fmt.Sprintf(`{"item_id":"I%d","relation":"depended_on_by"}`, 10+i))
+	}
+	for i := 0; i < 20; i++ {
+		related = append(related, fmt.Sprintf(`{"item_id":"I%d","relation":"sibling"}`, 40+i))
+	}
+	kept := "[" + strings.Join(answers, ",") + "]"
+	summaries := func(entries []string, relatedCut bool, answerPart string) map[string]string {
+		t.Helper()
+		data := fmt.Sprintf(`{"schema_version":1,"workstream":"default","asks":[{
+			"flag_id":"F31","token":"v1.test","owner":"pat","kind":"answer","choices":[],
+			"subject":{"kind":"item","id":"I2"},"question":"When to ship?",
+			"raised_seq":100,"raised_at":"2026-11-26T09:00:00Z",
+			"related":[%s],"related_truncated":%t,
+			"context":[{"id":"answered_asks",%s}]
+		}]}`, strings.Join(entries, ","), relatedCut, answerPart)
+		batch, err := metronome.ParseAdvisorBatch(strings.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, ok, skip, err := metronome.BuildAdvisorCase(batch, batch.Asks[0])
+		if err != nil || !ok {
+			t.Fatalf("case skipped %q, error %v", skip, err)
+		}
+		out := map[string]string{}
+		for _, e := range c.Evidence {
+			out[e.ID] = e.Summary
+		}
+		return out
+	}
+
+	full := summaries(related, false, `"data":`+kept)
+	if full["answered_asks"] != kept || strings.Count(full["related-items"], "\n") != 40 || strings.Contains(full["related-items"], "[shortened") {
+		t.Fatalf("unexpected change to uncapped evidence: %v", full)
+	}
+	capped := summaries(related, true, `"truncated":true,"data":`+kept)
+	if got := capped["answered_asks"]; got != kept+"\n[shortened: host omitted older answers]" {
+		t.Errorf("expected retained answers and list notice, got %q", got)
+	}
+	const relatedNotice = "[shortened: host omitted dependents or siblings]"
+	if got := capped["related-items"]; got != full["related-items"]+"\n"+relatedNotice {
+		t.Errorf("expected all supplied relations and omission notice, got %q", got)
+	}
+	cut := summaries(nil, true, `"truncated":true,"text":"[{"`)
+	if got := cut["answered_asks"]; got != "[{\n[shortened: truncated at 8192 bytes by host]" {
+		t.Errorf("cut JSON prefix: %q", got)
+	}
+	if got := cut["related-items"]; got != relatedNotice {
+		t.Errorf("empty capped list: %q", got)
+	}
+}
+
 func TestAdvisorEvidenceKeepsCheckResultsAndSliceContext(t *testing.T) {
 	var batch map[string]any
 	if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {

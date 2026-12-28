@@ -496,9 +496,12 @@ dramaturg-metronome-advise \
   decisions. Each proposed slice or amendment patch keeps its planner assumptions
   and options. Only a recorded decision can supply an answer and its timestamp.
   Older batches that omit these fields produce the same cases as before.
-- **Truncated parts & reply bounds**: context parts cut at Metronome's 8 KiB part limit
-  (`truncated: true`, UTF-8 prefix in `text`) render cleanly with an explicit
-  `[shortened: truncated at 8192 bytes by host]` notice. Reply entries enforce
+- **Incomplete evidence**. When `related_truncated` is true, the runner sees every
+  supplied relation and a notice that the host omitted dependents or siblings.
+  A truncated `answered_asks` list in `data` keeps the newest answers in host order
+  and marks older answers as omitted. A cut UTF-8 prefix in `text` carries the
+  8 KiB notice instead. List length alone never signals an omission.
+- **Reply bounds**. Reply entries enforce
   `batch.limits` (`max_reason_runes`, `max_answer_runes`, `max_missing_facts`,
   `max_missing_fact_runes`, `max_integrity_bytes`, `max_reply_bytes`), emit `missing_facts`
   arrays only on `abstain: true` (folding noted gaps into `reason` on `choice` / `answer`),

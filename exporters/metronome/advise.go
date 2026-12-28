@@ -117,6 +117,7 @@ type AdvisorAsk struct {
 	ProposalAt        string           `json:"proposal_at,omitempty"`
 	Context           []AdvisorPart    `json:"context"`
 	Related           []AdvisorRelated `json:"related"`
+	RelatedTruncated  bool             `json:"related_truncated,omitempty"`
 	Refs              []AdvisorRef     `json:"refs"`
 }
 
@@ -566,16 +567,19 @@ func buildAdvisorCaseEvidence(ask AdvisorAsk, slug digester) []format.Evidence {
 }
 
 func renderRawAdvisorPart(part AdvisorPart) string {
-	var body string
-	switch {
-	case len(bytes.TrimSpace(part.Data)) > 0:
-		body = string(bytes.TrimSpace(part.Data))
-	case trimBlank(part.Text) != "":
-		body = strings.TrimSpace(part.Text)
+	if data := bytes.TrimSpace(part.Data); len(data) > 0 {
+		if part.Truncated && trimBlank(part.ID) == "answered_asks" && data[0] == '[' {
+			return string(data) + "\n[shortened: host omitted older answers]"
+		}
+		if part.Truncated {
+			return string(data) + "\n[shortened: host omitted content]"
+		}
+		return string(data)
 	}
-	if body == "" {
+	if trimBlank(part.Text) == "" {
 		return ""
 	}
+	body := strings.TrimSpace(part.Text)
 	if part.Truncated {
 		body += "\n[shortened: truncated at 8192 bytes by host]"
 	}
@@ -1020,7 +1024,7 @@ func buildAdvisorWaitEvidence(ask AdvisorAsk, itemWait, sliceWait AdvisorPart, s
 }
 
 func buildAdvisorRelatedEvidence(ask AdvisorAsk, slug digester) (format.Evidence, bool) {
-	if len(ask.Related) == 0 {
+	if len(ask.Related) == 0 && !ask.RelatedTruncated {
 		return format.Evidence{}, false
 	}
 	lines := make([]string, 0, len(ask.Related))
@@ -1057,6 +1061,9 @@ func buildAdvisorRelatedEvidence(ask AdvisorAsk, slug digester) (format.Evidence
 			line += " — reason: " + trimBlank(rel.Reason)
 		}
 		lines = append(lines, line)
+	}
+	if ask.RelatedTruncated {
+		lines = append(lines, "[shortened: host omitted dependents or siblings]")
 	}
 	return format.Evidence{
 		ID:      "related-items",
