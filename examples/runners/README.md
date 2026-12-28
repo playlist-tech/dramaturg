@@ -58,6 +58,22 @@ dramaturg assess --case "$case_file" --work-dir "$trial" \
   --runner-env AGENT_CLI --runner-env MODEL_NAME
 ```
 
+For a signed-in Antigravity CLI, set `AGENT_CLI` to `agy` or its absolute path and
+`MODEL_NAME` to an available model from `agy models`. Use a dedicated home directory.
+Antigravity CLI 1.6.4 has no switch to omit built-in tool declarations, turn off
+conversation saving, or ignore user rules, hooks and plugins under `~/.gemini/config/`
+in `HOME`. Every case sent to `agy` is saved in a conversation directory under
+`~/.gemini/antigravity-cli/brain/` in `HOME` and stays there until you remove it. The
+wrapper installs a workspace `PreToolUse` hook in its private directory that denies
+every tool and subagent call (including `search_web` and `invoke_subagent`) before it
+runs.
+
+```sh
+dramaturg assess --case "$case_file" --work-dir "$trial" \
+  --runner 'model-runner agent agy "$AGENT_CLI" "$MODEL_NAME"' \
+  --runner-env AGENT_CLI --runner-env MODEL_NAME
+```
+
 For a signed-in Codex CLI, set `AGENT_CLI` to `codex` or its absolute path and
 `MODEL_NAME` to an available model. Use a dedicated home directory. Codex can read
 a global `~/.codex/AGENTS.md` even when user configuration and project instructions
@@ -83,6 +99,7 @@ dramaturg assess --case "$case_file" --work-dir "$trial" \
 
 | Client | Checked with | What the runner asks of it |
 | --- | --- | --- |
+| `agy` | Antigravity CLI 1.6.4 | [A standalone `stream-json` turn](agent_agy.go) (`--no-server`, `--disable-slash-commands`, `--sandbox`) with session-only `--settings` in `strict` permission mode denying `command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`, `execute_url(*)` and `mcp(*)`, plus a workspace `PreToolUse` hook in the private directory that denies every tool and subagent call (including `search_web` and `invoke_subagent`) before execution and a stream check that rejects any tool or subagent step. Built-in tool declarations remain visible, `~/.gemini/config/` user rules, hooks and plugins still load, and every conversation is saved under `~/.gemini/antigravity-cli/brain/` in `HOME` until removed. |
 | `claude` | A client with the print-mode interface in [agent_claude.go](agent_claude.go) | `--print --output-format json`, an empty tool set, no external tool servers, no slash commands and no saved session. It reads the `result` string. |
 | `codex` | Codex CLI 0.180.0 | [An ephemeral, read-only turn](agent_codex.go) with shell, app, plugin, hook, subagent, image, search and update features disabled. Requests no tools and an empty MCP server list. The runner rejects tool events and requires one final answer and a completed turn. |
 | `copilot` | Copilot CLI 1.0.122 | [A non-interactive run](agent_copilot.go) with the prompt on standard input, JSON events, an empty tool list, no built-in tool servers, no custom instructions, no questions, no update and no session sync. The runner rejects tool requests and tool events and requires one final answer and a result with exit code 0. The client still adds its own system prompt and writes a session, which stays in the private directory. |
@@ -173,6 +190,7 @@ An explicit zero is preserved. No reported usage means no usage file.
 
 | Source | Input and output counts | Cost in USD |
 | --- | --- | --- |
+| Antigravity | Total input (`usage.input_tokens` plus `usage.cache_read_tokens`), `usage.output_tokens` (thinking tokens are already included) | Not reported by the checked client |
 | Chat | `usage.prompt_tokens`, `usage.completion_tokens` | `usage.cost_usd` |
 | Claude | Total input including cache reads and writes, `usage.output_tokens` | `total_cost_usd` or `usage.cost_usd` |
 | Codex | `usage.input_tokens` and `usage.output_tokens` from [the completed turn](https://developers.openai.com/codex/noninteractive/). Cached and reasoning tokens are already included. | Not reported by the checked client |
