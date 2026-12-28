@@ -145,18 +145,19 @@ HTTP with no authorization header. It reads `response` from a completed generati
 
 A runner is any command. If you already operate an agent service, a job runner or a model
 gateway, write a small wrapper that hands the prompt to it and prints the answer. Nothing
-in Dramaturg changes. This is the whole contract.
+in Dramaturg changes. This is the whole contract for `dramaturg assess`.
+[The backtest guide](../backtest/README.md) says what differs there.
 
 | Part | What the wrapper gets or must do |
 | --- | --- |
 | Start | Dramaturg runs the command through `sh -c`, once for each case. |
 | Standard input | One prompt as text: the instructions, the advice schema and the case as JSON. |
 | Case file | With `--work-dir`, `DRAMATURG_CASE_FILE` holds the absolute path of the case alone, as JSON. Use it when the wrapper builds its own request. |
-| Answer | One advice JSON object on standard output and nothing else. With `--work-dir` the wrapper can write it to the path in `DRAMATURG_ADVICE_FILE`, and that file is used in place of standard output. |
-| Usage | Optional. With `--work-dir`, write `{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}` with your own figures to the path in `DRAMATURG_USAGE_FILE`. Leave out a figure the platform does not report. |
+| Answer | One advice JSON object on standard output and nothing else, at most 4 MiB. With `--work-dir` the wrapper can write it to the path in `DRAMATURG_ADVICE_FILE`. A file there that is not blank is used in place of standard output. It must be a regular file of at most 4 MiB. |
+| Usage | Optional. With `--work-dir`, write `{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}` with your own figures to the path in `DRAMATURG_USAGE_FILE`. Leave out a figure the platform does not report. It must be a regular file. |
 | Environment | `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `USER`, `LOGNAME` and `SHELL` from your own. Name each further variable with `--runner-env NAME`. |
-| Temporary files | `TMPDIR` is a private directory for this call. Dramaturg removes it afterwards, also after a failure or a timeout. Keep scratch files there. |
-| Time limit | `--timeout` applies to each call. `assess` allows five minutes unless you set it. At the limit the command and every process it started are killed, and the call gives no advice. |
+| Temporary files | `TMPDIR` is a private directory for this call. Keep scratch files there. Dramaturg removes it afterwards, also after a failure or a timeout. If removal fails or takes too long, the call gives no advice and files may remain. |
+| Time limit | `--timeout` applies to each call. `assess` allows five minutes unless you set it. At the limit, on Unix, Dramaturg kills the command's process group, and the call gives no advice. Allow up to four more seconds for open pipes and cleanup. |
 | Failure | A non-zero exit, empty output or an answer that is not valid advice for the case gives no advice. Standard error goes to the operator, so keep case text out of it. |
 | Credentials | Give the wrapper only what it needs to ask for an answer. It must hold no credential that can write, publish or approve. |
 
