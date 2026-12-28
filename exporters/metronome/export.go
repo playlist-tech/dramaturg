@@ -1657,6 +1657,7 @@ type pendingExportedRecord struct {
 	rawWorkstream   string
 	itemID          string
 	rawFlagID       string
+	askKind         string
 	askedOwner      string
 	stage           questionStage
 	blockerKey      string
@@ -4448,6 +4449,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			rawWorkstream: open.rawWorkstream,
 			itemID:        open.itemID,
 			rawFlagID:     open.flagID,
+			askKind:       open.askKind,
 			askedOwner:    askedOwner,
 			stage:         stage,
 			caseDoc:       caseDoc,

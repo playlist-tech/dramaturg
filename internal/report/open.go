@@ -46,16 +46,17 @@ type OpenHoldSpan struct {
 }
 
 type Open struct {
-	AsOf                string        `json:"as_of"`
-	Total               int           `json:"total"`
-	Held                OpenGroup     `json:"held"`
-	NotHeld             OpenGroup     `json:"no_documented_hold"`
-	Decided             int           `json:"decided_since_snapshot"`
-	WithoutBlockerKey   int           `json:"without_blocker_key"`
-	WithoutBlockedItems int           `json:"without_blocked_items"`
-	Kinds               []OpenKind    `json:"kinds"`
-	Blockers            []OpenBlocker `json:"blockers"`
-	HeldBlockers        []OpenBlocker `json:"held_blockers"`
+	AsOf                     string        `json:"as_of"`
+	Total                    int           `json:"total"`
+	Held                     OpenGroup     `json:"held"`
+	NotHeld                  OpenGroup     `json:"no_documented_hold"`
+	Decided                  int           `json:"decided_since_snapshot"`
+	WithoutBlockerKey        int           `json:"without_blocker_key"`
+	WithoutBlockedItems      int           `json:"without_blocked_items"`
+	InconsistentBlockedItems int           `json:"inconsistent_blocked_items,omitempty"`
+	Kinds                    []OpenKind    `json:"kinds"`
+	Blockers                 []OpenBlocker `json:"blockers"`
+	HeldBlockers             []OpenBlocker `json:"held_blockers"`
 }
 
 type OpenGroup struct {
@@ -75,6 +76,7 @@ type OpenBlocker struct {
 	Scope                   string            `json:"scope,omitempty"`
 	BlockerKey              string            `json:"blocker_key,omitempty"`
 	BlockedItems            *int              `json:"blocked_items,omitempty"`
+	MinBlockedItems         *int              `json:"min_blocked_items,omitempty"`
 	Questions               int               `json:"questions"`
 	WaitOutsideHoldsSeconds *float64          `json:"wait_outside_holds_seconds,omitempty"`
 	OldestAgeSeconds        *float64          `json:"oldest_age_seconds,omitempty"`
@@ -184,7 +186,6 @@ func openQuestions(snapshot Snapshot, results []backtest.Result) *Open {
 		Blockers:     []OpenBlocker{},
 		HeldBlockers: []OpenBlocker{},
 	}
-	asOfTime, _ := format.ParseRFC3339DateTime(snapshot.AsOf)
 	kinds := map[string]*OpenKind{}
 	var heldAges, otherAges []float64
 	var heldQuestions, unheldQuestions []OpenQuestion
@@ -224,8 +225,10 @@ func openQuestions(snapshot Snapshot, results []backtest.Result) *Open {
 	}
 	open.Held.ages(heldAges)
 	open.NotHeld.ages(otherAges)
-	open.Blockers = rankOpenBlockers(unheldQuestions, asOfTime)
-	open.HeldBlockers = rankOpenBlockers(heldQuestions, asOfTime)
+	var inconsistentUnheld, inconsistentHeld int
+	open.Blockers, inconsistentUnheld = rankOpenBlockers(unheldQuestions, snapshot.AsOf)
+	open.HeldBlockers, inconsistentHeld = rankOpenBlockers(heldQuestions, snapshot.AsOf)
+	open.InconsistentBlockedItems = inconsistentUnheld + inconsistentHeld
 	for _, kind := range kinds {
 		open.Kinds = append(open.Kinds, *kind)
 	}
@@ -233,10 +236,17 @@ func openQuestions(snapshot Snapshot, results []backtest.Result) *Open {
 	return open
 }
 
+const (
+	blockedTierPositive = 0
+	blockedTierUnknown  = 1
+	blockedTierZero     = 2
+)
+
 type rankedBlocker struct {
 	blocker       OpenBlocker
-	hasBlocked    bool
-	blocked       int
+	blockedTier   int
+	blockedBound  int
+	exactBlocked  bool
 	hasWait       bool
 	maxOutside    time.Duration
 	maxAge        time.Duration
@@ -246,15 +256,15 @@ type rankedBlocker struct {
 	firstRawRev   string
 }
 
-func rankOpenBlockers(questions []OpenQuestion, asOfTime time.Time) []OpenBlocker {
+func rankOpenBlockers(questions []OpenQuestion, asOf string) ([]OpenBlocker, int) {
 	if len(questions) == 0 {
-		return []OpenBlocker{}
+		return []OpenBlocker{}, 0
 	}
 	byKey := map[[2]string][]OpenQuestion{}
 	var buckets [][]OpenQuestion
 	var keyedOrder [][2]string
 	for _, q := range questions {
-		if q.BlockerKey == "" {
+		if q.BlockerKey == "" || q.BlockedItems == nil {
 			buckets = append(buckets, []OpenQuestion{q})
 			continue
 		}
@@ -268,28 +278,43 @@ func rankOpenBlockers(questions []OpenQuestion, asOfTime time.Time) []OpenBlocke
 		buckets = append(buckets, byKey[k])
 	}
 
+	inconsistent := 0
 	ranked := make([]rankedBlocker, 0, len(buckets))
 	for _, members := range buckets {
 		sorted := slices.Clone(members)
 		slices.SortFunc(sorted, compareOpenMemberQuestions)
 
-		var groupBlocked *int
-		hasBlocked := false
-		blockedVal := 0
+		var groupBlocked, groupMinBlocked *int
+		tier := blockedTierUnknown
+		bound := 0
+		exact := false
 		if sorted[0].BlockedItems != nil {
 			consistent := true
-			want := *sorted[0].BlockedItems
+			firstVal := *sorted[0].BlockedItems
+			maxVal := firstVal
 			for _, m := range sorted[1:] {
-				if m.BlockedItems == nil || *m.BlockedItems != want {
+				v := *m.BlockedItems
+				if v != firstVal {
 					consistent = false
-					break
+				}
+				if v > maxVal {
+					maxVal = v
 				}
 			}
+			bound = maxVal
+			if bound > 0 {
+				tier = blockedTierPositive
+			} else {
+				tier = blockedTierZero
+			}
 			if consistent {
-				v := want
+				v := firstVal
 				groupBlocked = &v
-				hasBlocked = true
-				blockedVal = v
+				exact = true
+			} else {
+				v := maxVal
+				groupMinBlocked = &v
+				inconsistent++
 			}
 		}
 
@@ -297,7 +322,7 @@ func rankOpenBlockers(questions []OpenQuestion, asOfTime time.Time) []OpenBlocke
 		var maxOutside, maxAge time.Duration
 		cases := make([]OpenBlockerCase, 0, len(sorted))
 		for _, m := range sorted {
-			if age, outside, ok := openWaitOutsideHolds(m, asOfTime); ok {
+			if age, outside, ok := openWaitOutsideHolds(m, asOf); ok {
 				if !hasWait || outside > maxOutside {
 					maxOutside = outside
 				}
@@ -314,11 +339,12 @@ func rankOpenBlockers(questions []OpenQuestion, asOfTime time.Time) []OpenBlocke
 		}
 
 		entry := OpenBlocker{
-			Scope:        record.Token(sorted[0].Scope),
-			BlockerKey:   record.Token(sorted[0].BlockerKey),
-			BlockedItems: groupBlocked,
-			Questions:    len(sorted),
-			Cases:        cases,
+			Scope:           record.Token(sorted[0].Scope),
+			BlockerKey:      record.Token(sorted[0].BlockerKey),
+			BlockedItems:    groupBlocked,
+			MinBlockedItems: groupMinBlocked,
+			Questions:       len(sorted),
+			Cases:           cases,
 		}
 		if hasWait {
 			outsideSec := maxOutside.Seconds()
@@ -329,8 +355,9 @@ func rankOpenBlockers(questions []OpenQuestion, asOfTime time.Time) []OpenBlocke
 
 		ranked = append(ranked, rankedBlocker{
 			blocker:       entry,
-			hasBlocked:    hasBlocked,
-			blocked:       blockedVal,
+			blockedTier:   tier,
+			blockedBound:  bound,
+			exactBlocked:  exact,
 			hasWait:       hasWait,
 			maxOutside:    maxOutside,
 			maxAge:        maxAge,
@@ -346,7 +373,7 @@ func rankOpenBlockers(questions []OpenQuestion, asOfTime time.Time) []OpenBlocke
 	for i, r := range ranked {
 		out[i] = r.blocker
 	}
-	return out
+	return out, inconsistent
 }
 
 func compareOpenMemberQuestions(a, b OpenQuestion) int {
@@ -370,17 +397,25 @@ func compareOpenMemberQuestions(a, b OpenQuestion) int {
 }
 
 func compareRankedBlockers(a, b rankedBlocker) int {
-	if a.hasBlocked != b.hasBlocked {
-		if a.hasBlocked {
+	if a.blockedTier != b.blockedTier {
+		if a.blockedTier < b.blockedTier {
 			return -1
 		}
 		return 1
 	}
-	if a.hasBlocked && a.blocked != b.blocked {
-		if a.blocked > b.blocked {
-			return -1
+	if a.blockedTier == blockedTierPositive {
+		if a.blockedBound != b.blockedBound {
+			if a.blockedBound > b.blockedBound {
+				return -1
+			}
+			return 1
 		}
-		return 1
+		if a.exactBlocked != b.exactBlocked {
+			if a.exactBlocked {
+				return -1
+			}
+			return 1
+		}
 	}
 	if a.hasWait != b.hasWait {
 		if a.hasWait {
@@ -438,41 +473,39 @@ func compareRankedBlockers(a, b rankedBlocker) int {
 	return strings.Compare(a.firstRawRev, b.firstRawRev)
 }
 
-type clippedSpan struct {
-	since time.Time
-	until time.Time
+type clippedHoldSpan struct {
+	since string
+	until string
 }
 
-func openWaitOutsideHolds(q OpenQuestion, asOfTime time.Time) (time.Duration, time.Duration, bool) {
-	if q.AskedAt == "" || asOfTime.IsZero() {
+func openWaitOutsideHolds(q OpenQuestion, asOf string) (time.Duration, time.Duration, bool) {
+	if q.AskedAt == "" || asOf == "" {
 		return 0, 0, false
 	}
-	askedTime, err := format.ParseRFC3339DateTime(q.AskedAt)
-	if err != nil {
+	age, err := format.RFC3339Elapsed(q.AskedAt, asOf)
+	if err != nil || age < 0 {
 		return 0, 0, false
 	}
-	askedUTC, asOfUTC := askedTime.UTC(), asOfTime.UTC()
-	if asOfUTC.Before(askedUTC) {
-		return 0, 0, false
-	}
-	age := asOfUTC.Sub(askedUTC)
 
-	var spans []clippedSpan
+	var spans []clippedHoldSpan
 	addSpan := func(rawSince, rawUntil string) {
-		s, errS := format.ParseRFC3339DateTime(rawSince)
-		u, errU := format.ParseRFC3339DateTime(rawUntil)
-		if errS != nil || errU != nil {
+		since, until := rawSince, rawUntil
+		cmpStart, errS := format.CompareRFC3339(since, q.AskedAt)
+		if errS != nil {
 			return
 		}
-		since, until := s.UTC(), u.UTC()
-		if since.Before(askedUTC) {
-			since = askedUTC
+		if cmpStart < 0 {
+			since = q.AskedAt
 		}
-		if until.After(asOfUTC) {
-			until = asOfUTC
+		cmpEnd, errU := format.CompareRFC3339(until, asOf)
+		if errU != nil {
+			return
 		}
-		if until.After(since) {
-			spans = append(spans, clippedSpan{since: since, until: until})
+		if cmpEnd > 0 {
+			until = asOf
+		}
+		if cmp, errC := format.CompareRFC3339(since, until); errC == nil && cmp < 0 {
+			spans = append(spans, clippedHoldSpan{since: since, until: until})
 		}
 	}
 	if q.Hold != nil {
@@ -484,17 +517,18 @@ func openWaitOutsideHolds(q OpenQuestion, asOfTime time.Time) (time.Duration, ti
 	if len(spans) == 0 {
 		return age, age, true
 	}
-	slices.SortFunc(spans, func(a, b clippedSpan) int {
-		if c := a.since.Compare(b.since); c != 0 {
+	slices.SortFunc(spans, func(a, b clippedHoldSpan) int {
+		if c, err := format.CompareRFC3339(a.since, b.since); err == nil && c != 0 {
 			return c
 		}
-		return a.until.Compare(b.until)
+		c, _ := format.CompareRFC3339(a.until, b.until)
+		return c
 	})
 	merged := spans[:1]
 	for _, cur := range spans[1:] {
 		last := &merged[len(merged)-1]
-		if !cur.since.After(last.until) {
-			if cur.until.After(last.until) {
+		if cmp, err := format.CompareRFC3339(cur.since, last.until); err == nil && cmp <= 0 {
+			if cmpU, errU := format.CompareRFC3339(cur.until, last.until); errU == nil && cmpU > 0 {
 				last.until = cur.until
 			}
 			continue
@@ -503,7 +537,9 @@ func openWaitOutsideHolds(q OpenQuestion, asOfTime time.Time) (time.Duration, ti
 	}
 	var heldDuration time.Duration
 	for _, m := range merged {
-		heldDuration += m.until.Sub(m.since)
+		if d, err := format.RFC3339Elapsed(m.since, m.until); err == nil && d > 0 {
+			heldDuration += d
+		}
 	}
 	outside := age - heldDuration
 	if outside < 0 {
@@ -548,8 +584,12 @@ func openMarkdown(b *strings.Builder, open *Open) {
 		}
 	}
 	if open.Total > 0 {
-		fmt.Fprintf(b, "\nShared decisions open: %d with no documented hold, %d under a documented hold. Without a blocker key: %d. Without a blocked-item count: %d.\n",
+		fmt.Fprintf(b, "\nShared decisions open: %d with no documented hold, %d under a documented hold. Without a blocker key: %d. Without a blocked-item count: %d.",
 			len(open.Blockers), len(open.HeldBlockers), open.WithoutBlockerKey, open.WithoutBlockedItems)
+		if open.InconsistentBlockedItems > 0 {
+			fmt.Fprintf(b, " Groups with differing blocked-item counts (ranked by lower bound): %d.", open.InconsistentBlockedItems)
+		}
+		b.WriteString("\n")
 		if len(open.Blockers) > 0 {
 			b.WriteString("\n### Ranked by work held up (no documented hold)\n\n")
 			b.WriteString("| Rank | Scope | Blocker | Blocked items | Wait outside holds | Age | Questions | Cases |\n")
@@ -559,7 +599,7 @@ func openMarkdown(b *strings.Builder, open *Open) {
 					i+1,
 					openTokenCell(g.Scope),
 					openTokenCell(g.BlockerKey),
-					openBlockedItemsCell(g.BlockedItems),
+					openBlockedItemsCell(g.BlockedItems, g.MinBlockedItems),
 					openSecondsCell(g.WaitOutsideHoldsSeconds),
 					openSecondsCell(g.OldestAgeSeconds),
 					g.Questions,
@@ -574,7 +614,7 @@ func openMarkdown(b *strings.Builder, open *Open) {
 				fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %d | %s |\n",
 					openTokenCell(g.Scope),
 					openTokenCell(g.BlockerKey),
-					openBlockedItemsCell(g.BlockedItems),
+					openBlockedItemsCell(g.BlockedItems, g.MinBlockedItems),
 					openSecondsCell(g.WaitOutsideHoldsSeconds),
 					openSecondsCell(g.OldestAgeSeconds),
 					g.Questions,
@@ -592,11 +632,14 @@ func openTokenCell(token string) string {
 	return "`" + token + "`"
 }
 
-func openBlockedItemsCell(count *int) string {
-	if count == nil {
-		return "not known"
+func openBlockedItemsCell(count, minCount *int) string {
+	if count != nil {
+		return fmt.Sprint(*count)
 	}
-	return fmt.Sprint(*count)
+	if minCount != nil {
+		return fmt.Sprintf("at least %d", *minCount)
+	}
+	return "not known"
 }
 
 func openSecondsCell(val *float64) string {

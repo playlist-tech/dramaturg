@@ -235,19 +235,23 @@ count, oldest age and median age at the snapshot time, and the counts by decisio
 Open questions are also grouped and ranked by the work they hold up, deterministically and
 with no model or network call:
 
-- Entries in the same `scope` that share a non-empty `blocker_key` are grouped so a shared
-  decision is counted once. Entries with no `blocker_key` each form their own single-question
-  group, and the report states how many open questions lacked `blocker_key`
-  (`without_blocker_key`) and how many lacked `blocked_items` (`without_blocked_items`).
-  An explicit `blocked_items` of `0` is preserved and is distinct from an absent count. When
-  entries sharing a `blocker_key` disagree on `blocked_items` (or any entry in the group lacks
-  it), the group's count is reported as not known rather than adding potentially overlapping
-  counts.
-- Groups with no documented hold (`blockers`) are ranked by `blocked_items` descending first
-  (known counts ahead of missing counts), then by time waited outside documented holds
-  (`wait_outside_holds_seconds`, subtracting the union of `holds` and `hold` intervals inside
-  `[asked_at, as_of]`), alongside raw `oldest_age_seconds`. Snapshots that record only an
-  active `hold` cannot subtract earlier cleared holds unless `holds` is also supplied.
+- Entries in the same `scope` that share a non-empty `blocker_key` and both carry
+  `blocked_items` are grouped so a shared decision is counted once. Entries with no
+  `blocker_key` or no `blocked_items` each form their own single-question group, and the
+  report states how many open questions lacked `blocker_key` (`without_blocker_key`) and how
+  many lacked `blocked_items` (`without_blocked_items`). An explicit `blocked_items` of `0` is
+  preserved and is distinct from an absent count. When entries sharing a `blocker_key` carry
+  differing `blocked_items` counts, the group sets `min_blocked_items` (`at least N` in
+  Markdown, counted in `inconsistent_blocked_items`) to the largest stated count as a lower
+  bound rather than summing potentially overlapping counts or sinking the shared blocker below
+  smaller counts.
+- Groups with no documented hold (`blockers`) are ranked by positive `blocked_items` /
+  `min_blocked_items` descending first (exact counts ahead of equal lower bounds, followed by
+  entries whose count is not known, and finally entries known to block `0` items), then by
+  time waited outside documented holds (`wait_outside_holds_seconds`, subtracting the union of
+  `holds` and `hold` intervals inside `[asked_at, as_of]`), alongside raw
+  `oldest_age_seconds`. Snapshots that record only an active `hold` cannot subtract earlier
+  cleared holds unless `holds` is also supplied.
 - Questions under a documented hold (`held_blockers`) are listed apart below the active
   ranking: they never inflate an active group sharing the same `blocker_key` and are never
   ranked above questions with no documented hold.

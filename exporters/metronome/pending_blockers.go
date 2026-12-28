@@ -11,6 +11,8 @@ import (
 	"github.com/playlist-tech/dramaturg/internal/format"
 )
 
+const maxPlainBlockerTokenLength = 128
+
 var plainBlockerToken = regexp.MustCompile(`^[A-Za-z0-9._:/+-]+$`)
 
 type encodedPendingCase struct {
@@ -21,9 +23,17 @@ type encodedPendingCase struct {
 	blockedItemIDs  []string
 }
 
-type deployReportBlocker struct {
+type pendingDeployReportWindow struct {
 	key       string
 	reqPrefix string
+	remaining map[string]bool
+}
+
+type activeDeployFlagCandidate struct {
+	flagID string
+	runID  string
+	itemID string
+	ask    string
 }
 
 type baseRedBlocker struct {
@@ -40,7 +50,6 @@ type activeReleaseTracker struct {
 type sharedPendingBlockerScan struct {
 	explicitByFlag      map[string]string
 	deployByFlag        map[string]string
-	deploySameTxByFlag  map[string]bool
 	baseRedByFlag       map[string]baseRedBlocker
 	activeReleaseByItem map[string]string
 }
@@ -49,16 +58,22 @@ func scanSharedPendingBlockers(ordered []Event) sharedPendingBlockerScan {
 	scan := sharedPendingBlockerScan{
 		explicitByFlag:      map[string]string{},
 		deployByFlag:        map[string]string{},
-		deploySameTxByFlag:  map[string]bool{},
 		baseRedByFlag:       map[string]baseRedBlocker{},
 		activeReleaseByItem: map[string]string{},
 	}
 	activeDeployRunByItem := map[string]string{}
-	lastDeployReportByItem := map[string]deployReportBlocker{}
 	runDeployItems := map[string][]string{}
+	var reportWindow *pendingDeployReportWindow
+	txDeployFlags := map[string][]activeDeployFlagCandidate{}
 	releases := map[string]*activeReleaseTracker{}
 
 	for _, ev := range ordered {
+		if reportWindow != nil && reportWindow.reqPrefix == "" && ev.Type != "run_closed" && ev.Type != "flag_raised" {
+			reportWindow = nil
+		} else if reportWindow != nil && reportWindow.reqPrefix != "" && eventRequestPrefix(ev.ID) != reportWindow.reqPrefix {
+			reportWindow = nil
+		}
+
 		switch ev.Type {
 		case "deploy_claimed":
 			var p struct {
@@ -75,7 +90,6 @@ func scanSharedPendingBlockers(ordered []Event) sharedPendingBlockerScan {
 				runDeployItems[runID] = ids
 				for _, id := range ids {
 					activeDeployRunByItem[id] = runID
-					delete(lastDeployReportByItem, id)
 				}
 			}
 
@@ -86,6 +100,7 @@ func scanSharedPendingBlockers(ordered []Event) sharedPendingBlockerScan {
 				ItemID string              `json:"item_id"`
 				Result deployResultPayload `json:"result"`
 			}
+			reportWindow = nil
 			if json.Unmarshal(ev.Data, &p) == nil {
 				targets := cleanList(p.Items)
 				if len(targets) == 0 && trimBlank(p.ItemID) != "" {
@@ -101,12 +116,15 @@ func scanSharedPendingBlockers(ordered []Event) sharedPendingBlockerScan {
 				}
 				v := strings.ToLower(trimBlank(p.Result.Verdict))
 				needsPerson := v == "failed" || v == "error" || v == "blocked" || v == "needs_person"
-				reqPrefix := eventRequestPrefix(ev.ID)
-				for _, id := range targets {
-					if needsPerson {
-						lastDeployReportByItem[id] = deployReportBlocker{key: key, reqPrefix: reqPrefix}
-					} else {
-						delete(lastDeployReportByItem, id)
+				if needsPerson && len(targets) > 0 {
+					rem := make(map[string]bool, len(targets))
+					for _, id := range targets {
+						rem[id] = true
+					}
+					reportWindow = &pendingDeployReportWindow{
+						key:       key,
+						reqPrefix: eventRequestPrefix(ev.ID),
+						remaining: rem,
 					}
 				}
 			}
@@ -133,7 +151,6 @@ func scanSharedPendingBlockers(ordered []Event) sharedPendingBlockerScan {
 			if json.Unmarshal(ev.Data, &p) == nil && trimBlank(p.ItemID) != "" {
 				id := trimBlank(p.ItemID)
 				delete(activeDeployRunByItem, id)
-				delete(lastDeployReportByItem, id)
 			}
 
 		case "base_red_raised":
@@ -232,20 +249,45 @@ func scanSharedPendingBlockers(ordered []Event) sharedPendingBlockerScan {
 				if explicit := trimBlank(p.BlockerKey); explicit != "" {
 					scan.explicitByFlag[fid] = explicit
 				}
-				if p.Subject.Kind == "item" && trimBlank(p.Ask) != "approve" {
+				askKind := trimBlank(p.Ask)
+				if p.Subject.Kind == "item" && askKind != "approve" {
 					itemID := trimBlank(p.Subject.ID)
-					if runID := activeDeployRunByItem[itemID]; runID != "" {
-						scan.deployByFlag[fid] = runID
-						scan.deploySameTxByFlag[fid] = true
-					} else if rep, ok := lastDeployReportByItem[itemID]; ok {
-						reqPrefix := eventRequestPrefix(ev.ID)
-						sameTx := reqPrefix != "" && reqPrefix == rep.reqPrefix
-						if sameTx || trimBlank(p.Ask) == "decide" {
-							scan.deployByFlag[fid] = rep.key
-							scan.deploySameTxByFlag[fid] = sameTx
+					reqPrefix := eventRequestPrefix(ev.ID)
+					if reportWindow != nil && askKind == "decide" && reportWindow.remaining[itemID] {
+						delete(reportWindow.remaining, itemID)
+						scan.deployByFlag[fid] = reportWindow.key
+						if len(reportWindow.remaining) == 0 && reportWindow.reqPrefix == "" {
+							reportWindow = nil
+						}
+					} else {
+						if reportWindow != nil && reportWindow.reqPrefix == "" {
+							reportWindow = nil
+						}
+						if runID := activeDeployRunByItem[itemID]; runID != "" && reqPrefix != "" {
+							txKey := runID + "\x00" + reqPrefix + "\x00" + askKind
+							txDeployFlags[txKey] = append(txDeployFlags[txKey], activeDeployFlagCandidate{
+								flagID: fid,
+								runID:  runID,
+								itemID: itemID,
+								ask:    askKind,
+							})
 						}
 					}
+				} else if reportWindow != nil && reportWindow.reqPrefix == "" {
+					reportWindow = nil
 				}
+			}
+		}
+	}
+
+	for _, batch := range txDeployFlags {
+		itemsSeen := map[string]bool{}
+		for _, c := range batch {
+			itemsSeen[c.itemID] = true
+		}
+		if len(itemsSeen) > 1 {
+			for _, c := range batch {
+				scan.deployByFlag[c.flagID] = c.runID
 			}
 		}
 	}
@@ -320,11 +362,11 @@ func resolvePendingBlockerKey(
 			}
 			return formatBaseRedBlockerKey(ws, repo, br.baseSHA, redact, dig)
 		}
-		if depKey := scan.deployByFlag[fid]; depKey != "" && (rec.stage == stageDeploy || scan.deploySameTxByFlag[fid]) {
+		if depKey := scan.deployByFlag[fid]; depKey != "" {
 			return formatKindBlockerKey(ws, "deploy", depKey, redact, dig)
 		}
 	}
-	if rec.stage == stageRelease && fid != "" && rec.caseDoc.DecisionKind != "plan_approval" && rec.itemID != "" {
+	if rec.stage == stageRelease && fid != "" && rec.askKind == "verify" && rec.itemID != "" {
 		if relID := scan.activeReleaseByItem[rec.itemID]; relID != "" {
 			return formatKindBlockerKey(ws, "release", relID, redact, dig)
 		}
@@ -332,18 +374,19 @@ func resolvePendingBlockerKey(
 	return ""
 }
 
+func isPlainBlockerToken(s string, maxLen int) bool {
+	return s != "" && len(s) <= maxLen && plainBlockerToken.MatchString(s)
+}
+
 func formatExplicitBlockerKey(ws, raw string, redact bool, dig digester) string {
 	trimmed := trimBlank(raw)
 	if trimmed == "" {
 		return ""
 	}
-	if redact {
+	if redact || !isPlainBlockerToken(trimmed, maxPlainBlockerTokenLength) {
 		return "blocker-" + dig.short("blocker:explicit", ws+"\x00"+trimmed, 12)
 	}
-	if len(trimmed) <= 120 && plainBlockerToken.MatchString(trimmed) {
-		return trimmed
-	}
-	return dig.safeSlug(trimmed)
+	return trimmed
 }
 
 func formatKindBlockerKey(ws, kind, raw string, redact bool, dig digester) string {
@@ -351,10 +394,11 @@ func formatKindBlockerKey(ws, kind, raw string, redact bool, dig digester) strin
 	if trimmed == "" {
 		return ""
 	}
-	if redact {
+	candidate := kind + ":" + trimmed
+	if redact || !isPlainBlockerToken(candidate, maxPlainBlockerTokenLength) {
 		return "blocker-" + dig.short("blocker:"+kind, ws+"\x00"+trimmed, 12)
 	}
-	return kind + ":" + dig.safeSlug(trimmed)
+	return candidate
 }
 
 func formatBaseRedBlockerKey(ws, canonicalRepo, baseSHA string, redact bool, dig digester) string {
@@ -362,18 +406,18 @@ func formatBaseRedBlockerKey(ws, canonicalRepo, baseSHA string, redact bool, dig
 	if sha == "" {
 		return ""
 	}
-	if redact {
+	candidate := "base-red:" + sha
+	if canonicalRepo != "" {
+		candidate = "base-red:" + canonicalRepo + ":" + sha
+	}
+	if redact || !isPlainBlockerToken(candidate, maxPlainBlockerTokenLength) {
 		return "blocker-" + dig.short("blocker:base-red", ws+"\x00"+canonicalRepo+"\x00"+sha, 12)
 	}
-	shaSlug := dig.safeSlug(sha)
-	if canonicalRepo == "" {
-		return "base-red:" + shaSlug
-	}
-	return "base-red:" + canonicalRepo + ":" + shaSlug
+	return candidate
 }
 
 func isActivePendingWorkItem(it *itemState) bool {
-	return it != nil && it.workstreamKnown && !it.done && it.status != "dropped" && it.status != "shelved" && it.terminalAtSeq == 0
+	return it != nil && it.workstreamKnown && !it.done && it.status != "dropped" && it.status != "shelved"
 }
 
 func buildActiveDependentsByWorkstream(
@@ -381,28 +425,49 @@ func buildActiveDependentsByWorkstream(
 	slicesByID map[string]*sliceState,
 	repoRenames map[string]string,
 ) map[string]map[string][]string {
-	activeByWS := map[string][]*itemState{}
+	allByWS := map[string][]*itemState{}
 	for _, it := range items {
-		if isActivePendingWorkItem(it) {
+		if it != nil && it.workstreamKnown {
 			ws := normalizedWorkstream(it.workstream)
-			activeByWS[ws] = append(activeByWS[ws], it)
+			allByWS[ws] = append(allByWS[ws], it)
 		}
 	}
-	out := make(map[string]map[string][]string, len(activeByWS))
-	for ws, wsItems := range activeByWS {
+	out := make(map[string]map[string][]string, len(allByWS))
+	for ws, wsItems := range allByWS {
 		slices.SortFunc(wsItems, func(a, b *itemState) int { return strings.Compare(a.id, b.id) })
+		byCanonRef := make(map[string][]*itemState, len(wsItems))
+		byID := make(map[string]*itemState, len(wsItems))
+		for _, it := range wsItems {
+			if id := trimBlank(it.id); id != "" {
+				byID[id] = it
+			}
+			if canon := canonicalStructuredRef(it.ref, repoRenames); canon != "" {
+				byCanonRef[canon] = append(byCanonRef[canon], it)
+			}
+		}
+
 		dependents := make(map[string][]string, len(wsItems))
 		for _, cand := range wsItems {
+			if !isActivePendingWorkItem(cand) {
+				continue
+			}
 			deps := activeBlockingDependencies(cand, slicesByID, repoRenames)
 			for _, dep := range deps {
-				for _, target := range wsItems {
-					if target.id == cand.id {
+				var targets []*itemState
+				if dep.canonRef != "" {
+					targets = byCanonRef[dep.canonRef]
+				}
+				if len(targets) == 0 {
+					if byFallbackID := byID[dep.raw]; byFallbackID != nil {
+						targets = []*itemState{byFallbackID}
+					}
+				}
+				for _, target := range targets {
+					if target.id == cand.id || !isActivePendingWorkItem(target) {
 						continue
 					}
-					if matchesItemReference(target, dep.raw, dep.canonRef, repoRenames) {
-						if !slices.Contains(dependents[target.id], cand.id) {
-							dependents[target.id] = append(dependents[target.id], cand.id)
-						}
+					if !slices.Contains(dependents[target.id], cand.id) {
+						dependents[target.id] = append(dependents[target.id], cand.id)
 					}
 				}
 			}
@@ -424,9 +489,6 @@ func activeBlockingDependencies(it *itemState, slicesByID map[string]*sliceState
 			return
 		}
 		canon := canonicalStructuredRef(trimmed, repoRenames)
-		if matchesItemReference(it, trimmed, canon, repoRenames) {
-			return
-		}
 		key := canon + "\x00" + trimmed
 		if canon != "" {
 			key = canon
@@ -538,11 +600,12 @@ func assignPendingBlockedItemCounts(encoded []encodedPendingCase) {
 	groups := map[partitionKey][]int{}
 	for i := range encoded {
 		ec := &encoded[i]
+		if !ec.hasBlockedItems {
+			continue
+		}
 		if ec.entry.BlockerKey == "" {
-			if ec.hasBlockedItems {
-				n := len(ec.blockedItemIDs)
-				ec.entry.BlockedItems = &n
-			}
+			n := len(ec.blockedItemIDs)
+			ec.entry.BlockedItems = &n
 			continue
 		}
 		pk := partitionKey{
@@ -554,30 +617,16 @@ func assignPendingBlockedItemCounts(encoded []encodedPendingCase) {
 	}
 
 	for _, idxs := range groups {
-		allKnown := true
 		union := map[string]bool{}
 		for _, idx := range idxs {
-			if !encoded[idx].hasBlockedItems {
-				allKnown = false
-				continue
-			}
 			for _, id := range encoded[idx].blockedItemIDs {
 				union[id] = true
 			}
 		}
-		if allKnown {
-			n := len(union)
-			for _, idx := range idxs {
-				count := n
-				encoded[idx].entry.BlockedItems = &count
-			}
-			continue
-		}
+		n := len(union)
 		for _, idx := range idxs {
-			if encoded[idx].hasBlockedItems {
-				n := len(encoded[idx].blockedItemIDs)
-				encoded[idx].entry.BlockedItems = &n
-			}
+			count := n
+			encoded[idx].entry.BlockedItems = &count
 		}
 	}
 }

@@ -1073,4 +1073,61 @@ func TestExportPendingEventsPopulatesBlockerRankingFieldsWithoutAlteringCaseFile
 			t.Fatalf("later release failure ask inherited stale deploy blocker_key: %+v", entry)
 		}
 	}
+
+	edgeEvents := []metronome.Event{
+		{Seq: 1, ID: "X1", Type: "workstream_created", At: ts("2026-04-10T08:00:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme"})},
+		{Seq: 2, ID: "X2", Type: "item_added", At: ts("2026-04-10T08:01:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I1", "ref": "ACME-I1", "title": "Item 1", "owner": "pat@example.com"})},
+		{Seq: 3, ID: "X3", Type: "item_added", At: ts("2026-04-10T08:02:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I2", "ref": "ACME-I2", "title": "Item 2", "owner": "pat@example.com"})},
+		{Seq: 4, ID: "X4", Type: "item_added", At: ts("2026-04-10T08:03:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I3", "ref": "I1", "title": "Item whose ref shadows I1 ID", "owner": "pat@example.com"})},
+		{Seq: 5, ID: "X5", Type: "item_added", At: ts("2026-04-10T08:04:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I4", "ref": "ACME-I4", "after": []string{"I1"}, "title": "Depends on ref I1 (item I3)", "owner": "pat@example.com"})},
+		{Seq: 6, ID: "X6", Type: "item_added", At: ts("2026-04-10T08:05:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_REOPEN", "ref": "ACME-REOPEN", "title": "Done then reverted", "owner": "pat@example.com"})},
+		{Seq: 7, ID: "X7", Type: "item_added", At: ts("2026-04-10T08:05:30Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_REOPEN_DEP", "after": []string{"ACME-REOPEN"}, "title": "Waits on reopened item", "owner": "pat@example.com"})},
+		{Seq: 8, ID: "X8", Type: "flag_raised", At: ts("2026-04-10T08:06:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_OLD_BEFORE_DONE", "subject": map[string]any{"kind": "item", "id": "I_REOPEN"}, "ask": "answer", "question": "Old pre-done flag", "owner": "pat@example.com"})},
+		{Seq: 9, ID: "X9", Type: "item_done", At: ts("2026-04-10T08:07:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_REOPEN"})},
+		{Seq: 10, ID: "X10", Type: "deploy_revert", At: ts("2026-04-10T08:08:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I_REOPEN"})},
+		{Seq: 11, ID: "X11", Type: "flag_raised", At: ts("2026-04-10T08:09:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_NEW_AFTER_REVERT", "subject": map[string]any{"kind": "item", "id": "I_REOPEN"}, "ask": "decide", "question": "Post-revert question", "owner": "pat@example.com", "blocker_key": "pat@example.com"})},
+		{Seq: 12, ID: "X12", Type: "flag_raised", At: ts("2026-04-10T08:10:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_I1", "subject": map[string]any{"kind": "item", "id": "I1"}, "ask": "answer", "question": "On I1", "owner": "pat@example.com"})},
+		{Seq: 13, ID: "X13", Type: "flag_raised", At: ts("2026-04-10T08:11:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_I3", "subject": map[string]any{"kind": "item", "id": "I3"}, "ask": "answer", "question": "On I3", "owner": "pat@example.com"})},
+		{Seq: 14, ID: "X14", Type: "planned_release_created", At: ts("2026-04-10T08:12:00Z"), Data: mustRawJSON(t, map[string]any{"release_id": "L1", "members": []map[string]any{{"item_id": "I1"}, {"item_id": "I2"}}})},
+		{Seq: 15, ID: "X15", Type: "release_reported", At: ts("2026-04-10T08:13:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I1", "outcome": "passed", "summary": "ok"})},
+		{Seq: 16, ID: "X16", Type: "release_reported", At: ts("2026-04-10T08:14:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I2", "outcome": "passed", "summary": "ok"})},
+		{Seq: 17, ID: "X17", Type: "flag_raised", At: ts("2026-04-10T08:15:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_REL_VERIFY", "subject": map[string]any{"kind": "item", "id": "I1"}, "ask": "verify", "question": "Verify I1", "owner": "pat@example.com"})},
+		{Seq: 18, ID: "X18", Type: "flag_raised", At: ts("2026-04-10T08:16:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_REL_UNRELATED_DECIDE", "subject": map[string]any{"kind": "item", "id": "I2"}, "ask": "decide", "question": "Unrelated decide on I2", "owner": "pat@example.com"})},
+	}
+	edgeDir := t.TempDir()
+	edgeManifestPath := filepath.Join(edgeDir, "pending.json")
+	if _, err := metronome.ExportPendingEvents(edgeEvents, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: stableKey},
+		AsOf:    "2026-04-10T09:00:00Z",
+	}, filepath.Join(edgeDir, "cases"), edgeManifestPath); err != nil {
+		t.Fatalf("edge pending export failed: %v", err)
+	}
+	rawEdge, err := os.ReadFile(edgeManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var edgeManifest metronome.PendingManifest
+	if err := json.Unmarshal(rawEdge, &edgeManifest); err != nil {
+		t.Fatal(err)
+	}
+	edgeByCase := map[string]metronome.PendingEntry{}
+	for _, entry := range edgeManifest.Pending {
+		edgeByCase[entry.CaseID] = entry
+	}
+	if _, resurrected := edgeByCase["ask-F_OLD_BEFORE_DONE"]; resurrected {
+		t.Fatalf("pre-done ask resurrected after deploy_revert: %+v", edgeManifest.Pending)
+	}
+	reopenedAsk := edgeByCase["ask-F_NEW_AFTER_REVERT"]
+	if reopenedAsk.BlockedItems == nil || *reopenedAsk.BlockedItems != 2 {
+		t.Fatalf("expected reopened item ask to count itself + dependent = 2, got %+v", reopenedAsk)
+	}
+	if !strings.HasPrefix(reopenedAsk.BlockerKey, "blocker-") || strings.Contains(reopenedAsk.BlockerKey, "pat") {
+		t.Fatalf("non-plain explicit blocker_key leaked raw prefix instead of opaque digest: %q", reopenedAsk.BlockerKey)
+	}
+	if *edgeByCase["ask-F_I1"].BlockedItems != 1 || *edgeByCase["ask-F_I3"].BlockedItems != 2 {
+		t.Fatalf("ref shadowing item_id failed: I1=%+v I3=%+v", edgeByCase["ask-F_I1"], edgeByCase["ask-F_I3"])
+	}
+	if edgeByCase["ask-F_REL_VERIFY"].BlockerKey != "release:L1" || edgeByCase["ask-F_REL_UNRELATED_DECIDE"].BlockerKey != "" {
+		t.Fatalf("planned release sign-off key leaked onto non-verify ask: verify=%+v decide=%+v", edgeByCase["ask-F_REL_VERIFY"], edgeByCase["ask-F_REL_UNRELATED_DECIDE"])
+	}
 }

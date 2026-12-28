@@ -214,6 +214,10 @@ func TestOpenQuestionsRankSharedBlockersByBlockedWorkAndWaitOutsideDocumentedHol
 			AskedAt: "2026-04-10T07:00:00Z", BlockerKey: "overlap-unknown", BlockedItems: blockedCount(3),
 		},
 		{
+			Scope: "acme", CaseID: "keyed-missing-count", CaseRevision: "r1", DecisionKind: "ask_decide",
+			AskedAt: "2026-04-10T05:00:00Z", BlockerKey: "deploy:R1",
+		},
+		{
 			Scope: "acme", CaseID: "missing-both-unaged", CaseRevision: "r1", DecisionKind: "ask_answer",
 		},
 		{
@@ -249,49 +253,70 @@ func TestOpenQuestionsRankSharedBlockersByBlockedWorkAndWaitOutsideDocumentedHol
 	}
 
 	got := forward.Open
-	if got.WithoutBlockerKey != 3 || got.WithoutBlockedItems != 1 {
-		t.Fatalf("missing field counts: without_blocker_key=%d (want 3), without_blocked_items=%d (want 1)", got.WithoutBlockerKey, got.WithoutBlockedItems)
+	if got.WithoutBlockerKey != 3 || got.WithoutBlockedItems != 2 || got.InconsistentBlockedItems != 1 {
+		t.Fatalf("missing/inconsistent counts: without_blocker_key=%d (want 3), without_blocked_items=%d (want 2), inconsistent=%d (want 1)",
+			got.WithoutBlockerKey, got.WithoutBlockedItems, got.InconsistentBlockedItems)
 	}
 
-	if len(got.Blockers) != 7 {
-		t.Fatalf("expected 7 unheld blocker groups, got %d: %+v", len(got.Blockers), got.Blockers)
+	if len(got.Blockers) != 8 {
+		t.Fatalf("expected 8 unheld blocker groups, got %d: %+v", len(got.Blockers), got.Blockers)
 	}
 	if got.Blockers[0].Scope != "acme" || got.Blockers[0].BlockerKey != "deploy:R1" ||
 		got.Blockers[0].Questions != 2 || got.Blockers[0].BlockedItems == nil || *got.Blockers[0].BlockedItems != 4 ||
 		got.Blockers[0].WaitOutsideHoldsSeconds == nil || *got.Blockers[0].WaitOutsideHoldsSeconds != 18000 {
-		t.Fatalf("rank 1 mismatch (held ask must not inflate active deploy:R1 group): %+v", got.Blockers[0])
+		t.Fatalf("rank 1 mismatch (held or uncounted asks must not merge into active deploy:R1 group): %+v", got.Blockers[0])
 	}
 	if got.Blockers[1].Scope != "beta" || got.Blockers[1].BlockerKey != "deploy:R1" ||
 		got.Blockers[1].Questions != 1 || got.Blockers[1].BlockedItems == nil || *got.Blockers[1].BlockedItems != 3 {
-		t.Fatalf("rank 2 mismatch (same blocker_key in beta scope must stay separate): %+v", got.Blockers[1])
+		t.Fatalf("rank 2 mismatch (exact 3 in beta scope ranks ahead of at-least-3 lower bound): %+v", got.Blockers[1])
 	}
-	if got.Blockers[2].BlockerKey != "" || got.Blockers[2].Cases[0].CaseID != "keyless-b" ||
-		got.Blockers[2].WaitOutsideHoldsSeconds == nil || *got.Blockers[2].WaitOutsideHoldsSeconds != 9000 {
-		t.Fatalf("rank 3 mismatch (2h30m unheld wait should beat 1h30m wait after subtracting cleared hold): %+v", got.Blockers[2])
+	if got.Blockers[2].BlockerKey != "overlap-unknown" || got.Blockers[2].Questions != 2 ||
+		got.Blockers[2].BlockedItems != nil || got.Blockers[2].MinBlockedItems == nil || *got.Blockers[2].MinBlockedItems != 3 {
+		t.Fatalf("rank 3 mismatch (disagreeing 2 and 3 must omit exact blocked_items and rank by lower bound 3): %+v", got.Blockers[2])
 	}
-	if got.Blockers[3].BlockerKey != "cleared-key" ||
-		got.Blockers[3].WaitOutsideHoldsSeconds == nil || *got.Blockers[3].WaitOutsideHoldsSeconds != 5400 ||
-		got.Blockers[3].OldestAgeSeconds == nil || *got.Blockers[3].OldestAgeSeconds != 14400 {
-		t.Fatalf("rank 4 mismatch (cleared hold should reduce 4h raw age to 1h30m wait outside holds): %+v", got.Blockers[3])
+	if got.Blockers[3].BlockerKey != "" || got.Blockers[3].Cases[0].CaseID != "keyless-b" ||
+		got.Blockers[3].WaitOutsideHoldsSeconds == nil || *got.Blockers[3].WaitOutsideHoldsSeconds != 9000 {
+		t.Fatalf("rank 4 mismatch (2h30m unheld wait should beat 1h30m wait after subtracting cleared hold): %+v", got.Blockers[3])
 	}
-	if got.Blockers[4].BlockerKey != "done-item" || got.Blockers[4].BlockedItems == nil || *got.Blockers[4].BlockedItems != 0 {
-		t.Fatalf("rank 5 mismatch (explicit blocked_items=0 must stay distinct from absent): %+v", got.Blockers[4])
+	if got.Blockers[4].BlockerKey != "cleared-key" ||
+		got.Blockers[4].WaitOutsideHoldsSeconds == nil || *got.Blockers[4].WaitOutsideHoldsSeconds != 5400 ||
+		got.Blockers[4].OldestAgeSeconds == nil || *got.Blockers[4].OldestAgeSeconds != 14400 {
+		t.Fatalf("rank 5 mismatch (cleared hold should reduce 4h raw age to 1h30m wait outside holds): %+v", got.Blockers[4])
 	}
-	if !strings.Contains(string(forwardJSON), `"blocked_items":0`) {
-		t.Fatalf("JSON omitted explicit blocked_items 0: %s", forwardJSON)
-	}
-	if got.Blockers[5].BlockerKey != "overlap-unknown" || got.Blockers[5].Questions != 2 || got.Blockers[5].BlockedItems != nil {
-		t.Fatalf("rank 6 mismatch (disagreeing per-question counts on shared blocker must not add 2+3): %+v", got.Blockers[5])
+	if got.Blockers[5].BlockerKey != "deploy:R1" || got.Blockers[5].Questions != 1 ||
+		got.Blockers[5].BlockedItems != nil || got.Blockers[5].Cases[0].CaseID != "keyed-missing-count" {
+		t.Fatalf("rank 6 mismatch (keyed entry without blocked_items must remain singleton and rank ahead of 0): %+v", got.Blockers[5])
 	}
 	if got.Blockers[6].BlockerKey != "" || got.Blockers[6].BlockedItems != nil ||
 		got.Blockers[6].WaitOutsideHoldsSeconds != nil || got.Blockers[6].Cases[0].CaseID != "missing-both-unaged" {
-		t.Fatalf("rank 7 mismatch (missing key, count and age must still appear last): %+v", got.Blockers[6])
+		t.Fatalf("rank 7 mismatch (unknown blocked_items must rank ahead of explicit 0): %+v", got.Blockers[6])
+	}
+	if got.Blockers[7].BlockerKey != "done-item" || got.Blockers[7].BlockedItems == nil || *got.Blockers[7].BlockedItems != 0 {
+		t.Fatalf("rank 8 mismatch (explicit blocked_items=0 must stay distinct from absent and rank after unknown): %+v", got.Blockers[7])
+	}
+	if !strings.Contains(string(forwardJSON), `"blocked_items":0`) || !strings.Contains(string(forwardJSON), `"min_blocked_items":3`) {
+		t.Fatalf("JSON omitted explicit blocked_items 0 or min_blocked_items 3: %s", forwardJSON)
+	}
+	md := string(Markdown(forward))
+	if !strings.Contains(md, "| at least 3 |") {
+		t.Fatalf("Markdown lacks lower-bound blocked items label:\n%s", md)
 	}
 
 	if len(got.HeldBlockers) != 2 ||
 		got.HeldBlockers[0].BlockerKey != "deploy:R1" || *got.HeldBlockers[0].BlockedItems != 10 ||
 		got.HeldBlockers[1].Cases[0].CaseID != "held-unkeyed" || *got.HeldBlockers[1].BlockedItems != 5 {
 		t.Fatalf("held blocker groups mismatch: %+v", got.HeldBlockers)
+	}
+
+	leap := BuildWith(nil, nil, Options{MinCases: 1, Open: &Snapshot{
+		AsOf: "2017-01-01T00:00:00Z",
+		Pending: []OpenQuestion{{
+			Scope: "acme", CaseID: "leap", CaseRevision: "r1", DecisionKind: "ask_answer",
+			AskedAt: "2016-12-31T23:59:59Z", BlockedItems: blockedCount(1),
+		}},
+	}})
+	if *leap.Open.NotHeld.OldestAgeSeconds != 2 || *leap.Open.Blockers[0].OldestAgeSeconds != 2 || *leap.Open.Blockers[0].WaitOutsideHoldsSeconds != 2 {
+		t.Fatalf("leap-second elapsed mismatch between summary and ranking: %+v", leap.Open)
 	}
 }
 

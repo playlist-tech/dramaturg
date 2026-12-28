@@ -417,6 +417,7 @@ var supportedSchemaKeywords = map[string]bool{
 	"format":               true,
 	"minLength":            true,
 	"maxLength":            true,
+	"minimum":              true,
 	"required":             true,
 	"properties":           true,
 	"additionalProperties": true,
@@ -439,6 +440,7 @@ type rawSchemaNode struct {
 	Format               *string                    `json:"format"`
 	MinLength            *int                       `json:"minLength"`
 	MaxLength            *int                       `json:"maxLength"`
+	Minimum              *int64                     `json:"minimum"`
 	Required             []string                   `json:"required"`
 	Properties           map[string]json.RawMessage `json:"properties"`
 	AdditionalProperties *bool                      `json:"additionalProperties"`
@@ -461,6 +463,7 @@ type compiledSchema struct {
 	format             string
 	minLength          *int
 	maxLength          *int
+	minimum            *int64
 	required           []string
 	properties         map[string]*compiledSchema
 	disallowAdditional bool
@@ -499,6 +502,7 @@ func compileSchema(raw []byte) (*compiledSchema, error) {
 		enum:        node.Enum,
 		minLength:   node.MinLength,
 		maxLength:   node.MaxLength,
+		minimum:     node.Minimum,
 		required:    node.Required,
 		minItems:    node.MinItems,
 		uniqueItems: node.UniqueItems,
@@ -610,8 +614,12 @@ func (s *compiledSchema) validate(val any, segments []pathSegment) []FieldError 
 		if !ok {
 			return []FieldError{{Field: formatPath(segments), Message: "must be an integer"}}
 		}
-		if _, err := strconv.ParseInt(number.String(), 10, 64); err != nil {
+		parsed, err := strconv.ParseInt(number.String(), 10, 64)
+		if err != nil {
 			return []FieldError{{Field: formatPath(segments), Message: "must be an integer"}}
+		}
+		if s.minimum != nil && parsed < *s.minimum {
+			issues = append(issues, FieldError{Field: formatPath(segments), Message: fmt.Sprintf("must be at least %d", *s.minimum)})
 		}
 	default:
 		return []FieldError{{Field: formatPath(segments), Message: fmt.Sprintf("unsupported type %q", s.typ)}}
