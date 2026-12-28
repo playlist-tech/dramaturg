@@ -171,10 +171,11 @@ stream from `seq 1` on every run while still replaying full `1..latest_seq` hist
 
 ## Keep output paths separate
 
-Give the event cache, responses and stated reasons their own paths, outside the cases
-directory. Each of these files must also be separate from the decisions file or pending
-manifest. The exporter checks for identical and nested paths before fetching events or
-writing outputs. It resolves symbolic links and ignores letter case during comparison.
+Give the event cache, responses, stated reasons and follow-up outcomes their own paths,
+outside the cases directory. Each of these files must also be separate from the decisions
+file or pending manifest. The exporter checks for identical and nested paths before
+fetching events or writing outputs. It resolves symbolic links and ignores letter case
+during comparison.
 
 For example, `--decisions-out " decisions.json"` and `--responses-out "./ decisions.json"`
 refer to the same file. The leading space belongs to the decisions filename. Use distinct
@@ -316,6 +317,39 @@ go run ./cmd/dramaturg-metronome-export \
   `reasons.json` private and outside public repositories.
 - When `--reasons-out` is set, the export summary includes `reasons` with `written` plus
   optional `declines_without_reason` and `shortened` counts.
+
+## Write the follow-up outcomes file with `--outcomes-out`
+
+`dramaturg report --outcomes` and `dramaturg delegation --outcomes` read a
+[decision follow-up file](../../docs/outcomes.md) carrying an explicit `observed_through`
+cutoff, a positive `horizon` window and timestamped adverse signals per decision. Add
+`--outcomes-out FILE --outcomes-horizon DURATION` (with optional
+`--observed-through RFC3339`) to a resolved export to write it from the same event log:
+
+```sh
+go run ./cmd/dramaturg-metronome-export \
+  --events events.json --cases-dir cases --decisions-out decisions.json \
+  --outcomes-out outcomes.json --outcomes-horizon 168h
+dramaturg validate --outcomes outcomes.json
+```
+
+- `observed_through` defaults to the latest replayed event timestamp for `--events` and
+  `max(fetch_completed_utc, latest_event_utc)` for `--url`. An explicit `--observed-through`
+  earlier than the latest replayed event or any exported `decided_at` is refused.
+- Writes one `{scope, case_id, case_revision, decided_at, signals}` row for each in-cohort
+  item or slice decision (works in both plain and `--redact` modes because rows carry only
+  exported case identities, timestamps and signal kinds). Workstream-subject asks lack
+  item-level outcome linkage in Metronome and are omitted (`unlinked` in the summary) so
+  downstream commands classify them as `unknown` rather than `clean`.
+- Post-decision adverse events on the item or its slices emit `{kind, observed_at}` signals:
+  `plan_sent_back` (on the item's last approved plan), `pr_reopened`, `deploy_fix_forward`
+  and `release_fix_forward` as `reopened`; `deploy_revert` as `reverted` (excluding the flag
+  that raised the revert or fix-forward decision itself). Decisions with no adverse events
+  emit `signals: []`.
+- The file is created with `0600` permissions, must not already exist or overlap any other
+  output or cache path, and is refused with `--pending`. When `--outcomes-out` is set, the
+  export summary includes `outcomes` (`observed_through`, `horizon`, `written`, plus
+  optional `signals`, `unlinked` and `timestamp_skew`).
 
 ## Snapshot currently open pending asks for live advice
 

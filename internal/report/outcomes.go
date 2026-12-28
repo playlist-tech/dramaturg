@@ -44,6 +44,10 @@ func ReadOutcomes(path string) (Outcomes, error) {
 	return parseOutcomes(data)
 }
 
+func ParseOutcomes(data []byte) (Outcomes, error) {
+	return parseOutcomes(data)
+}
+
 func parseOutcomes(data []byte) (Outcomes, error) {
 	var doc struct {
 		Cutoff    string        `json:"observed_through"`

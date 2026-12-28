@@ -16,7 +16,9 @@ day, so it remains pending.
 
 ## Collecting observations
 
-The host prepares the [v1 outcomes file](../schemas/outcomes.schema.json).
+The host prepares the [v1 outcomes file](../schemas/outcomes.schema.json) (for Metronome,
+pass `--outcomes-out FILE --outcomes-horizon DURATION` to
+[`dramaturg-metronome-export`](../exporters/metronome/README.md#write-the-follow-up-outcomes-file-with---outcomes-out)).
 Set `observed_through` to the last time covered by the collection and `horizon` to a
 positive elapsed duration such as `168h`. All timestamps use RFC 3339.
 
