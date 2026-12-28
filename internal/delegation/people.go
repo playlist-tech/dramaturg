@@ -25,7 +25,7 @@ func AssessByPerson(results []backtest.Result, outcomes *report.Outcomes, thresh
 			continue
 		}
 		d, ok := set.Find(r.Scope, r.CaseID, r.CaseRevision)
-		if !ok || r.Source != d.Source || r.ChosenOption != d.OptionID || (r.DecisionDigest != "" && r.DecisionDigest != backtest.DecisionDigest(d)) {
+		if !ok || r.Settlement != d.Settlement || r.Source != d.Source || r.ChosenOption != d.OptionID || (r.DecisionDigest != "" && r.DecisionDigest != backtest.DecisionDigest(d)) {
 			return File{}, fmt.Errorf("case %q revision %q: the decisions file does not match the result", r.CaseID, r.CaseRevision)
 		}
 		if d.AskedPersonID != "" && !attachment.ValidRecipient(d.AskedPersonID) {

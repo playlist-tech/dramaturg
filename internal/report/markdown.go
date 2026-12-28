@@ -37,36 +37,20 @@ func Markdown(report Report) []byte {
 		coverageMarkdown(&b, report.Coverage)
 	}
 	responseMarkdown(&b, report.Responses)
-	b.WriteString("## Agreement by decision kind\n\n")
-	fmt.Fprintf(&b, "Every rate is a share of all the cases of that kind. A kind with fewer than %d cases is shown as not enough data.\n\n", report.MinCases)
-	b.WriteString("| Decision kind | Cases | Exact match | Judged match | Disagreed | Abstained | Failed | Comparison abstained | Not scored |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
-	for _, kind := range report.Kinds {
-		name := "`" + kind.DecisionKind + "`"
-		if !kind.EnoughData {
-			name += " (not enough data)"
-		}
-		fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s | %s | %s | %s |\n", name, kind.Cases,
-			group(kind.ExactMatch), group(kind.JudgedMatch), group(kind.Disagreed),
-			group(kind.Abstained), group(kind.Failed), group(kind.ComparisonAbstained), group(kind.NotScored))
-	}
-
-	consideredMarkdown(&b, report)
-	choicesMarkdown(&b, report)
-	confidenceMarkdown(&b, report)
-	missingFactsMarkdown(&b, report)
-
-	a := report.Agreements
-	if report.FollowUp != nil {
-		followUpMarkdown(&b, report.FollowUp)
-		b.WriteString("\n## Outcomes supplied in the original results\n\nThese counts use the original outcome labels independently of the follow-up window.\n\n")
+	if report.Routed == nil {
+		comparisonMarkdown(&b, report)
 	} else {
-		b.WriteString("\n## Agreements with a decision that later went wrong\n\n")
+		if report.FollowUp != nil {
+			followUpMarkdown(&b, report.FollowUp)
+		}
+		b.WriteString("\n# Local decisions\n\nThis section includes cases without a routing marker. Each section computes its rates independently.\n\n")
+		comparisonMarkdown(&b, report)
+		b.WriteString("\n# Routed decisions\n\nAgreement here measures the routed answer. A match does not establish the original recipient’s preference.\n\n")
+		routed := report
+		routed.Comparisons = *report.Routed
+		comparisonMarkdown(&b, routed)
+		b.WriteString("\n# All cases\n")
 	}
-	fmt.Fprintf(&b, "Agreements: %d. With a decision that later went wrong: %d.\n\n", a.Total, a.WentWrong)
-	b.WriteString("| What happened afterwards | Agreements |\n| --- | --- |\n")
-	fmt.Fprintf(&b, "| Clean | %d |\n| Reopened | %d |\n| Reverted | %d |\n| Rolled back | %d |\n| Unknown | %d |\n",
-		a.Clean, a.Reopened, a.Reverted, a.RolledBack, a.Unknown)
 
 	k := report.BlockerKeys
 	b.WriteString("\n## Blocker keys\n\n")
@@ -132,6 +116,45 @@ func Markdown(report Report) []byte {
 	return []byte(b.String())
 }
 
+func comparisonMarkdown(b *strings.Builder, report Report) {
+	report.Cases = 0
+	for _, kind := range report.Kinds {
+		report.Cases += kind.Cases
+	}
+	b.WriteString("## Agreement by decision kind\n\n")
+	fmt.Fprintf(b, "Every rate is a share of all the cases of that kind. A kind with fewer than %d cases is shown as not enough data.\n\n", report.MinCases)
+	b.WriteString("| Decision kind | Cases | Exact match | Judged match | Disagreed | Abstained | Failed | Comparison abstained | Not scored |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, kind := range report.Kinds {
+		name := "`" + kind.DecisionKind + "`"
+		if !kind.EnoughData {
+			name += " (not enough data)"
+		}
+		fmt.Fprintf(b, "| %s | %d | %s | %s | %s | %s | %s | %s | %s |\n", name, kind.Cases,
+			group(kind.ExactMatch), group(kind.JudgedMatch), group(kind.Disagreed),
+			group(kind.Abstained), group(kind.Failed), group(kind.ComparisonAbstained), group(kind.NotScored))
+	}
+
+	consideredMarkdown(b, report)
+	choicesMarkdown(b, report)
+	confidenceMarkdown(b, report)
+	missingFactsMarkdown(b, report)
+
+	a := report.Agreements
+	if report.FollowUp != nil {
+		if report.Routed == nil {
+			followUpMarkdown(b, report.FollowUp)
+		}
+		b.WriteString("\n## Outcomes supplied in the original results\n\nThese counts use the original outcome labels independently of the follow-up window.\n\n")
+	} else {
+		b.WriteString("\n## Agreements with a decision that later went wrong\n\n")
+	}
+	fmt.Fprintf(b, "Agreements: %d. With a decision that later went wrong: %d.\n\n", a.Total, a.WentWrong)
+	b.WriteString("| What happened afterwards | Agreements |\n| --- | --- |\n")
+	fmt.Fprintf(b, "| Clean | %d |\n| Reopened | %d |\n| Reverted | %d |\n| Rolled back | %d |\n| Unknown | %d |\n",
+		a.Clean, a.Reopened, a.Reverted, a.RolledBack, a.Unknown)
+
+}
 func group(g Group) string {
 	if g.Rate == nil {
 		return fmt.Sprint(g.Count)

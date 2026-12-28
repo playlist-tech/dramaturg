@@ -92,7 +92,7 @@ func (host HostResponses) Summarize(results []backtest.Result) (*Responses, erro
 		if !r.RecordedAdvice || r.Counterfactual {
 			return nil, errors.New("--responses requires recorded advice from --attachments")
 		}
-		if r.Source != sourceHuman || r.Advice == nil || r.Advice.Verdict != format.VerdictRecommend {
+		if r.Routed() || r.Source != sourceHuman || r.Advice == nil || r.Advice.Verdict != format.VerdictRecommend {
 			continue
 		}
 		id := r.Advice.ID

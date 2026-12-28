@@ -372,3 +372,16 @@ func TestDecisionsParseAndLookupValidateHoldIntervalsAndRoundTripJSON(t *testing
 		})
 	}
 }
+
+func TestConflictingResolutionMarkersAreRejected(t *testing.T) {
+	for _, fields := range []string{
+		`"resolved_via":"routed","resolved_by":"policy"`,
+		`"resolved_via":"routed"`,
+		`"resolved_via":"local","resolved_by":"person","answered_person_id":"other"`,
+		`"answered_person_id":"other"`,
+	} {
+		if _, err := decisions.Parse(document(strings.Replace(choice, "{", "{"+fields+",", 1))); err == nil {
+			t.Errorf("accepted %s on human decision", fields)
+		}
+	}
+}

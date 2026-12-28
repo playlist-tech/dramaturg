@@ -22,6 +22,20 @@ The report holds counts, rates and timings. It never holds a question, an answer
 the text of a missing fact beyond its one-word label. A decision kind, option id or confidence
 level that is not a plain name (letters, digits and `._:/+-`) is shown as a digest of itself.
 
+## Routed decisions
+
+If a router settled any asks, the Markdown report gives local and routed decisions
+separate agreement sections. Each uses its own case count, minimum sample size,
+choice baseline, confidence breakdown and outcome counts. Cases without a routing
+marker stay in the local section. A policy settlement counts as automatic and is
+never scored against a person.
+
+In JSON, `cases` counts the entire input. The original comparison fields cover local
+cases and `routed` holds the corresponding fields for routed cases. Follow-up counts
+are also separated under `follow_up.routed` and routed rows in `follow_up.by_kind`
+carry `routed: true`. Coverage, overall waits, failures and usage span both groups.
+The host response comparison links only local human decisions to the recipient.
+
 ## Policy simulations
 
 A [counterfactual backtest](playbooks.md) measures how advice under a different policy compares

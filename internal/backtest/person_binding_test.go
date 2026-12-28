@@ -77,3 +77,23 @@ func TestFixedResultsBindTheAskedPersonWithoutStoringTheirIdentifier(t *testing.
 		t.Fatal("the absence of an asked person must also be bound")
 	}
 }
+
+func TestRoutedResultsBindTheAnswererAndKeepBothIdentitiesPrivate(t *testing.T) {
+	d := decisions.Decision{Settlement: decisions.Settlement{ResolvedVia: "routed", ResolvedBy: "person"}, Source: "human", AskedPersonID: "original-party", AnsweredPersonID: "actual-party", Answer: "yes"}
+	r := initialResult(format.Case{}, d, nil)
+	b, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(b), "party") || !strings.Contains(string(b), `"resolved_via":"routed"`) {
+		t.Fatalf("unexpected result: %s %v", b, err)
+	}
+	d.AnsweredPersonID = "other-party"
+	if r.DecisionDigest == DecisionDigest(d) {
+		t.Error("decision binding missed changed answerer")
+	}
+	local := d
+	local.AnsweredPersonID = ""
+	local.ResolvedVia = "local"
+	d.AnsweredPersonID = ""
+	if DecisionDigest(local) == DecisionDigest(d) {
+		t.Error("decision binding missed changed route")
+	}
+}

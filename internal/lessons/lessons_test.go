@@ -441,3 +441,14 @@ func TestBuildRefusesAMinimumBelowOne(t *testing.T) {
 		t.Error("accepted a minimum of 0")
 	}
 }
+
+func TestRoutedAnswerCannotTeachTheRecipientsPlaybook(t *testing.T) {
+	results, set := history(t, past{id: "one", day: "01", person: "owner", chosen: "wait"})
+	if err := json.Unmarshal([]byte(`{"resolved_via":"routed","resolved_by":"person"}`), &results[0]); err != nil {
+		t.Fatal(err)
+	}
+	file, err := Build(results, set, 1)
+	if err != nil || len(file.Proposals) != 0 || file.Skipped.Routed != 1 {
+		t.Fatalf("routed proposal: %+v %v", file, err)
+	}
+}

@@ -37,6 +37,7 @@ type ResponsesSummary struct {
 	DisplaysUnplaced int `json:"displays_unplaced,omitempty"`
 
 	Responded               int `json:"responded,omitempty"`
+	ResponsesExcluded       int `json:"responses_excluded,omitempty"`
 	ResponsesUnrecognized   int `json:"responses_unrecognized,omitempty"`
 	ResponsesUnplaced       int `json:"responses_unplaced,omitempty"`
 	ResponsesWithoutDisplay int `json:"responses_without_display,omitempty"`
@@ -175,6 +176,7 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			}
 		case "flag_resolved":
 			var p struct {
+				flagSettlement
 				FlagID         string `json:"flag_id"`
 				Recommendation string `json:"recommendation"`
 				Response       string `json:"recommendation_response"`
@@ -193,6 +195,12 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			if rec == nil || rec.flagID != p.FlagID {
 				if !inAnotherWorkstream(p.FlagID) {
 					summary.ResponsesUnplaced++
+				}
+				continue
+			}
+			if p.Routed() || p.ResolvedBy == "policy" {
+				if !inAnotherWorkstream(p.FlagID) {
+					summary.ResponsesExcluded++
 				}
 				continue
 			}
