@@ -1093,6 +1093,9 @@ func TestExportPendingEventsPopulatesBlockerRankingFieldsWithoutAlteringCaseFile
 		{Seq: 16, ID: "X16", Type: "release_reported", At: ts("2026-04-10T08:14:00Z"), Data: mustRawJSON(t, map[string]any{"item_id": "I2", "outcome": "passed", "summary": "ok"})},
 		{Seq: 17, ID: "X17", Type: "flag_raised", At: ts("2026-04-10T08:15:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_REL_VERIFY", "subject": map[string]any{"kind": "item", "id": "I1"}, "ask": "verify", "question": "Verify I1", "owner": "pat@example.com"})},
 		{Seq: 18, ID: "X18", Type: "flag_raised", At: ts("2026-04-10T08:16:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_REL_UNRELATED_DECIDE", "subject": map[string]any{"kind": "item", "id": "I2"}, "ask": "decide", "question": "Unrelated decide on I2", "owner": "pat@example.com"})},
+		{Seq: 19, ID: "X19", Type: "item_added", At: ts("2026-04-10T08:17:00Z"), Data: mustRawJSON(t, map[string]any{"workstream": "acme", "item_id": "I_SOLO_DEPLOY", "title": "Single deploy item", "owner": "pat@example.com"})},
+		{Seq: 20, ID: "solo-dep/0", Type: "deploy_reported", At: ts("2026-04-10T08:18:00Z"), Data: mustRawJSON(t, map[string]any{"run_id": "R_SOLO", "items": []string{"I_SOLO_DEPLOY"}, "result": map[string]any{"verdict": "needs_person", "ask": "Approve solo deploy?"}})},
+		{Seq: 21, ID: "solo-dep/1", Type: "flag_raised", At: ts("2026-04-10T08:18:00Z"), Data: mustRawJSON(t, map[string]any{"flag_id": "F_SOLO_DEPLOY", "subject": map[string]any{"kind": "item", "id": "I_SOLO_DEPLOY"}, "ask": "decide", "question": "Deploy of I_SOLO_DEPLOY needs you", "owner": "pat@example.com"})},
 	}
 	edgeDir := t.TempDir()
 	edgeManifestPath := filepath.Join(edgeDir, "pending.json")
@@ -1129,5 +1132,8 @@ func TestExportPendingEventsPopulatesBlockerRankingFieldsWithoutAlteringCaseFile
 	}
 	if edgeByCase["ask-F_REL_VERIFY"].BlockerKey != "release:L1" || edgeByCase["ask-F_REL_UNRELATED_DECIDE"].BlockerKey != "" {
 		t.Fatalf("planned release sign-off key leaked onto non-verify ask: verify=%+v decide=%+v", edgeByCase["ask-F_REL_VERIFY"], edgeByCase["ask-F_REL_UNRELATED_DECIDE"])
+	}
+	if edgeByCase["ask-F_SOLO_DEPLOY"].BlockerKey != "" {
+		t.Fatalf("single-item deploy_reported unexpectedly received shared deploy blocker_key: %+v", edgeByCase["ask-F_SOLO_DEPLOY"])
 	}
 }

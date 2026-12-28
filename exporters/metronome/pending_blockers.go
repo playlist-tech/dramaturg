@@ -116,15 +116,17 @@ func scanSharedPendingBlockers(ordered []Event) sharedPendingBlockerScan {
 				}
 				v := strings.ToLower(trimBlank(p.Result.Verdict))
 				needsPerson := v == "failed" || v == "error" || v == "blocked" || v == "needs_person"
-				if needsPerson && len(targets) > 0 {
+				if needsPerson && len(targets) > 1 {
 					rem := make(map[string]bool, len(targets))
 					for _, id := range targets {
 						rem[id] = true
 					}
-					reportWindow = &pendingDeployReportWindow{
-						key:       key,
-						reqPrefix: eventRequestPrefix(ev.ID),
-						remaining: rem,
+					if len(rem) > 1 {
+						reportWindow = &pendingDeployReportWindow{
+							key:       key,
+							reqPrefix: eventRequestPrefix(ev.ID),
+							remaining: rem,
+						}
 					}
 				}
 			}
@@ -294,7 +296,7 @@ func scanSharedPendingBlockers(ordered []Event) sharedPendingBlockerScan {
 
 	var activeReleaseIDs []string
 	for id, tr := range releases {
-		if tr != nil && tr.active {
+		if tr != nil && tr.active && len(tr.members) > 1 {
 			activeReleaseIDs = append(activeReleaseIDs, id)
 		}
 	}

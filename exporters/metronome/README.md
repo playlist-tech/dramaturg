@@ -290,9 +290,9 @@ go run ./cmd/dramaturg-metronome-export \
   for `dramaturg assess --bind-to` and repeatable across polls when `--key-env` is set,
   `case_file`, optional `blocker_key` when the event log links questions to the same shared
   decision — multi-item deploy report or multi-item active deploy flag batches,
-  `base_red_raised` base-branch failures, active `planned_release` `verify` sign-offs or an
-  explicit `flag_raised.blocker_key`, emitted as an opaque HMAC digest whenever `--redact` is
-  enabled or a key component is not a plain token and omitted otherwise — optional
+  `base_red_raised` base-branch failures, multi-member active `planned_release` `verify`
+  sign-offs or an explicit `flag_raised.blocker_key`, emitted as an opaque HMAC digest whenever
+  `--redact` is enabled or a key component is not a plain token and omitted otherwise — optional
   `blocked_items` counting active same-workstream items held up by the question or shared
   blocker within the same hold state (including the question's own item when active plus active
   items transitively waiting on it, resolving item `ref` ahead of `item_id`) and omitted on
