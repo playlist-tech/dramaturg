@@ -120,6 +120,12 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 	byFlag := map[string][]*attachedRecommendation{}
 	var flagOrder []string
 	resolved := map[string]bool{}
+	asks := placeAsks(outcome)
+	filter := trimBlank(workstream)
+	inAnotherWorkstream := func(flagID string) bool {
+		ask, placed := asks[flagID]
+		return filter != "" && placed && ask.workstream != filter
+	}
 	for _, ev := range events {
 		switch ev.Type {
 		case "recommendation_attached":
@@ -159,7 +165,9 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			rec := byID[p.Recommendation]
 			switch {
 			case rec == nil || rec.flagID != p.FlagID:
-				summary.DisplaysUnplaced++
+				if !inAnotherWorkstream(p.FlagID) {
+					summary.DisplaysUnplaced++
+				}
 			case rec.owner == "" || p.Recipient != rec.owner:
 				rec.displaysToOthers++
 			case rec.shownAt.IsZero() || ev.At.Before(rec.shownAt):
@@ -183,7 +191,9 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			}
 			rec := byID[p.Recommendation]
 			if rec == nil || rec.flagID != p.FlagID {
-				summary.ResponsesUnplaced++
+				if !inAnotherWorkstream(p.FlagID) {
+					summary.ResponsesUnplaced++
+				}
 				continue
 			}
 			rec.response, rec.respondedAt = p.Response, ev.At
@@ -191,8 +201,6 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 		}
 	}
 
-	asks := placeAsks(outcome)
-	filter := trimBlank(workstream)
 	rows := []responseRow{}
 	for _, flagID := range flagOrder {
 		ask, placed := asks[flagID]

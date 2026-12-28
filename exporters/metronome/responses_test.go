@@ -608,3 +608,43 @@ func TestARecordedResponseChangesNoCaseOrDecision(t *testing.T) {
 		t.Errorf("the recorded response changed the cases or decisions:\nwithout %v\nwith %v", without, with)
 	}
 }
+
+func TestUnplacedDisplaysAndResponsesAreCountedForTheChosenWorkstreamOnly(t *testing.T) {
+	l := askedPlanAndQuestion(t)
+	l.add("workstream_created", "2026-05-01T09:10:00Z", map[string]any{"workstream": "other"})
+	l.add("item_added", "2026-05-01T09:11:00Z", map[string]any{
+		"workstream": "other", "item_id": "I2", "ref": "https://example.com/issues/2",
+		"title": "Rename a flag", "intent": "Clearer name.", "owner": planOwner,
+	})
+	l.add("flag_raised", "2026-05-01T09:12:00Z", map[string]any{
+		"flag_id": "F3", "subject": map[string]any{"kind": "item", "id": "I2"}, "ask": "answer",
+		"question": "Keep the old name as an alias?", "owner": planOwner,
+	})
+	asks := openAsks(t, l.events, metronome.Options{})
+	l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
+	l.display("2026-05-01T10:05:00Z", "F2.r9", "F2", "inbox", planOwner)
+	l.display("2026-05-01T10:06:00Z", "F3.r9", "F3", "inbox", planOwner)
+	l.display("2026-05-01T10:07:00Z", "F9.r1", "F9", "inbox", planOwner)
+	l.resolve("2026-05-01T11:30:00Z", "F2", "Yes, five minutes.", recorded("F2.r9", "accepted_unchanged"))
+	l.resolve("2026-05-01T11:31:00Z", "F3", "Yes, keep it.", recorded("F3.r9", "accepted_unchanged"))
+	l.resolve("2026-05-01T11:32:00Z", "F9", "Yes.", recorded("F9.r1", "accepted_unchanged"))
+
+	for workstream, want := range map[string]metronome.ResponsesSummary{
+		"":      {Written: 1, DisplaysUnplaced: 3, ResponsesUnplaced: 3},
+		"acme":  {Written: 1, DisplaysUnplaced: 2, ResponsesUnplaced: 2},
+		"other": {DisplaysUnplaced: 2, ResponsesUnplaced: 2},
+	} {
+		for mode, pending := range map[string]bool{"with open asks": true, "with decisions": false} {
+			t.Run("workstream "+workstream+" "+mode, func(t *testing.T) {
+				written, summary, _ := exportResponses(t, l.events, metronome.Options{Workstream: workstream}, pending)
+
+				if *summary != want {
+					t.Errorf("summary %+v, want %+v: an ask placed in another workstream is not counted, one that cannot be placed still is", *summary, want)
+				}
+				if len(written.Responses) != want.Written {
+					t.Errorf("rows %+v", written.Responses)
+				}
+			})
+		}
+	}
+}
