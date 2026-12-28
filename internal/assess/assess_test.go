@@ -411,3 +411,16 @@ echo private >"$TMPDIR/session"
 		}
 	}
 }
+
+func TestShutdownSplitsTheAvailableWaitBetweenPipesAndCleanup(t *testing.T) {
+	for _, tc := range []struct{ budget, grace time.Duration }{
+		{0, 2 * time.Second},
+		{450 * time.Millisecond, 225 * time.Millisecond},
+		{10 * time.Second, 2 * time.Second},
+	} {
+		req := Request{ShutdownBudget: tc.budget}
+		if got := req.shutdownGrace(); got != tc.grace {
+			t.Errorf("budget %v: per-step grace %v, want %v", tc.budget, got, tc.grace)
+		}
+	}
+}

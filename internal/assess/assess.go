@@ -29,7 +29,8 @@ const (
 	adviceFileName = "advice.json"
 	usageFileName  = "usage.json"
 
-	stopGrace = 2 * time.Second
+	stopGrace       = 2 * time.Second
+	MaxShutdownWait = 2 * stopGrace
 )
 
 var (
@@ -45,14 +46,22 @@ var baseEnvironment = []string{"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "US
 var instructions string
 
 type Request struct {
-	Case      format.Case
-	Runner    string
-	Timeout   time.Duration
-	PassEnv   []string
-	WorkDir   string
-	Dir       string
-	Stderr    io.Writer
-	LookupEnv func(string) (string, bool)
+	Case           format.Case
+	Runner         string
+	Timeout        time.Duration
+	ShutdownBudget time.Duration
+	PassEnv        []string
+	WorkDir        string
+	Dir            string
+	Stderr         io.Writer
+	LookupEnv      func(string) (string, bool)
+}
+
+func (req Request) shutdownGrace() time.Duration {
+	if req.ShutdownBudget <= 0 {
+		return stopGrace
+	}
+	return min(stopGrace, max(time.Nanosecond, req.ShutdownBudget/2))
 }
 
 type Result struct {
@@ -115,13 +124,14 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	cmd.Stdout = stdout
 	cmd.Stderr = req.Stderr
 	cmd.Env = runnerEnv(lookup, req.PassEnv, workDir, tempDir)
-	cmd.WaitDelay = stopGrace
+	grace := req.shutdownGrace()
+	cmd.WaitDelay = grace
 	stopWithChildren(cmd)
 
 	runErr := cmd.Run()
 	stopLeftovers(cmd)
 	cause := ctx.Err()
-	cleanupErr := removeRunnerTemp(tempDir)
+	cleanupErr := removeRunnerTemp(tempDir, grace)
 	res.RunnerInvoked = cmd.Process != nil
 	if workDir != "" && res.RunnerInvoked {
 		res.Usage = readUsage(filepath.Join(workDir, usageFileName))
@@ -173,7 +183,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	return res, nil
 }
 
-func removeRunnerTemp(dir string) error {
+func removeRunnerTemp(dir string, grace time.Duration) error {
 	done := make(chan error, 1)
 	go func() { done <- os.RemoveAll(dir) }()
 	select {
@@ -182,7 +192,7 @@ func removeRunnerTemp(dir string) error {
 			return errors.New("could not remove runner temporary directory")
 		}
 		return nil
-	case <-time.After(stopGrace):
+	case <-time.After(grace):
 		return errors.New("runner temporary directory cleanup timed out")
 	}
 }
