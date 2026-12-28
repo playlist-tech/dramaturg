@@ -190,6 +190,37 @@ go run ./cmd/dramaturg-metronome-export \
 Keep unredacted exports and `--decisions-out` outside source control and outside any
 assessment runner's working directory.
 
+## How long did approved plans wait for a runner?
+
+When a resolved export includes plan approvals, the JSON summary on stdout includes
+`plan_claims`. The same workstream, ask and decision cutoffs apply. For example, to
+inspect the wait after human approvals in one workstream, run
+
+```sh
+go run ./cmd/dramaturg-metronome-export \
+  --events events.json --workstream acme --cases-dir cases --decisions-out decisions.json \
+  | jq '.plan_claims.human'
+```
+
+Each of `human` and `automatic` counts one `approved` per approved plan revision.
+Amendments and declines are excluded. The following counts sum to `approved`.
+
+- `claimed` counts plans with a `slice_claimed` event for an original slice. The first
+  matching event in sequence wins, even when several slices run or a runner retries.
+- `no_claim_observed` means the log shows no pickup during that revision. A plan can
+  still be waiting, or it may have been sent back, amended or closed before pickup.
+- `unknown` covers missing or inconsistent approval links (one numbered slice ID per
+  proposed slice, such as `I1.1` and `I1.2`) and first claims dated before approval.
+
+Only `claimed` plans contribute to `proposal_to_claim` and `approval_to_claim`.
+Both give `median_seconds` and nearest-rank `p90_seconds`, including measured zeros.
+Both are absent when there are no observations. A claim records pickup. The elapsed
+time includes queueing and dependencies, and cannot establish completion or time
+saved by advice. Check the unobserved count before comparing recent cohorts.
+
+Case and decision files and pending exports are unchanged. Consumers that validate
+every summary field should allow the optional `plan_claims` object.
+
 ## Write the host responses file with `--responses-out`
 
 `dramaturg report --responses` needs a [host responses file](../../docs/responses.md): which

@@ -207,8 +207,9 @@ type Summary struct {
 	CodeHostOutOfScope    int `json:"code_host_out_of_scope,omitempty"`
 	CodeHostCapped        int `json:"code_host_capped,omitempty"`
 
-	Responses *ResponsesSummary `json:"responses,omitempty"`
-	Reasons   *ReasonsSummary   `json:"reasons,omitempty"`
+	Responses  *ResponsesSummary `json:"responses,omitempty"`
+	Reasons    *ReasonsSummary   `json:"reasons,omitempty"`
+	PlanClaims *PlanClaimSummary `json:"plan_claims,omitempty"`
 }
 
 func validatePersonIDOptions(opts Options) error {
@@ -1457,6 +1458,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		EventsRead:            len(ordered),
 		CasesWritten:          len(encodedCases),
 		DecisionsWritten:      len(decisionList),
+		PlanClaims:            summarizePlanClaims(selected),
 		CodeHostCasesEnriched: chEnriched,
 		CodeHostNotFound:      chNotFound,
 		CodeHostUnavailable:   chUnavailable,
@@ -1563,6 +1565,7 @@ type exportedRecord struct {
 	contradictorySendBack bool
 	hasDeclineReasonSlot  bool
 	statedReason          string
+	planClaim             *planClaim
 	caseDoc               format.Case
 	decision              decisions.Decision
 	targets               codeHostTargets
@@ -1807,6 +1810,7 @@ type itemState struct {
 type sliceState struct {
 	id            string
 	itemID        string
+	approvalSeq   int64
 	title         string
 	repo          string
 	notes         string
@@ -2961,6 +2965,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				return nil, err
 			}
 			it.lastApprovedPlanIdx = idx
+			records[idx].planClaim = newPlanClaim(it.pendingPlan, p.SliceIDs)
 			it.pendingPlan = nil
 			it.status = "executing"
 			closeRun(it.lastRunID, runs)
@@ -2984,9 +2989,10 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			it.sliceIDs = slices.Clone(p.SliceIDs)
 			for i, sid := range p.SliceIDs {
 				sl := &sliceState{
-					id:     sid,
-					itemID: it.id,
-					status: "queued",
+					approvalSeq: ev.Seq,
+					id:          sid,
+					itemID:      it.id,
+					status:      "queued",
 				}
 				if i < len(approvedSpecs) {
 					sl.title = approvedSpecs[i].Title
@@ -3292,6 +3298,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				observePlanClaim(records, items[sl.itemID], sl, ev.At)
 				if sl.status != "running" {
 					sl.status = "running"
 					touchSliceItem(sl)
