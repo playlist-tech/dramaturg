@@ -47,6 +47,7 @@ type Proposal struct {
 }
 
 type Skipped struct {
+	Routed             int `json:"routed,omitempty"`
 	Counterfactual     int `json:"counterfactual"`
 	NotHuman           int `json:"not_human"`
 	NoComparison       int `json:"no_comparison"`
@@ -99,6 +100,9 @@ func Build(results []backtest.Result, set decisions.Set, minCases int) (File, er
 		case r.Source != sourceHuman:
 			file.Skipped.NotHuman++
 			continue
+		case r.Routed():
+			file.Skipped.Routed++
+			continue
 		case r.Agreed == nil || (r.Status != backtest.StatusExact && r.Status != backtest.StatusJudged):
 			file.Skipped.NoComparison++
 			continue
@@ -117,7 +121,7 @@ func Build(results []backtest.Result, set decisions.Set, minCases int) (File, er
 			file.Skipped.NoDecision++
 			continue
 		}
-		if d.Source != r.Source || d.OptionID != r.ChosenOption || (r.DecisionDigest != "" && r.DecisionDigest != backtest.DecisionDigest(d)) {
+		if d.Settlement != r.Settlement || d.Source != r.Source || d.OptionID != r.ChosenOption || (r.DecisionDigest != "" && r.DecisionDigest != backtest.DecisionDigest(d)) {
 			return File{}, fmt.Errorf("case %q revision %q: the decisions file does not match the result; use the decisions the results were scored against", r.CaseID, r.CaseRevision)
 		}
 		if d.AskedPersonID == "" {
@@ -220,7 +224,7 @@ func Parse(data []byte) (File, error) {
 	}
 	skipped := file.Skipped
 	for _, count := range []int{
-		file.BelowMinimum, skipped.Counterfactual, skipped.NotHuman, skipped.NoComparison, skipped.NoScope,
+		file.BelowMinimum, skipped.Counterfactual, skipped.NotHuman, skipped.Routed, skipped.NoComparison, skipped.NoScope,
 		skipped.SingleOption, skipped.OptionsNotRecorded, skipped.NoDecision, skipped.NoPerson,
 	} {
 		if count < 0 {

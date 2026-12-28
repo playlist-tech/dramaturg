@@ -92,8 +92,10 @@ Results carry the decision kind, scope, blocker key when present and later `outc
 A fixed-choice result also carries `chosen_option`, the option that was recorded.
 For human decisions, `decision_digest` links the scope, case, revision, person asked,
 decision time (UTC to nanosecond precision) and chosen option or exact free-text answer.
-It lets a reader check the decisions file without copying the person's ID or reference
-answer into the result. Fixed options keep their existing digests. A text answer and
+When present, `resolved_via`, `resolved_by` and the routed answerer's
+`answered_person_id` are also bound. Only the two resolution markers appear in the
+result. The digest lets a reader check the decisions file without copying either
+person's ID or the reference answer. Decisions without routing fields keep their digests. A text answer and
 an option with the same spelling have different digests.
 
 Keep results private. A digest can detect an accidental mismatch, but it cannot
@@ -139,6 +141,11 @@ The [schema](../../schemas/decisions.schema.json) describes one JSON object with
   `automatic`) and an RFC 3339 `decided_at`. A decision cannot predate the case's `asked_at`.
 - Supply exactly one of `option_id` for a fixed choice or `answer` for free text.
   The option ID must be present on the matching revision.
+- Hosts that record routing can supply `resolved_via` (`local` or `routed`) and
+  `resolved_by` (`person` for human, `policy` for automatic). A routed human answer
+  can name a separate opaque `answered_person_id`. For example, advice for `p1`
+  that `p2` settles through a router keeps `asked_person_id` set to `p1` and
+  `answered_person_id` set to `p2`.
 - A human decision may include an opaque `asked_person_id` and an observed `human_wait`
   as a nonnegative Go duration such as `3m`. When both timestamps are known, the wait must
   fit between them. Use `0s` only for a measured zero. Omit unknown waits. Automatic

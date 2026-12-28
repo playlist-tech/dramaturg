@@ -19,6 +19,7 @@
       "properties": {
         "counterfactual": {"type": "integer"},
         "not_human": {"type": "integer"},
+        "routed": {"type": "integer"},
         "no_comparison": {"type": "integer"},
         "no_scope": {"type": "integer"},
         "single_option": {"type": "integer"},

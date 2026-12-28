@@ -75,34 +75,60 @@ func (h *Hold) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type Settlement struct {
+	ResolvedVia string `json:"resolved_via,omitempty"`
+	ResolvedBy  string `json:"resolved_by,omitempty"`
+}
+
+func (s Settlement) Routed() bool {
+	return s.ResolvedVia == "routed"
+}
+
+func (s Settlement) ValidFor(source string) bool {
+	if s == (Settlement{}) {
+		return true
+	}
+	if s.ResolvedVia == "" {
+		return s.ResolvedBy == "policy" && source == "automatic"
+	}
+	if s.ResolvedVia != "local" && !s.Routed() {
+		return false
+	}
+	return s.ResolvedBy == "person" && source == "human" || s.ResolvedBy == "policy" && source == "automatic"
+}
+
 type Decision struct {
-	Scope         string    `json:"scope,omitempty"`
-	CaseID        string    `json:"case_id"`
-	CaseRevision  string    `json:"case_revision"`
-	Source        string    `json:"source"`
-	DecidedAt     time.Time `json:"decided_at"`
-	OptionID      string    `json:"option_id,omitempty"`
-	Answer        string    `json:"answer,omitempty"`
-	AskedPersonID string    `json:"asked_person_id,omitempty"`
-	HumanWait     string    `json:"human_wait,omitempty"`
-	Holds         []Hold    `json:"holds,omitempty"`
-	Outcome       string    `json:"outcome,omitempty"`
-	rawDecidedAt  string
+	Settlement
+	AnsweredPersonID string    `json:"answered_person_id,omitempty"`
+	Scope            string    `json:"scope,omitempty"`
+	CaseID           string    `json:"case_id"`
+	CaseRevision     string    `json:"case_revision"`
+	Source           string    `json:"source"`
+	DecidedAt        time.Time `json:"decided_at"`
+	OptionID         string    `json:"option_id,omitempty"`
+	Answer           string    `json:"answer,omitempty"`
+	AskedPersonID    string    `json:"asked_person_id,omitempty"`
+	HumanWait        string    `json:"human_wait,omitempty"`
+	Holds            []Hold    `json:"holds,omitempty"`
+	Outcome          string    `json:"outcome,omitempty"`
+	rawDecidedAt     string
 }
 
 func (d *Decision) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Scope         string `json:"scope,omitempty"`
-		CaseID        string `json:"case_id"`
-		CaseRevision  string `json:"case_revision"`
-		Source        string `json:"source"`
-		DecidedAt     string `json:"decided_at"`
-		OptionID      string `json:"option_id,omitempty"`
-		Answer        string `json:"answer,omitempty"`
-		AskedPersonID string `json:"asked_person_id,omitempty"`
-		HumanWait     string `json:"human_wait,omitempty"`
-		Holds         []Hold `json:"holds,omitempty"`
-		Outcome       string `json:"outcome,omitempty"`
+		Settlement
+		AnsweredPersonID string `json:"answered_person_id,omitempty"`
+		Scope            string `json:"scope,omitempty"`
+		CaseID           string `json:"case_id"`
+		CaseRevision     string `json:"case_revision"`
+		Source           string `json:"source"`
+		DecidedAt        string `json:"decided_at"`
+		OptionID         string `json:"option_id,omitempty"`
+		Answer           string `json:"answer,omitempty"`
+		AskedPersonID    string `json:"asked_person_id,omitempty"`
+		HumanWait        string `json:"human_wait,omitempty"`
+		Holds            []Hold `json:"holds,omitempty"`
+		Outcome          string `json:"outcome,omitempty"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -112,6 +138,7 @@ func (d *Decision) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("decided_at: %w", err)
 	}
 	*d = Decision{
+		Settlement: raw.Settlement, AnsweredPersonID: raw.AnsweredPersonID,
 		Scope:         raw.Scope,
 		CaseID:        raw.CaseID,
 		CaseRevision:  raw.CaseRevision,
@@ -151,6 +178,9 @@ func Parse(data []byte) (Set, error) {
 	}
 	set := Set{byCase: make(map[key]Decision, len(file.Decisions))}
 	for i, d := range file.Decisions {
+		if !d.ValidFor(d.Source) || (d.AnsweredPersonID != "" && (!d.Routed() || d.Source != "human")) {
+			return Set{}, fmt.Errorf("decisions[%d]: inconsistent resolution markers for source", i)
+		}
 		k := key{d.Scope, d.CaseID, d.CaseRevision}
 		if _, exists := set.byCase[k]; exists {
 			return Set{}, fmt.Errorf("decisions[%d]: duplicate decision for the same scope, case and revision", i)

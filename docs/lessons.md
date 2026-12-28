@@ -35,6 +35,8 @@ Score the results again against the new file first.
 
 ## What a proposal holds
 
+A routed answer may come from a different person. The command excludes it from
+the recipient's lessons and counts routed human answers under `skipped.routed`.
 Cases are grouped by scope, decision kind and the person asked. Each option the person
 chose against the advice becomes one proposal:
 

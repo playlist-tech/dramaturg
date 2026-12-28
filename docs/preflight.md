@@ -15,7 +15,9 @@ summary to standard output and exits. It runs no model and writes no run records
 
 The report counts every `*.case.json` file directly in the directory. Malformed cases
 contribute to `invalid_cases` outside the groups. Each valid case belongs to a group
-defined by its scope and decision kind. An omitted scope forms a separate group.
+defined by its scope, decision kind and routing. Rows marked `(routed)` in Markdown
+or `"routed": true` in JSON have their own history for predictions. An omitted scope
+forms a separate group.
 Use opaque identifiers. The report displays short token names and digests other names.
 It omits the questions, evidence contents, blocker keys, personal identifiers and answers.
 

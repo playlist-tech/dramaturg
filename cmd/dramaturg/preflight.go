@@ -94,7 +94,11 @@ func groupCells(g preflight.Group) string {
 	if g.Scope != "" {
 		scope = "`" + g.Scope + "`"
 	}
-	return scope + " | `" + g.DecisionKind + "`"
+	kind := "`" + g.DecisionKind + "`"
+	if g.Routed {
+		kind += " (routed)"
+	}
+	return scope + " | " + kind
 }
 
 func secondsCell(v *float64) string {

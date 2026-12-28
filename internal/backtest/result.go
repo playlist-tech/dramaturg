@@ -1,6 +1,9 @@
 package backtest
 
-import "github.com/playlist-tech/dramaturg/internal/format"
+import (
+	"github.com/playlist-tech/dramaturg/internal/decisions"
+	"github.com/playlist-tech/dramaturg/internal/format"
+)
 
 const (
 	StatusExact     = "exact"
@@ -17,6 +20,7 @@ const (
 )
 
 type Result struct {
+	decisions.Settlement
 	SchemaVersion  string         `json:"schema_version"`
 	Counterfactual bool           `json:"counterfactual,omitempty"`
 	RecordedAdvice bool           `json:"recorded_advice,omitempty"`
