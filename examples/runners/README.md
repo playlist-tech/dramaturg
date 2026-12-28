@@ -1,9 +1,17 @@
 # Try a model with Dramaturg
 
-These examples put the model connection in a separate executable. Choose the mode that
-matches a model source you already have. Start with the fictional case below. Inspect the
-case and make sure its evidence and any playbook may go to that source before using your
-own data.
+Dramaturg ships no model. A runner is a separate executable that connects one. These
+examples cover four sources, in the order to try them:
+
+1. [A signed-in command-line client](#signed-in-command-line-client) on a subscription you
+   already have. This is the default. It needs no endpoint and no key.
+2. [An HTTPS endpoint with a key](#https-endpoint-with-a-key).
+3. [A keyless local model](#keyless-local-model).
+4. [Your own platform](#your-own-platform): any agent service, job runner or gateway you
+   already operate.
+
+Start with the fictional case below. Inspect the case and make sure its evidence and any
+playbook may go to that source before using your own data.
 
 Build from the repository root in a private directory. Keep this shell open for the
 remaining examples.
@@ -28,26 +36,16 @@ and the variables named by `--runner-env`. It forwards no other credential varia
 A program can still read its own configuration and saved credentials through `HOME`.
 Only use trusted executables and operator-controlled arguments.
 
-## Chat completions over HTTPS
+## Signed-in command-line client
 
-Export `MODEL_ENDPOINT` with the complete HTTPS chat completions URL. Set
-`MODEL_KEY` through your secret manager. The last argument is the variable's name.
-Keep the value out of the command, history and run records.
+This is the default. You sign in to the client once, as you do for your own work, and the
+runner starts it for each case. No endpoint or key is needed.
 
-```sh
-dramaturg assess --case "$case_file" --work-dir "$trial" \
-  --runner 'model-runner chat "$MODEL_ENDPOINT" "$MODEL_NAME" MODEL_KEY' \
-  --runner-env MODEL_ENDPOINT --runner-env MODEL_NAME --runner-env MODEL_KEY
-```
-
-[Chat](http.go) sends one user message with bearer authentication and reads
-`choices[0].message.content`. It expects one complete response. Both HTTP modes
-connect directly, refuse redirects and reject credentials or query strings in the URL.
-
-## Command-line agent with a signed-in account
+It suits a machine a person signs in on. An unattended server has nobody to sign in or to
+renew the sign-in. Use a key, a local model or your own platform there.
 
 Name the client, then give its executable and a model. Set and export `AGENT_CLI` to the
-executable name on your path or its absolute path. No key variable is needed.
+executable name on your path or its absolute path.
 
 Each client runs in a private directory inside the [temporary directory owned by
 `assess`](../../README.md#assess-a-case). Dramaturg removes it even when a timeout
@@ -95,7 +93,23 @@ only. Check the flags with your own client version before using real cases. Use 
 signed-in profile and keep hooks, plugins and external tools out of it. An agent may send
 the prompt to its service.
 
-## Keyless local generation
+## HTTPS endpoint with a key
+
+Export `MODEL_ENDPOINT` with the complete HTTPS chat completions URL. Set
+`MODEL_KEY` through your secret manager. The last argument is the variable's name.
+Keep the value out of the command, history and run records.
+
+```sh
+dramaturg assess --case "$case_file" --work-dir "$trial" \
+  --runner 'model-runner chat "$MODEL_ENDPOINT" "$MODEL_NAME" MODEL_KEY' \
+  --runner-env MODEL_ENDPOINT --runner-env MODEL_NAME --runner-env MODEL_KEY
+```
+
+[Chat](http.go) sends one user message with bearer authentication and reads
+`choices[0].message.content`. It expects one complete response. Both HTTP modes
+connect directly, refuse redirects and reject credentials or query strings in the URL.
+
+## Keyless local model
 
 Set and export `MODEL_ENDPOINT` to a generation route on a numeric loopback address,
 for example `http://127.0.0.1:11434/api/generate`. Select an installed model with
@@ -109,6 +123,47 @@ dramaturg assess --case "$case_file" --work-dir "$trial" \
 
 [Local](http.go) sends `model`, `prompt`, `stream=false` and `format=json` over
 HTTP with no authorization header. It reads `response` from a completed generation.
+
+## Your own platform
+
+A runner is any command. If you already operate an agent service, a job runner or a model
+gateway, write a small wrapper that hands the prompt to it and prints the answer. Nothing
+in Dramaturg changes. This is the whole contract.
+
+| Part | What the wrapper gets or must do |
+| --- | --- |
+| Start | Dramaturg runs the command through `sh -c`, once for each case. |
+| Standard input | One prompt as text: the instructions, the advice schema and the case as JSON. |
+| Case file | With `--work-dir`, `DRAMATURG_CASE_FILE` holds the absolute path of the case alone, as JSON. Use it when the wrapper builds its own request. |
+| Answer | One advice JSON object on standard output and nothing else. With `--work-dir` the wrapper can write it to the path in `DRAMATURG_ADVICE_FILE`, and that file is used in place of standard output. |
+| Usage | Optional. With `--work-dir`, write `{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}` with your own figures to the path in `DRAMATURG_USAGE_FILE`. Leave out a figure the platform does not report. |
+| Environment | `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `USER`, `LOGNAME` and `SHELL` from your own. Name each further variable with `--runner-env NAME`. |
+| Temporary files | `TMPDIR` is a private directory for this call. Dramaturg removes it afterwards, also after a failure or a timeout. Keep scratch files there. |
+| Time limit | `--timeout` applies to each call. `assess` allows five minutes unless you set it. At the limit the command and every process it started are killed, and the call gives no advice. |
+| Failure | A non-zero exit, empty output or an answer that is not valid advice for the case gives no advice. Standard error goes to the operator, so keep case text out of it. |
+| Credentials | Give the wrapper only what it needs to ask for an answer. It must hold no credential that can write, publish or approve. |
+
+Dramaturg checks the answer against the case, so the wrapper does not have to: the JSON,
+the case revision, the option and the evidence references.
+
+In this wrapper `ask_platform` stands in for the call to your platform. It receives the
+prompt on standard input and must print the answer. Here it prints a stored answer, so the
+command runs as written.
+
+```sh
+cat > "$trial/platform-runner" <<'RUNNER'
+#!/bin/sh
+set -eu
+ask_platform() {
+  cat >/dev/null
+  cat examples/fixed-option-plan.advice.json
+}
+ask_platform
+RUNNER
+chmod +x "$trial/platform-runner"
+
+dramaturg assess --case "$case_file" --runner platform-runner
+```
 
 ## Measure the runner
 
