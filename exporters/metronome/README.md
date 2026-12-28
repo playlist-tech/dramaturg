@@ -536,10 +536,23 @@ unattended, use [an HTTPS endpoint with a key](../../examples/runners/README.md#
   8 KiB notice instead. List length alone never signals an omission.
 - **Reply bounds**. Reply entries enforce
   `batch.limits` (`max_reason_runes`, `max_answer_runes`, `max_missing_facts`,
-  `max_missing_fact_runes`, `max_integrity_bytes`, `max_reply_bytes`), emit `missing_facts`
-  arrays only on `abstain: true` (folding noted gaps into `reason` on `choice` / `answer`),
+  `max_missing_fact_runes`, `max_integrity_bytes`, `max_reply_bytes`),
   preserve categorical `confidence` (`low` | `medium` | `high`), reject run credentials and
   control characters, and attach a compact digest-only `integrity` JSON document.
+- **Missing facts and owner questions**. When the batch states `max_questions`,
+  `max_question_runes` and `max_question_key_runes`, the reply carries the advice's
+  `missing_facts` on any verdict and its `owner_questions` as `questions`, each with
+  `owner`, `question` and, from `blocker_key`, `blocker`. At most `max_questions` are sent
+  and question text is cut to `max_question_runes`. A question is left out when it or its
+  owner is blank, or when its owner is longer than `max_question_key_runes`. A blocker
+  longer than that limit is omitted and its question is kept. If the reply would exceed
+  `max_reply_bytes`, questions are dropped first, then missing facts, and the
+  recommendations are kept.
+  Metronome shows the missing facts to the owner with the recommendation. It stores the
+  questions on the recommendation for a router to read and does not show them to the owner.
+  A batch that does not state all three limits comes from a host that does not accept
+  these fields. Its reply has no `questions`, carries `missing_facts` only on
+  `abstain: true`, and folds noted gaps into `reason` on a `choice` or `answer`.
 - **Batch budgets**. The clock starts when the adapter enters `AdviseBatch`, before
   reading the batch and preparing cases. For a positive `batch.limits.deadline_seconds`,
   the adapter reserves 10% of the time (up to two seconds) for the reply. It sets aside
