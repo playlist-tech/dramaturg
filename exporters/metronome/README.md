@@ -548,6 +548,8 @@ unattended, use [an HTTPS endpoint with a key](../../examples/runners/README.md#
   longer than that limit is omitted and its question is kept. If the reply would exceed
   `max_reply_bytes`, questions are dropped first, then missing facts, and the
   recommendations are kept.
+  Metronome shows the missing facts to the owner with the recommendation. It stores the
+  questions on the recommendation for a router to read and does not show them to the owner.
   A batch that does not state all three limits comes from a host that does not accept
   these fields. Its reply has no `questions`, carries `missing_facts` only on
   `abstain: true`, and folds noted gaps into `reason` on a `choice` or `answer`.
