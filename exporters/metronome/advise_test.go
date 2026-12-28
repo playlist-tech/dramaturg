@@ -448,6 +448,86 @@ func scoreRecordedAdvice(t *testing.T, casesDir, decisionsPath, resultsDir strin
 	return resultList
 }
 
+func TestAdvisorEvidenceKeepsCheckResultsAndSliceContext(t *testing.T) {
+	var batch map[string]any
+	if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+		t.Fatal(err)
+	}
+	asks := map[string]map[string]any{}
+	for _, raw := range batch["asks"].([]any) {
+		ask := raw.(map[string]any)
+		asks[ask["flag_id"].(string)] = ask
+	}
+	pr := map[string]any{"kind": "pull_request", "repo": "acme/shop", "number": 7, "state": "open"}
+	asks["F2"]["refs"] = []any{pr}
+	asks["F6"]["related"] = []any{map[string]any{
+		"item_id": "I2", "status": "executing", "slice_id": "I2.1", "slice_status": "queued", "relation": "sibling",
+	}}
+	asks["F6"]["context"] = json.RawMessage(`[{"id":"slice","data":{
+		"id":"I2.2","position":2,"title":"Guide","after_items":["ACME-3"],
+		"decisions":[{"question":"Format?","assumed":"CSV","answer":"JSON","answered_at":"2026-11-26T08:30:00Z","affects":[2]}]
+	}}]`)
+	asks["F9"]["context"] = json.RawMessage(`[{"id":"proposal","data":[
+		{"title":"File","assumed_decisions":[{"question":"Label?","options":["Save","Export"],"assumed":"Save"}]},
+		{"title":"Guide","assumed_decisions":[{"question":"Format?","assumed":"CSV","affects":[2]}]}
+	]}]`)
+	asks["F11"]["context"] = json.RawMessage(`[{"id":"amendment","data":{"patch":[
+		{"title":"Worker","assumed_decisions":[{"question":"Queue?","assumed":"FIFO"}]}
+	]}}]`)
+
+	summaries := func() map[string]string {
+		t.Helper()
+		data, err := json.Marshal(batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := metronome.ParseAdvisorBatch(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, ask := range parsed.Asks {
+			c, ok, skip, err := metronome.BuildAdvisorCase(parsed, ask)
+			if err != nil || !ok {
+				t.Fatalf("%s skipped %q, error %v", ask.FlagID, skip, err)
+			}
+			for _, ev := range c.Evidence {
+				out[ask.FlagID+"/"+ev.ID] = ev.Summary
+			}
+		}
+		return out
+	}
+	if got := summaries()["F2/review"]; got != "PR acme/shop#7 (open)" {
+		t.Errorf("old PR evidence changed: %s", got)
+	}
+	for _, state := range []string{"pending", "success", "failure"} {
+		pr["checks"] = state
+		if got := summaries()["F2/review"]; got != "PR acme/shop#7 (open) checks="+state {
+			t.Errorf("checks %q: %s", state, got)
+		}
+	}
+	got := summaries()
+	for key, want := range map[string][]string{
+		"F6/related-items": {"I2", "slice I2.1", "[executing]", "slice status=queued", "sibling"},
+		"F6/slice":         {"Position: 2", "After items: ACME-3", "Format?", `assumed="CSV"`, `answer="JSON"`, "2026-11-26T08:30:00Z", "affects=[2]"},
+		"F9/proposal":      {"1. File", "Label?", `assumed="Save"`, `options=["Save" "Export"]`, "2. Guide", "Format?", `assumed="CSV"`, "affects=[2]"},
+		"F11/proposal":     {"Worker", "Queue?", `assumed="FIFO"`},
+	} {
+		rest := got[key]
+		for _, field := range want {
+			_, tail, found := strings.Cut(rest, field)
+			if !found {
+				t.Errorf("%s missing or misplaced %q in %q", key, field, got[key])
+				break
+			}
+			rest = tail
+		}
+	}
+	if strings.Contains(got["F9/proposal"], "answer=") {
+		t.Errorf("assumption presented as an answer: %s", got["F9/proposal"])
+	}
+}
+
 func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 	if got := metronome.AdvisorOwnerID("default", "pat"); got != "o_cb4d11d56e9e3ecf10f2e3e3" {
 		t.Fatalf("AdvisorOwnerID(default, pat) = %q, want o_cb4d11d56e9e3ecf10f2e3e3", got)

@@ -63,12 +63,14 @@ type AdvisorPart struct {
 }
 
 type AdvisorRelated struct {
-	ItemID   string `json:"item_id,omitempty"`
-	Ref      string `json:"ref,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Status   string `json:"status,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	Relation string `json:"relation"`
+	ItemID      string `json:"item_id,omitempty"`
+	SliceID     string `json:"slice_id,omitempty"`
+	Ref         string `json:"ref,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Status      string `json:"status,omitempty"`
+	SliceStatus string `json:"slice_status,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Relation    string `json:"relation"`
 }
 
 type AdvisorRef struct {
@@ -79,6 +81,7 @@ type AdvisorRef struct {
 	HeadSHA  string `json:"head_sha,omitempty"`
 	MergeSHA string `json:"merge_sha,omitempty"`
 	State    string `json:"state,omitempty"`
+	Checks   string `json:"checks,omitempty"`
 	Line     string `json:"line,omitempty"`
 }
 
@@ -680,16 +683,34 @@ func buildAdvisorItemEvidence(ask AdvisorAsk, parts map[string]AdvisorPart, slug
 	}, true
 }
 
+func advisorDecisionSummary(d planDecisionPayload, answer, answeredAt string) string {
+	line := fmt.Sprintf("Decision %q assumed=%q", d.Question, d.Assumed)
+	if trimBlank(answer) != "" {
+		line += fmt.Sprintf(" answer=%q", answer)
+	}
+	if at := trimBlank(answeredAt); at != "" {
+		line += fmt.Sprintf(" answered_at=%q", at)
+	}
+	if len(d.Options) > 0 {
+		line += fmt.Sprintf(" options=%q", d.Options)
+	}
+	if len(d.Affects) > 0 {
+		line += fmt.Sprintf(" affects=%v", d.Affects)
+	}
+	return line
+}
+
 func buildAdvisorProposalEvidence(ask AdvisorAsk, part AdvisorPart, isAmend bool, slug digester) (format.Evidence, bool) {
 	type proposalSlice struct {
-		Title      string   `json:"title"`
-		Repo       string   `json:"repo"`
-		Criteria   []string `json:"criteria"`
-		Approvers  int      `json:"approvers"`
-		Notes      string   `json:"notes"`
-		After      []int    `json:"after"`
-		AfterItems []string `json:"after_items"`
-		Release    bool     `json:"release"`
+		Title            string                `json:"title"`
+		Repo             string                `json:"repo"`
+		Criteria         []string              `json:"criteria"`
+		Approvers        int                   `json:"approvers"`
+		Notes            string                `json:"notes"`
+		After            []int                 `json:"after"`
+		AfterItems       []string              `json:"after_items"`
+		AssumedDecisions []planDecisionPayload `json:"assumed_decisions"`
+		Release          bool                  `json:"release"`
 	}
 	formatSlice := func(idx int, sl proposalSlice) string {
 		var b strings.Builder
@@ -711,6 +732,9 @@ func buildAdvisorProposalEvidence(ask AdvisorAsk, part AdvisorPart, isAmend bool
 		}
 		if notes := trimBlank(sl.Notes); notes != "" {
 			b.WriteString("\n   Notes: " + notes)
+		}
+		for _, decision := range sl.AssumedDecisions {
+			b.WriteString("\n   " + advisorDecisionSummary(decision, "", ""))
 		}
 		for _, c := range cleanList(sl.Criteria) {
 			b.WriteString("\n   - " + c)
@@ -778,19 +802,35 @@ func buildAdvisorSliceEvidence(ask AdvisorAsk, parts map[string]AdvisorPart, slu
 	sliceID := trimBlank(ask.SliceID)
 	if has && !slicePart.Missing {
 		var parsed struct {
-			ID        string   `json:"id"`
-			Title     string   `json:"title"`
-			Repo      string   `json:"repo"`
-			Status    string   `json:"status"`
-			Criteria  []string `json:"criteria"`
-			Approvers int      `json:"approvers"`
-			Notes     string   `json:"notes"`
+			ID         string   `json:"id"`
+			Title      string   `json:"title"`
+			Repo       string   `json:"repo"`
+			Status     string   `json:"status"`
+			Criteria   []string `json:"criteria"`
+			Approvers  int      `json:"approvers"`
+			Notes      string   `json:"notes"`
+			Position   int      `json:"position"`
+			AfterItems []string `json:"after_items"`
+			Decisions  []struct {
+				planDecisionPayload
+				Answer     string `json:"answer"`
+				AnsweredAt string `json:"answered_at"`
+			} `json:"decisions"`
 		}
 		if !slicePart.Truncated && len(bytes.TrimSpace(slicePart.Data)) > 0 && json.Unmarshal(slicePart.Data, &parsed) == nil {
 			if trimBlank(parsed.ID) != "" {
 				sliceID = trimBlank(parsed.ID)
 			}
 			lines = append(lines, fmt.Sprintf("Slice %s: %s", sliceID, trimBlank(parsed.Title)))
+			if parsed.Position > 0 {
+				lines = append(lines, fmt.Sprintf("Position: %d", parsed.Position))
+			}
+			if deps := cleanList(parsed.AfterItems); len(deps) > 0 {
+				lines = append(lines, "After items: "+strings.Join(deps, ", "))
+			}
+			for _, decision := range parsed.Decisions {
+				lines = append(lines, advisorDecisionSummary(decision.planDecisionPayload, decision.Answer, decision.AnsweredAt))
+			}
 			if trimBlank(parsed.Repo) != "" {
 				lines = append(lines, "Repository: "+trimBlank(parsed.Repo))
 			}
@@ -842,6 +882,9 @@ func buildAdvisorReviewRefEvidence(ask AdvisorAsk, slug digester) (format.Eviden
 		desc := fmt.Sprintf("PR %s#%d", trimBlank(ref.Repo), ref.Number)
 		if trimBlank(ref.State) != "" {
 			desc += " (" + trimBlank(ref.State) + ")"
+		}
+		if checks := trimBlank(ref.Checks); checks != "" {
+			desc += " checks=" + checks
 		}
 		if trimBlank(ref.HeadSHA) != "" {
 			desc += " head=" + trimBlank(ref.HeadSHA)
@@ -995,11 +1038,17 @@ func buildAdvisorRelatedEvidence(ask AdvisorAsk, slug digester) (format.Evidence
 		default:
 			line = "- related dependency"
 		}
+		if id := trimBlank(rel.SliceID); id != "" {
+			line += " (slice " + id + ")"
+		}
 		if trimBlank(rel.Title) != "" {
 			line += ": " + trimBlank(rel.Title)
 		}
 		if trimBlank(rel.Status) != "" {
 			line += " [" + trimBlank(rel.Status) + "]"
+		}
+		if status := trimBlank(rel.SliceStatus); status != "" {
+			line += " (slice status=" + status + ")"
 		}
 		if trimBlank(rel.Relation) != "" {
 			line += " (" + trimBlank(rel.Relation) + ")"
