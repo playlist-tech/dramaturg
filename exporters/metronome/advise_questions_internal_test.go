@@ -57,10 +57,14 @@ func TestAnOwnerQuestionThatIsBlankAfterCleaningIsLeftOut(t *testing.T) {
 }
 
 func TestAnOwnerQuestionWithARunCredentialOrControlCharacterFailsTheReply(t *testing.T) {
+	credential := "mrt_run1_" + strings.Repeat("a", 43)
 	for name, q := range map[string]format.OwnerQuestion{
-		"control in question": {Owner: "team-a", Question: "Bell\a?"},
-		"control in owner":    {Owner: "team\x00a", Question: "Who?"},
-		"control in blocker":  {Owner: "team-a", Question: "Who?", BlockerKey: "cut\x1bover"},
+		"credential in question": {Owner: "team-a", Question: "Is " + credential + " still valid?"},
+		"credential in owner":    {Owner: credential, Question: "Who?"},
+		"credential in blocker":  {Owner: "team-a", Question: "Who?", BlockerKey: credential},
+		"control in question":    {Owner: "team-a", Question: "Bell\a?"},
+		"control in owner":       {Owner: "team\x00a", Question: "Who?"},
+		"control in blocker":     {Owner: "team-a", Question: "Who?", BlockerKey: "cut\x1bover"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := advisorQuestions([]format.OwnerQuestion{q}, questionLimits)
