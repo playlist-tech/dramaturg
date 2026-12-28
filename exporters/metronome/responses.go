@@ -2,7 +2,6 @@ package metronome
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -221,64 +220,15 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 	return data, summary, nil
 }
 
-func checkResponsesOutputPath(path, casesDir string, otherOutputs ...string) error {
-	clean := filepath.Clean(path)
-	resolved, err := resolveComparablePath(clean)
-	if err != nil {
-		return fmt.Errorf("responses output path: %w", err)
-	}
-	overlaps, err := pathsOverlap(resolved, casesDir)
-	if err != nil {
-		return err
-	}
-	if overlaps {
-		return errors.New("responses output file must not be the cases directory, inside it or above it")
-	}
-	for _, other := range otherOutputs {
-		if trimBlank(other) == "" {
-			continue
-		}
-		overlaps, err := pathsOverlap(resolved, trimBlank(other))
-		if err != nil {
-			return err
-		}
-		if overlaps {
-			return errors.New("responses output file and another file of this run must be distinct paths, neither inside the other")
-		}
-	}
-	if info, err := os.Lstat(clean); err == nil {
-		if info.IsDir() {
-			return fmt.Errorf("responses output path %s is an existing directory", clean)
-		}
-		return fmt.Errorf("responses output file %s already exists", clean)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("responses output path: %w", err)
-	}
-	return nil
+func checkResponsesOutput(opts Options, casesDir, primary string, otherOutputs ...string) error {
+	return checkOptionalOutput("responses", opts.ResponsesPath, casesDir, primary, otherOutputs...)
 }
 
-func pathsOverlap(resolved, other string) (bool, error) {
-	resolvedOther, err := resolveComparablePath(other)
-	if err != nil {
-		return false, err
-	}
-	a, b := strings.ToLower(resolved), strings.ToLower(resolvedOther)
-	return a == b || isStrictlyWithinDir(a, b) || isStrictlyWithinDir(b, a), nil
-}
-
-func checkResponsesOutput(opts Options, casesDir string, otherOutputs ...string) error {
-	path := trimBlank(opts.ResponsesPath)
-	if path == "" {
-		return nil
-	}
-	return checkResponsesOutputPath(path, casesDir, otherOutputs...)
-}
-
-func prepareResponses(ordered []Event, opts Options, dig digester, casesDir string, otherOutputs ...string) ([]byte, *ResponsesSummary, error) {
+func prepareResponses(ordered []Event, opts Options, dig digester, casesDir, primary string, otherOutputs ...string) ([]byte, *ResponsesSummary, error) {
 	if trimBlank(opts.ResponsesPath) == "" {
 		return nil, nil, nil
 	}
-	if err := checkResponsesOutput(opts, casesDir, otherOutputs...); err != nil {
+	if err := checkResponsesOutput(opts, casesDir, primary, otherOutputs...); err != nil {
 		return nil, nil, err
 	}
 	outcome, err := replayHistoryWithPending(ordered, opts.Redact, false, codeHostScope{}, dig)
