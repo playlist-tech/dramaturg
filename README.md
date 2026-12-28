@@ -56,22 +56,26 @@ a signed-in command-line agent or a local model server and measure the results.
 - The prompt holds the instructions, the advice schema and the case. Without `--out`, the
   advice goes to standard output.
 - The runner command runs through `sh -c`. It must finish within `--timeout` (five minutes
-  unless you set it), or it is stopped along with the processes it started. Interrupting
-  `dramaturg` stops them too, and so does the runner finishing: a helper it leaves behind
-  does not outlive the command.
-- The runner sees only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `USER`,
-  `LOGNAME` and `SHELL` from your environment. Name any other variable it needs with
-  `--runner-env NAME`, once per variable. Give it no credential that can write, publish or
-  approve.
+  unless you set it). On Unix, Dramaturg kills the process group at the deadline, on
+  interruption or when the runner exits. Allow up to four extra seconds for shutdown,
+  two for open pipes and two for temporary file cleanup. A timeout produces no advice.
+- Each runner gets a private `TMPDIR` under the system temporary directory, even with
+  `--runner-env TMPDIR`. Dramaturg removes it after each call, including failed and
+  timed-out calls. If cleanup fails or exceeds its budget, the call reports an error
+  and files may remain. A forced stop of Dramaturg itself can also leave files behind.
+- The runner inherits only `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `USER`,
+  `LOGNAME` and `SHELL`. Name other variables it needs with `--runner-env NAME`, once per
+  variable. Give it no credential that can write, publish or approve.
 - For a runner that has no standard input or prints other text, pass `--work-dir DIR` with
   an existing directory. Dramaturg writes the case to `DIR/case.json` and sets
   `DRAMATURG_CASE_FILE` and `DRAMATURG_ADVICE_FILE` to absolute paths. Advice written to
-  that file is used in place of standard output.
+  that file is used in place of standard output. Use regular files for advice and usage.
+  The work directory and its files are yours to keep or remove.
 - Empty output, output that is not valid advice for the case, a failing runner and a
   timeout all exit with status 1, say what was wrong, and leave `--out` unwritten.
 
-Dramaturg opens no network connection itself. It writes only to `--out`, `--work-dir` and
-the run record file.
+Dramaturg opens no network connection itself. Outside the temporary directory, `assess`
+writes only to `--out`, `--work-dir` and the run record file.
 
 For an open question, use `assess --bind-to KEY` to save advice with its recipient and
 input fingerprints. Run `validate --attachment FILE --case FILE --bind-to KEY` against

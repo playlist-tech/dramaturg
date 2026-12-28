@@ -3,9 +3,12 @@
 package assess
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
+
+const runnerReadFlags = os.O_RDONLY | syscall.O_NONBLOCK | syscall.O_NOCTTY
 
 func stopWithChildren(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
