@@ -80,7 +80,8 @@ that is in no proposal is ignored.
 The reasons file is trusted input. A reason is matched to a decision by scope, case and
 revision only, and nothing in the file says who wrote it, so the command cannot check that
 a reason came from the person who made the decision. Take it from the same host export as
-the decisions file.
+the decisions file (for Metronome, pass `--reasons-out FILE` to
+[`dramaturg-metronome-export`](../exporters/metronome/README.md#write-the-stated-reasons-file-with---reasons-out)).
 
 The runner never receives the person's identifier, and never sees another person's
 decisions or reasons.

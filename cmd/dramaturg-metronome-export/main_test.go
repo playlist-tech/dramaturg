@@ -1080,3 +1080,83 @@ func TestCLIAdvisorOwnerIDsMatchesHostPseudonymousDigestAndRejectsRedactOrKeyEnv
 		t.Fatalf("expected o_cb4d11d56e9e3ecf10f2e3e3 in decisions.json:\n%s", decBytes)
 	}
 }
+
+func TestCLIReasonsOutWritesStatedReasonsAndRejectsInvalidCombinations(t *testing.T) {
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "workstream_created", "at": "2026-02-15T08:00:00Z", "data": map[string]any{"workstream": "acme"}},
+		{"seq": 2, "id": "E2", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "title": "Split migration", "owner": "pat@example.com",
+		}},
+		{"seq": 3, "id": "E3", "type": "plan_proposed", "at": "2026-02-15T08:02:00Z", "data": map[string]any{
+			"item_id": "I1", "run_id": "R1", "approver": "pat@example.com",
+			"slices": []map[string]any{{"title": "Combined slice", "repo": "acme/service"}},
+		}},
+		{"seq": 4, "id": "E4", "type": "plan_declined", "at": "2026-02-15T08:05:00Z", "data": map[string]any{
+			"item_id": "I1", "revision": 3, "reason": "Split schema migration into its own slice.",
+		}},
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	eventsPath := filepath.Join(dir, "events.json")
+	if err := os.WriteFile(eventsPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	noNetwork := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected network call before CLI validation: %s", r.URL.String())
+			return nil, nil
+		}),
+	}
+	lookup := func(key string) (string, bool) { return "token", key == "METRONOME_TOKEN" }
+
+	for _, badArgs := range [][]string{
+		{"--events", eventsPath, "--cases-dir", filepath.Join(dir, "c1"), "--decisions-out", filepath.Join(dir, "d1.json"), "--reasons-out", " "},
+		{"--url", "https://metronome.example.com", "--pending", "--cases-dir", filepath.Join(dir, "c2"), "--reasons-out", filepath.Join(dir, "r2.json")},
+		{"--url", "https://metronome.example.com", "--redact", "--cases-dir", filepath.Join(dir, "c3"), "--decisions-out", filepath.Join(dir, "d3.json"), "--reasons-out", filepath.Join(dir, "r3.json")},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := runWithClient(badArgs, lookup, noNetwork, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v: exit %d, want 2 (stderr=%q)", badArgs, code, stderr.String())
+		}
+	}
+
+	var overlapOut, overlapErr bytes.Buffer
+	cachePath := filepath.Join(dir, "shared.json")
+	if code := runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--events-cache", cachePath,
+		"--reasons-out", filepath.Join(dir, "SHARED.json"),
+		"--cases-dir", filepath.Join(dir, "c4"),
+		"--decisions-out", filepath.Join(dir, "d4.json"),
+	}, lookup, noNetwork, &overlapOut, &overlapErr); code != 1 || !strings.Contains(overlapErr.String(), "reasons output") {
+		t.Fatalf("cache overlap: exit %d, stderr %q", code, overlapErr.String())
+	}
+
+	reasonsPath := filepath.Join(dir, "reasons.json")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--events", eventsPath,
+		"--cases-dir", filepath.Join(dir, "cases"),
+		"--decisions-out", filepath.Join(dir, "decisions.json"),
+		"--reasons-out", reasonsPath,
+	}, lookup, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	written, err := os.ReadFile(reasonsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"case_id": "plan-I1"`, `"case_revision": "seq-3"`, `"reason": "Split schema migration into its own slice."`} {
+		if !strings.Contains(string(written), want) {
+			t.Errorf("reasons.json lacks %s:\n%s", want, written)
+		}
+	}
+	if !strings.Contains(stdout.String(), `"reasons":{"written":1}`) {
+		t.Errorf("stdout summary lacks reasons count: %s", stdout.String())
+	}
+}
