@@ -150,6 +150,10 @@ func resolveOutcomesCutoff(ordered []Event, selected []exportedRecord, rawCutoff
 }
 
 func buildOutcomes(ordered []Event, selected []exportedRecord, opts Options) ([]byte, OutcomesSummary, error) {
+	horizon, err := ValidateOutcomesHorizon(opts.OutcomesHorizon)
+	if err != nil {
+		return nil, OutcomesSummary{}, err
+	}
 	cutoff, err := resolveOutcomesCutoff(ordered, selected, opts.ObservedThrough)
 	if err != nil {
 		return nil, OutcomesSummary{}, err
@@ -165,13 +169,10 @@ func buildOutcomes(ordered []Event, selected []exportedRecord, opts Options) ([]
 			summary.Unlinked++
 			continue
 		}
-		if len(rec.outcomeSignals) == 0 && (rec.decision.Outcome == "" || rec.decision.Outcome == "unknown") {
-			summary.Unsettled++
-			continue
-		}
 		decAt := rec.decision.DecidedAt.UTC()
 		decAtStr := decAt.Format(time.RFC3339Nano)
 		skewed := false
+		adverseInWindow := false
 		seen := map[outcomeSignalRow]bool{}
 		sigs := make([]outcomeSignalRow, 0, len(rec.outcomeSignals))
 		for _, sig := range rec.outcomeSignals {
@@ -186,6 +187,14 @@ func buildOutcomes(ordered []Event, selected []exportedRecord, opts Options) ([]
 				skewed = true
 				break
 			}
+			inWin, err := format.CompareRFC3339After(decAtStr, horizon, obsStr)
+			if err != nil {
+				skewed = true
+				break
+			}
+			if inWin >= 0 {
+				adverseInWindow = true
+			}
 			row := outcomeSignalRow{
 				Kind:       sig.kind,
 				ObservedAt: obsStr,
@@ -197,6 +206,10 @@ func buildOutcomes(ordered []Event, selected []exportedRecord, opts Options) ([]
 		}
 		if skewed {
 			summary.TimestampSkew++
+			continue
+		}
+		if !rec.outcomeSettled && !adverseInWindow {
+			summary.Unsettled++
 			continue
 		}
 		slices.SortFunc(sigs, func(a, b outcomeSignalRow) int {

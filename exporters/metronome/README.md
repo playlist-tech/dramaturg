@@ -340,24 +340,27 @@ dramaturg validate --outcomes outcomes.json
   contiguous `1..N` event sequence history and refuses partial extracts or sequence gaps
   before writing any files.
 - Writes one `{scope, case_id, case_revision, decided_at, signals}` row for each in-cohort
-  item or slice decision that either recorded at least one adverse signal or reached a
-  settled tracker outcome (`item_done`, `release_done`, `deploy_recorded` or
-  `planned_release_signed_off`), working in both plain and `--redact` modes.
-  Workstream-subject asks without item linkage (`unlinked`), unfinished items with no
-  recorded adverse signal (`unsettled`) and decisions with non-monotonic pre-decision signal
-  timestamps (`timestamp_skew`) are omitted and counted in the `outcomes` summary so
-  downstream commands classify them as `unknown` rather than `mature and clean` by
-  inactivity.
+  item or slice decision that either reached a settled tracker completion event
+  (`item_done`, `release_done`, `deploy_recorded` or `planned_release_signed_off`) or
+  recorded at least one adverse signal inside `[decided_at, decided_at + horizon]`
+  (inclusive), working in both plain and `--redact` modes. Workstream-subject asks without
+  item linkage (`unlinked`), unfinished items without an in-window adverse signal
+  (`unsettled` — including unfinished items whose only adverse signal occurred after the
+  horizon, so a late signal never makes an unsettled window read `clean`) and decisions with
+  non-monotonic pre-decision signal timestamps (`timestamp_skew`) are omitted and counted in
+  the `outcomes` summary so downstream commands classify them as `unknown` rather than
+  `mature and clean` by inactivity.
 - Post-decision adverse events on the item or its slices emit `{kind, observed_at}` signals:
   `plan_sent_back` (on the item's last approved plan), `pr_reopened` (matching host
   `{pr: "owner/repo#number"}` events against explicit `pr_opened` and `pr_adopted`
   references across `repo_renamed`, as well as legacy `{slice_id}` events, without altering
   `*.case.json` or `decisions.json`), `deploy_fix_forward` and `release_fix_forward` as
   `reopened`; `deploy_revert` as `reverted` (excluding the flag that raised the revert or
-  fix-forward decision itself). Decisions with no adverse events emit `signals: []`. Note
-  that `clean` (`signals: []` through the follow-up window) only indicates that none of
-  these tracked host events was recorded in the log — on workstreams that rarely record
-  reopen, revert or fix-forward events, it reflects the absence of those signals rather than
+  fix-forward decision itself). Pre-merge review fix rounds (`rework_*`) are not treated as
+  adverse outcomes, and decisions with no adverse events emit `signals: []`. Note that
+  `clean` (`signals: []` through the follow-up window) only indicates that none of these
+  tracked host events was recorded in the log — on workstreams that rarely record reopen,
+  revert or fix-forward events, it reflects the absence of those signals rather than
   independent proof that the decision was right.
 - The file is created with `0600` permissions, must not already exist or overlap any other
   output or cache path, and is refused with `--pending`. When `--outcomes-out` is set, the

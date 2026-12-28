@@ -33,6 +33,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 	l.add("plan_approved", "2026-05-01T08:00:00Z", map[string]any{
 		"item_id": "I_LATE", "revision": 3, "confirmed_tier": 2, "slice_ids": []string{"I_LATE.1"},
 	})
+	l.add("item_done", "2026-05-01T08:30:00Z", map[string]any{"item_id": "I_LATE"})
 
 	l.add("flag_raised", "2026-05-01T09:00:00Z", map[string]any{
 		"flag_id": "F_WS", "subject": map[string]any{"kind": "workstream", "id": "acme"},
@@ -50,7 +51,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 		"slices": []map[string]any{{"title": "Clean slice", "repo": "acme/service"}},
 	})
 	l.add("plan_approved", "2026-05-01T10:00:00Z", map[string]any{
-		"item_id": "I_CLEAN", "revision": 8, "confirmed_tier": 1, "slice_ids": []string{"I_CLEAN.1"},
+		"item_id": "I_CLEAN", "revision": 9, "confirmed_tier": 1, "slice_ids": []string{"I_CLEAN.1"},
 	})
 	l.add("plan_auto_approved", "2026-05-01T10:00:00Z", map[string]any{"item_id": "I_CLEAN", "notice_id": "N_CLEAN"})
 	l.add("item_done", "2026-05-01T12:00:00Z", map[string]any{"item_id": "I_CLEAN"})
@@ -63,14 +64,14 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 		"slices": []map[string]any{{"title": "First attempt", "repo": "acme/service"}},
 	})
 	l.add("plan_declined", "2026-05-01T11:00:00Z", map[string]any{
-		"item_id": "I_WITHDRAWN", "revision": 13, "reason": "Split first attempt.",
+		"item_id": "I_WITHDRAWN", "revision": 14, "reason": "Split first attempt.",
 	})
 	l.add("plan_proposed", "2026-05-01T11:05:00Z", map[string]any{
 		"item_id": "I_WITHDRAWN", "run_id": "RW2", "approver": planOwner,
 		"slices": []map[string]any{{"title": "Second attempt", "repo": "acme/service"}},
 	})
 	l.add("plan_approved", "2026-05-01T11:10:00Z", map[string]any{
-		"item_id": "I_WITHDRAWN", "revision": 15, "confirmed_tier": 2, "slice_ids": []string{"I_WITHDRAWN.1"},
+		"item_id": "I_WITHDRAWN", "revision": 16, "confirmed_tier": 2, "slice_ids": []string{"I_WITHDRAWN.1"},
 	})
 	l.add("plan_sent_back", "2026-05-01T14:00:00Z", map[string]any{
 		"item_id": "I_WITHDRAWN", "reason": "Premise changed.",
@@ -84,7 +85,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 		"slices": []map[string]any{{"title": "Deployable slice", "repo": "acme/service"}},
 	})
 	l.add("plan_approved", "2026-05-02T09:00:00Z", map[string]any{
-		"item_id": "I_REVERT", "revision": 19, "confirmed_tier": 2, "slice_ids": []string{"I_REVERT.1"},
+		"item_id": "I_REVERT", "revision": 20, "confirmed_tier": 2, "slice_ids": []string{"I_REVERT.1"},
 	})
 	l.add("pr_opened", "2026-05-02T09:30:00Z", map[string]any{
 		"slice_id": "I_REVERT.1", "repo": "acme/service", "number": 41, "head_sha": "abcdef1",
@@ -110,7 +111,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 		"slices": []map[string]any{{"title": "Fix slice", "repo": "acme/service"}},
 	})
 	l.add("plan_approved", "2026-05-02T11:50:00Z", map[string]any{
-		"item_id": "I_FIX", "revision": 28, "confirmed_tier": 2, "slice_ids": []string{"I_FIX.1"},
+		"item_id": "I_FIX", "revision": 29, "confirmed_tier": 2, "slice_ids": []string{"I_FIX.1"},
 	})
 	l.add("flag_raised", "2026-05-02T12:10:00Z", map[string]any{
 		"flag_id": "F_DFF", "subject": map[string]any{"kind": "item", "id": "I_FIX"},
@@ -144,7 +145,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 		"slices": []map[string]any{{"title": "Recent slice", "repo": "acme/service"}},
 	})
 	l.add("plan_approved", "2026-05-05T06:00:00Z", map[string]any{
-		"item_id": "I_PENDING", "revision": 39, "confirmed_tier": 2, "slice_ids": []string{"I_PENDING.1"},
+		"item_id": "I_PENDING", "revision": 40, "confirmed_tier": 2, "slice_ids": []string{"I_PENDING.1"},
 	})
 	l.add("item_done", "2026-05-05T12:00:00Z", map[string]any{"item_id": "I_PENDING"})
 	return l.events
@@ -221,23 +222,23 @@ func TestOutcomesExportClassifiesSignalsHorizonsAndUnlinkedDecisionsAndJoinsRepo
 				for _, d := range doc.Decisions {
 					byRev[d.CaseID+"@"+d.CaseRevision] = len(d.Signals)
 				}
-				if _, present := byRev["ask-F_WS@seq-5"]; present {
+				if _, present := byRev["ask-F_WS@seq-6"]; present {
 					t.Errorf("workstream-subject ask should be omitted as unlinked, got %v", byRev)
 				}
-				if _, present := byRev["plan-I_WITHDRAWN@seq-13"]; present {
+				if _, present := byRev["plan-I_WITHDRAWN@seq-14"]; present {
 					t.Errorf("unfinished zero-signal decline on I_WITHDRAWN should be omitted as unsettled, got %v", byRev)
 				}
-				if byRev["plan-I_WITHDRAWN@seq-15"] != 1 {
+				if byRev["plan-I_WITHDRAWN@seq-16"] != 1 {
 					t.Errorf("plan_sent_back should attach to last approved plan: %v", byRev)
 				}
-				if byRev["plan-I_REVERT@seq-19"] != 2 || byRev["ask-F_REV@seq-23"] != 0 {
+				if byRev["plan-I_REVERT@seq-20"] != 2 || byRev["ask-F_REV@seq-24"] != 0 {
 					t.Errorf("pr_reopened {pr} and deploy_revert should attach to prior item plan while excluding F_REV: %v", byRev)
 				}
-				if byRev["plan-I_FIX@seq-28"] != 2 || byRev["ask-F_DFF@seq-30"] != 1 || byRev["ask-F_RFF@seq-33"] != 0 {
+				if byRev["plan-I_FIX@seq-29"] != 2 || byRev["ask-F_DFF@seq-31"] != 1 || byRev["ask-F_RFF@seq-34"] != 0 {
 					t.Errorf("fix_forward signal exclusions mismatch: %v", byRev)
 				}
 				if byRev["plan-I_LATE@seq-3"] != 1 {
-					t.Errorf("expected post-horizon signal recorded on plan-I_LATE@seq-3, got %v", byRev)
+					t.Errorf("expected post-horizon signal recorded on settled plan-I_LATE@seq-3, got %v", byRev)
 				}
 			}
 
@@ -708,6 +709,94 @@ func TestOutcomesExportLinksHostPRReopenedAndRejectsSequenceGaps(t *testing.T) {
 		}, filepath.Join(shufDir, "cases"), filepath.Join(shufDir, "decisions.json"))
 		if err != nil || shufSum.Outcomes == nil || shufSum.Outcomes.Written != 1 || shufSum.Outcomes.Signals != 1 {
 			t.Fatalf("out-of-order contiguous export: sum=%+v err=%v", shufSum.Outcomes, err)
+		}
+	})
+
+	t.Run("late adverse signal on unsettled item stays unsettled and never unlocks delegation", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			signalAt    string
+			bySlice     bool
+			settledAt   string
+			wantWritten int
+			wantUnset   int
+			wantFinding string
+		}{
+			{name: "unsettled +25h host pr_reopened stays unsettled", signalAt: "2026-05-02T10:00:00Z", wantUnset: 1, wantFinding: delegation.FindingNotEnough},
+			{name: "unsettled +25h legacy slice pr_reopened stays unsettled", signalAt: "2026-05-02T10:00:00Z", bySlice: true, wantUnset: 1, wantFinding: delegation.FindingNotEnough},
+			{name: "unsettled exact +24h boundary pr_reopened writes adverse", signalAt: "2026-05-02T09:00:00Z", wantWritten: 1, wantFinding: delegation.FindingNotEnough},
+			{name: "settled after +25h legacy slice pr_reopened writes clean window", signalAt: "2026-05-02T10:00:00Z", bySlice: true, settledAt: "2026-05-02T12:00:00Z", wantWritten: 1, wantFinding: delegation.FindingSupports},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				l := &eventLog{t: t}
+				l.add("workstream_created", "2026-05-01T08:00:00Z", map[string]any{"workstream": "acme"})
+				l.add("item_added", "2026-05-01T08:01:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "title": "Check liveness", "owner": planOwner})
+				l.add("plan_proposed", "2026-05-01T08:02:00Z", map[string]any{
+					"item_id": "I1", "run_id": "R1", "approver": planOwner,
+					"slices": []map[string]any{{"title": "Slice 1", "repo": "acme/demo"}},
+				})
+				l.add("plan_approved", "2026-05-01T09:00:00Z", map[string]any{"item_id": "I1", "revision": 3, "confirmed_tier": 2, "slice_ids": []string{"I1.1"}})
+				l.add("pr_opened", "2026-05-01T09:05:00Z", map[string]any{"slice_id": "I1.1", "repo": "acme/demo", "number": 1, "head_sha": "abcd"})
+				if tc.bySlice {
+					l.add("pr_reopened", tc.signalAt, map[string]any{"slice_id": "I1.1"})
+				} else {
+					l.add("pr_reopened", tc.signalAt, map[string]any{"pr": "acme/demo#1"})
+				}
+				if tc.settledAt != "" {
+					l.add("item_done", tc.settledAt, map[string]any{"item_id": "I1"})
+				}
+				l.add("workstream_created", "2026-05-03T09:00:00Z", map[string]any{"workstream": "other"})
+
+				root := t.TempDir()
+				casesDir := filepath.Join(root, "cases")
+				decPath := filepath.Join(root, "decisions.json")
+				outPath := filepath.Join(root, "outcomes.json")
+				sum, err := metronome.ExportEvents(l.events, metronome.Options{
+					Workstream: "acme", Key: []byte("late-key"), OutcomesPath: outPath, OutcomesHorizon: "24h",
+				}, casesDir, decPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if sum.Outcomes == nil || sum.Outcomes.Written != tc.wantWritten || sum.Outcomes.Unsettled != tc.wantUnset {
+					t.Fatalf("sum.Outcomes = %+v, want Written=%d Unsettled=%d", sum.Outcomes, tc.wantWritten, tc.wantUnset)
+				}
+
+				resDir := filepath.Join(root, "results")
+				if _, err := backtest.Run(context.Background(), backtest.Config{
+					CasesDir: casesDir, DecisionsFile: decPath, OutDir: resDir,
+					Recorded: func(c format.Case) []backtest.Recorded {
+						return []backtest.Recorded{{
+							Advice: format.Advice{
+								SchemaVersion: format.SchemaVersionV1, ID: "adv-1", CaseID: c.ID, CaseRevision: c.Revision,
+								Verdict: format.VerdictRecommend, RecommendedOption: "approve", Reason: "Proceed.", Confidence: "high",
+							},
+							RunID:      "run-0123456789abcdef01234567",
+							AssessedAt: ts("2026-05-01T08:05:00Z"),
+						}}
+					},
+					Invoke: func(_ context.Context, c format.Case, _ bool) (format.Advice, record.Run) {
+						t.Fatalf("unexpected runner call for %s", c.ID)
+						return format.Advice{}, record.Run{}
+					},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				results, err := report.ReadResults(resDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				obs, err := report.ReadOutcomes(outPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				del, err := delegation.Assess(results, &obs, delegation.Thresholds{
+					MinDecisions: 1, MinProspective: 1, MinAgreementPercent: 95,
+					MinMature: 1, MaxAdverse: 0, AuditSamplePercent: 20, ExpiresAfter: "720h",
+				})
+				if err != nil || len(del.Assessments) != 1 || del.Assessments[0].Finding != tc.wantFinding {
+					t.Fatalf("delegation = %+v (err=%v), want %s", del.Assessments, err, tc.wantFinding)
+				}
+			})
 		}
 	})
 }

@@ -1592,6 +1592,7 @@ type exportedRecord struct {
 	hasDeclineReasonSlot  bool
 	statedReason          string
 	planClaim             *planClaim
+	outcomeSettled        bool
 	outcomeSignals        []recordedOutcomeSignal
 	caseDoc               format.Case
 	decision              decisions.Decision
@@ -2161,11 +2162,15 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 			if excludeFlagID != "" && records[idx].rawFlagID == excludeFlagID {
 				continue
 			}
-			if collectOutcomes && !onlyIfUnknown {
-				records[idx].outcomeSignals = append(records[idx].outcomeSignals, recordedOutcomeSignal{
-					kind: outcome,
-					at:   at,
-				})
+			if collectOutcomes {
+				if onlyIfUnknown {
+					records[idx].outcomeSettled = true
+				} else {
+					records[idx].outcomeSignals = append(records[idx].outcomeSignals, recordedOutcomeSignal{
+						kind: outcome,
+						at:   at,
+					})
+				}
 			}
 			cur := records[idx].decision.Outcome
 			if onlyIfUnknown && cur != "unknown" {
