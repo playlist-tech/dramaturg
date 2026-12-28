@@ -66,10 +66,23 @@ dramaturg assess --case "$case_file" --work-dir "$trial" \
   --runner-env AGENT_CLI --runner-env MODEL_NAME
 ```
 
+For a signed-in Copilot CLI, set `AGENT_CLI` to `copilot` or its absolute path and
+`MODEL_NAME` to an available model. The wrapper points `COPILOT_HOME` at its private
+directory, so the client loads none of your tool servers, plugins, hooks or instructions
+and its saved session is removed with that directory. The sign-in was still found on
+macOS. Check that it is on your system before relying on it.
+
+```sh
+dramaturg assess --case "$case_file" --work-dir "$trial" \
+  --runner 'model-runner agent copilot "$AGENT_CLI" "$MODEL_NAME"' \
+  --runner-env AGENT_CLI --runner-env MODEL_NAME
+```
+
 | Client | Checked with | What the runner asks of it |
 | --- | --- | --- |
 | `claude` | A client with the print-mode interface in [agent_claude.go](agent_claude.go) | `--print --output-format json`, an empty tool set, no external tool servers, no slash commands and no saved session. It reads the `result` string. |
 | `codex` | Codex CLI 0.180.0 | [An ephemeral, read-only turn](agent_codex.go) with shell, app, plugin, hook, subagent, image, search and update features disabled. Requests no tools and an empty MCP server list. The runner rejects tool events and requires one final answer and a completed turn. |
+| `copilot` | Copilot CLI 1.0.122 | [A non-interactive run](agent_copilot.go) with the prompt on standard input, JSON events, an empty tool list, no built-in tool servers, no custom instructions, no questions, no update and no session sync. The runner rejects tool requests and tool events and requires one final answer and a result with exit code 0. The client still adds its own system prompt and writes a session, which stays in the private directory. |
 
 Any other client name is refused before anything starts. For every client the wrapper
 starts a fresh process in an empty directory with the [base environment](../../README.md#assess-a-case)
@@ -103,6 +116,7 @@ An explicit zero is preserved. No reported usage means no usage file.
 | Chat | `usage.prompt_tokens`, `usage.completion_tokens` | `usage.cost_usd` |
 | Claude | Total input including cache reads and writes, `usage.output_tokens` | `total_cost_usd` or `usage.cost_usd` |
 | Codex | `usage.input_tokens` and `usage.output_tokens` from [the completed turn](https://developers.openai.com/codex/noninteractive/). Cached and reasoning tokens are already included. | Not reported by the checked client |
+| Copilot | From the file named by `--usage-output-file`: `tokenDetails.input`, `cache_read` and `cache_write` added for input, `tokenDetails.output` for output | Not reported. The client reports credits, which the runner does not convert. |
 | Local | `prompt_eval_count`, `eval_count` | `cost_usd` |
 
 The Claude profile follows [the print client's cache accounting](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
