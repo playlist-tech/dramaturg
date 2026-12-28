@@ -1249,7 +1249,7 @@ func TestCLIOutcomesOutWritesFollowUpFileAndRejectsInvalidCombinations(t *testin
 			t.Errorf("outcomes.json lacks %s:\n%s", want, written)
 		}
 	}
-	if !strings.Contains(stdout.String(), `"outcomes":{"observed_through":"2026-02-25T00:00:00Z","horizon":"168h","written":1,"signals":1}`) {
+	if !strings.Contains(stdout.String(), `"outcomes":{"observed_through":"2026-02-25T00:00:00Z","horizon":"168h","written":1,"signals":1,"inferred_signals":1}`) {
 		t.Errorf("stdout summary lacks outcomes counts: %s", stdout.String())
 	}
 }

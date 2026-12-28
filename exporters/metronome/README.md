@@ -364,7 +364,23 @@ dramaturg validate --outcomes outcomes.json
   non-monotonic pre-decision signal timestamps (`timestamp_skew`) are omitted and counted in
   the `outcomes` summary so downstream commands classify them as `unknown` rather than
   `mature and clean` by inactivity.
-- Post-decision adverse events on the item or its slices emit `{kind, observed_at}` signals:
+- When an event carries an additive `outcome_link` (`{kind, source, decision: {ask_id,
+  revision, resolution_seq}}`) or is a hand-recorded `outcome_link_recorded` event, the
+  exporter attributes the follow-up directly to the named exported decision (matching
+  proposal approvals by paired approval `ask_id` and proposal `revision` `seq`, and
+  ask/sign-off resolutions by `ask_id` and `flag_raised.criteria_revision`, plus
+  `resolution_seq` when non-zero) with the event timestamp as `observed_at`, and skips
+  item-based signal inference for that event across all decisions. Link kinds `reopened`
+  and `fixed_forward` map to `reopened`, `reverted` to `reverted` and `rolled_back` to
+  `rolled_back`. A `reversed` link (such as an amendment approval or plan-answer edit
+  superseding an earlier approval) is counted in `reversed_links` and not written as an
+  adverse signal. Links naming a decision outside the exported cohort (or an unexported
+  step such as a `plan_decided` edit) are counted in `links_not_exported` (scoped to
+  `--workstream`), unrecognized link kinds or sources are counted in `links_unrecognized`,
+  and neither the recorder (`by`) nor the `reason` of a hand-recorded link is ever written
+  to the file or summary.
+- Events without an `outcome_link` (including logs recorded before tracker outcome links
+  existed) continue to emit item-based `{kind, observed_at}` signals:
   `plan_sent_back` (on the item's last approved plan), `pr_reopened` (matching host
   `{pr: "owner/repo#number"}` events against explicit `pr_opened` and `pr_adopted`
   references across `repo_renamed`, as well as legacy `{slice_id}` events, without altering
@@ -373,13 +389,15 @@ dramaturg validate --outcomes outcomes.json
   fix-forward decision itself). Pre-merge review fix rounds (`rework_*`) are not treated as
   adverse outcomes, and decisions with no adverse events emit `signals: []`. Note that
   `clean` (`signals: []` through the follow-up window) only indicates that none of these
-  tracked host events was recorded in the log — on workstreams that rarely record reopen,
-  revert or fix-forward events, it reflects the absence of those signals rather than
-  independent proof that the decision was right.
+  tracked host events or outcome links was recorded in the log — on workstreams that rarely
+  record reopen, revert, rollback or fix-forward events, it reflects the absence of those
+  signals rather than independent proof that the decision was right.
 - The file is created with `0600` permissions, must not already exist or overlap any other
   output or cache path, and is refused with `--pending`. When `--outcomes-out` is set, the
   export summary includes `outcomes` (`observed_through`, `horizon`, `written`, plus
-  optional `signals`, `unlinked`, `unsettled` and `timestamp_skew`).
+  optional `signals`, `host_link_signals`, `hand_link_signals`, `inferred_signals`,
+  `reversed_links`, `links_not_exported`, `links_unrecognized`, `unlinked`, `unsettled` and
+  `timestamp_skew`).
 
 ## Snapshot currently open pending asks for live advice
 

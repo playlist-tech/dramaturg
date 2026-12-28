@@ -1312,10 +1312,11 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if fetcher != nil {
 		chScope = fetcher.scope
 	}
-	records, err := replayHistory(ordered, opts.Redact, opts.RelatedItems, collectOutcomes, chScope, dig)
+	replayed, err := replayHistoryFull(ordered, opts.Redact, opts.RelatedItems, collectOutcomes, chScope, dig)
 	if err != nil {
 		return Summary{}, err
 	}
+	records := replayed.resolved
 
 	codeHostCtx := ctx
 	if fetcher != nil && fetcher.totalTimeout > 0 {
@@ -1445,7 +1446,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err != nil {
 		return Summary{}, err
 	}
-	outcomesBytes, outcomesSummary, err := prepareOutcomes(ordered, selected, opts, casesDir, decisionsPath, opts.ResponsesPath, opts.ReasonsPath)
+	outcomesBytes, outcomesSummary, err := prepareOutcomes(ordered, selected, replayed.outcomeLinks, opts, casesDir, decisionsPath, opts.ResponsesPath, opts.ReasonsPath)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -1583,10 +1584,13 @@ func normalizeEvents(events []Event) ([]Event, error) {
 }
 
 type exportedRecord struct {
+	recordID              int
+	isProposal            bool
 	rawWorkstream         string
 	itemID                string
 	rawFlagID             string
 	proposalFlagID        string
+	linkRevision          int64
 	decidedSeq            int64
 	contradictorySendBack bool
 	hasDeclineReasonSlot  bool
@@ -1768,6 +1772,7 @@ type pendingProposal struct {
 
 type openAsk struct {
 	seq                 int64
+	criteriaRevision    int64
 	closedSeq           int64
 	closedWithoutAnswer bool
 	askedAt             time.Time
@@ -1983,9 +1988,10 @@ type closedAsk struct {
 }
 
 type replayOutcome struct {
-	resolved []exportedRecord
-	pending  []pendingExportedRecord
-	closed   []closedAsk
+	resolved     []exportedRecord
+	pending      []pendingExportedRecord
+	closed       []closedAsk
+	outcomeLinks []observedOutcomeLink
 }
 
 func replayHistory(events []Event, redact, includeRelated, collectOutcomes bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
@@ -2018,11 +2024,17 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 	pairedApprovalFlags := map[string]bool{}
 	autoNoticeFlags := map[string]bool{}
 	resolvedAskIdx := map[string]int{}
+	var askWorkstream map[string]string
+	if collectOutcomes {
+		askWorkstream = map[string]string{}
+	}
 	repoRenames := map[string]string{}
 	var trackedPRs []trackedItemPR
 	var records []exportedRecord
 	var closedAsks []closedAsk
+	var observedLinks []observedOutcomeLink
 	var currentSeq int64
+	var evHasOutcomeLink bool
 
 	recordTrackedPR := func(itemID, rawRepo string, number int) {
 		if !collectOutcomes {
@@ -2129,7 +2141,7 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 	}
 
 	recordItemOutcomeSignal := func(itemID string, afterSeq int64, at time.Time, excludeFlagID, kind string) {
-		if !collectOutcomes {
+		if !collectOutcomes || evHasOutcomeLink {
 			return
 		}
 		it := items[itemID]
@@ -2144,8 +2156,9 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 				continue
 			}
 			records[idx].outcomeSignals = append(records[idx].outcomeSignals, recordedOutcomeSignal{
-				kind: kind,
-				at:   at,
+				kind:   kind,
+				at:     at,
+				origin: outcomeSignalInferred,
 			})
 		}
 	}
@@ -2165,10 +2178,11 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 			if collectOutcomes {
 				if onlyIfUnknown {
 					records[idx].outcomeSettled = true
-				} else {
+				} else if !evHasOutcomeLink {
 					records[idx].outcomeSignals = append(records[idx].outcomeSignals, recordedOutcomeSignal{
-						kind: outcome,
-						at:   at,
+						kind:   outcome,
+						at:     at,
+						origin: outcomeSignalInferred,
 					})
 				}
 			}
@@ -2230,9 +2244,11 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 		}
 		idx := len(records)
 		records = append(records, exportedRecord{
+			recordID:      idx,
 			rawWorkstream: open.rawWorkstream,
 			itemID:        open.itemID,
 			rawFlagID:     open.flagID,
+			linkRevision:  open.criteriaRevision,
 			decidedSeq:    decidedSeq,
 			caseDoc:       open.caseDoc,
 			decision:      dec,
@@ -2296,9 +2312,12 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 		}
 		idx := len(records)
 		records = append(records, exportedRecord{
+			recordID:              idx,
+			isProposal:            true,
 			rawWorkstream:         prop.rawWorkstream,
 			itemID:                prop.itemID,
 			proposalFlagID:        prop.flagID,
+			linkRevision:          prop.seq,
 			decidedSeq:            decidedSeq,
 			contradictorySendBack: optionID == "send_back" && !prop.canSendBack,
 			caseDoc:               c,
@@ -2311,6 +2330,16 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 
 	for evIdx, ev := range events {
 		currentSeq = ev.Seq
+		var evOutcomeLink outcomeLinkPayload
+		var evOutcomeItemID string
+		evHasOutcomeLink = false
+		if collectOutcomes {
+			var err error
+			evOutcomeLink, evOutcomeItemID, evHasOutcomeLink, err = extractEventOutcomeLink(ev)
+			if err != nil {
+				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+		}
 		switch ev.Type {
 		case "workstream_created":
 			var p struct {
@@ -3186,10 +3215,11 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 			touchItem(it)
 			if it.lastApprovedPlanIdx >= 0 {
 				records[it.lastApprovedPlanIdx].decision.Outcome = "reopened"
-				if collectOutcomes {
+				if collectOutcomes && !evHasOutcomeLink {
 					records[it.lastApprovedPlanIdx].outcomeSignals = append(records[it.lastApprovedPlanIdx].outcomeSignals, recordedOutcomeSignal{
-						kind: "reopened",
-						at:   ev.At,
+						kind:   "reopened",
+						at:     ev.At,
+						origin: outcomeSignalInferred,
 					})
 				}
 				it.lastApprovedPlanIdx = -1
@@ -4034,11 +4064,12 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 
 		case "flag_raised":
 			var p struct {
-				FlagID   string         `json:"flag_id"`
-				Subject  subjectPayload `json:"subject"`
-				Ask      string         `json:"ask"`
-				Question string         `json:"question"`
-				Owner    string         `json:"owner"`
+				CriteriaRevision int64          `json:"criteria_revision"`
+				FlagID           string         `json:"flag_id"`
+				Subject          subjectPayload `json:"subject"`
+				Ask              string         `json:"ask"`
+				Question         string         `json:"question"`
+				Owner            string         `json:"owner"`
 			}
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
@@ -4048,6 +4079,9 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 			}
 			if p.Ask == "approve" && p.Subject.Kind == "item" {
 				if it := items[p.Subject.ID]; it != nil {
+					if collectOutcomes && it.workstreamKnown {
+						askWorkstream[p.FlagID] = it.workstream
+					}
 					if it.pendingAmend != nil && it.pendingAmend.flagID == "" {
 						it.pendingAmend.flagID = p.FlagID
 						if q := trimBlank(p.Question); q != "" {
@@ -4109,6 +4143,9 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 			if rawWorkstream == "" {
 				return nil, fmt.Errorf("event seq %d (flag_raised): missing item context for %s %q; export full /v1/events history", ev.Seq, p.Subject.Kind, p.Subject.ID)
 			}
+			if collectOutcomes {
+				askWorkstream[p.FlagID] = rawWorkstream
+			}
 
 			rawQuestion := trimBlank(p.Question)
 			if rawQuestion == "" {
@@ -4153,19 +4190,20 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 				Evidence:      askEvidence,
 			}
 			open := &openAsk{
-				seq:           ev.Seq,
-				askedAt:       ev.At,
-				rawWorkstream: rawWorkstream,
-				itemID:        itemID,
-				subject:       p.Subject,
-				subjectLabel:  subjectLabel,
-				flagID:        p.FlagID,
-				askKind:       askKind,
-				askedOwner:    askedOwner,
-				rawQuestion:   rawQuestion,
-				isRefineFlag:  isRefine,
-				caseDoc:       c,
-				targets:       askTargets,
+				seq:              ev.Seq,
+				criteriaRevision: p.CriteriaRevision,
+				askedAt:          ev.At,
+				rawWorkstream:    rawWorkstream,
+				itemID:           itemID,
+				subject:          p.Subject,
+				subjectLabel:     subjectLabel,
+				flagID:           p.FlagID,
+				askKind:          askKind,
+				askedOwner:       askedOwner,
+				rawQuestion:      rawQuestion,
+				isRefineFlag:     isRefine,
+				caseDoc:          c,
+				targets:          askTargets,
 			}
 			openFlags[p.FlagID] = open
 			if isRefine {
@@ -4484,6 +4522,41 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 				}
 			}
 		}
+
+		if collectOutcomes && evHasOutcomeLink {
+			matchedRecordID := -1
+			hasDecision := evOutcomeLink.Decision != nil
+			if hasDecision {
+				for i := range records {
+					if matchesOutcomeLinkDecision(records[i], *evOutcomeLink.Decision, evOutcomeItemID, ev.Seq) {
+						matchedRecordID = records[i].recordID
+						break
+					}
+				}
+			}
+			knownWS := ""
+			if evOutcomeItemID != "" {
+				if it := items[evOutcomeItemID]; it != nil && it.workstreamKnown {
+					knownWS = it.workstream
+				}
+			}
+			if knownWS == "" && matchedRecordID >= 0 {
+				knownWS = records[matchedRecordID].rawWorkstream
+			}
+			if knownWS == "" && hasDecision {
+				if askID := trimBlank(evOutcomeLink.Decision.AskID); askID != "" {
+					knownWS = askWorkstream[askID]
+				}
+			}
+			observedLinks = append(observedLinks, observedOutcomeLink{
+				at:              ev.At,
+				kind:            trimBlank(evOutcomeLink.Kind),
+				source:          trimBlank(evOutcomeLink.Source),
+				hasDecision:     hasDecision,
+				matchedRecordID: matchedRecordID,
+				knownWorkstream: knownWS,
+			})
+		}
 	}
 
 	var pending []pendingExportedRecord
@@ -4636,9 +4709,10 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 	populatePendingBlockerMetadata(events, pending, items, slicesByID, repoRenames, redact, dig)
 
 	return &replayOutcome{
-		resolved: records,
-		pending:  pending,
-		closed:   closedAsks,
+		resolved:     records,
+		pending:      pending,
+		closed:       closedAsks,
+		outcomeLinks: observedLinks,
 	}, nil
 }
 
