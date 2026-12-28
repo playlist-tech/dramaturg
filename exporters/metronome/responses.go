@@ -201,7 +201,7 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 				}
 				continue
 			}
-			if p.Routed() || p.ResolvedBy == "policy" {
+			if !p.allowsOwnerResponse() {
 				if !inAnotherWorkstream(p.FlagID) {
 					summary.ResponsesExcluded++
 				}

@@ -53,9 +53,11 @@ verification text and handoff ID. An unnamed routed answerer stays unknown. Only
 resolution determines attribution. An attempted route can still end in a local answer.
 No routing fields enter the case or the prompt.
 
-A receipt can still show that the original recipient saw the advice. An explicit response
-on a routed or policy settlement is excluded from `--responses-out` and counted under
-`responses_excluded`. See [reporting](../../docs/report.md#routed-decisions).
+A receipt can still show that the original recipient saw the advice. For an explicit
+response to count as theirs, the event carrying it must have no routing markers or say
+`resolved_via: local` and `resolved_by: person` with no `routed_answerer`. This check
+also applies when a separate event records a plan decision and the flag simply closes.
+See [reporting](../../docs/report.md#routed-decisions).
 
 Events without the markers retain their existing format. Upgrade the reader before
 exporting routed work, since older strict readers reject the additional fields.
@@ -333,6 +335,7 @@ recorded responses the file leaves out:
 | `displays_to_others` | the display went to someone other than the owner |
 | `displays_unplaced` | the display names a recommendation that is not in the event log for that ask |
 | `responses_unrecognized` | the recorded response is not one of the three values |
+| `responses_excluded` | the response carries routing markers that do not identify a local person |
 | `responses_unplaced` | the recorded response names a recommendation that is replaced, unknown or attached to another ask, or the ask has no decision |
 | `responses_without_display` | no earlier event displayed the recommendation to its owner at or before the resolution |
 

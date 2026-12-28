@@ -169,6 +169,51 @@ func TestOnlyLocalPeopleCanRespondForTheRecommendationRecipient(t *testing.T) {
 	}
 }
 
+func TestPlanClosureOnlyAttributesAnUnmarkedOrLocalPersonResponse(t *testing.T) {
+	const run = "run-64879f7d6b960a01909762d9"
+	for _, tc := range []struct {
+		name    string
+		markers map[string]any
+		accept  bool
+	}{
+		{"legacy", nil, true},
+		{"local person", map[string]any{"resolved_via": "local", "resolved_by": "person"}, true},
+		{"unknown route", map[string]any{"resolved_via": "future", "resolved_by": "person"}, false},
+		{"unknown authority", map[string]any{"resolved_via": "local", "resolved_by": "future"}, false},
+		{"missing route", map[string]any{"resolved_by": "person"}, false},
+		{"missing authority", map[string]any{"resolved_via": "local"}, false},
+		{"answerer alone", map[string]any{"routed_answerer": otherViewer}, false},
+		{"conflicting answerer", map[string]any{"resolved_via": "local", "resolved_by": "person", "routed_answerer": otherViewer}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := askedPlanAndQuestion(t)
+			asks := openAsks(t, l.events, metronome.Options{})
+			l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], run))
+			l.display("2026-05-01T10:01:00Z", "F1.r1", "F1", "board", planOwner)
+			extra := recorded("F1.r1", "accepted_unchanged")
+			extra["resolution"] = "closed_without_answer"
+			for key, value := range tc.markers {
+				extra[key] = value
+			}
+			l.approvePlan("2026-05-01T10:02:00Z", extra)
+
+			written, summary, _ := exportResponses(t, l.events, metronome.Options{}, false)
+			if len(written.Responses) != 1 || written.Responses[0].State != "decided" || written.Responses[0].ShownAt == "" {
+				t.Fatalf("lost the decision or receipt: %+v", written)
+			}
+			want := metronome.ResponsesSummary{Written: 1, ResponsesExcluded: 1}
+			response := ""
+			if tc.accept {
+				want = metronome.ResponsesSummary{Written: 1, Responded: 1}
+				response = "accepted_unchanged 2026-05-01T10:02:00Z"
+			}
+			if got := responseOf(written, run); got != response || *summary != want {
+				t.Errorf("response %q, summary %+v, want %q, %+v", got, *summary, response, want)
+			}
+		})
+	}
+}
+
 func TestPolicyMarkerIsEnoughToKeepAnAnswerOutOfHumanWork(t *testing.T) {
 	l := askedPlanAndQuestion(t)
 	l.resolve("2026-05-01T10:00:00Z", "F2", "Five minutes", map[string]any{"resolved_by": "policy"})
