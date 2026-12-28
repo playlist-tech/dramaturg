@@ -56,6 +56,8 @@ type Options struct {
 	AdvisorOwnerIDs bool
 	Key             []byte
 	CodeHost        CodeHostOptions
+
+	ResponsesPath string
 }
 
 type HTTPRequest struct {
@@ -195,6 +197,8 @@ type Summary struct {
 	CodeHostUnavailable   int `json:"code_host_unavailable,omitempty"`
 	CodeHostOutOfScope    int `json:"code_host_out_of_scope,omitempty"`
 	CodeHostCapped        int `json:"code_host_capped,omitempty"`
+
+	Responses *ResponsesSummary `json:"responses,omitempty"`
 }
 
 func validatePersonIDOptions(opts Options) error {
@@ -215,6 +219,9 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 		return Summary{}, err
 	}
 	if err := checkEventsCacheOutputPaths(req.EventsCachePath, casesDir, decisionsPath); err != nil {
+		return Summary{}, err
+	}
+	if err := checkResponsesOutput(req.Options, casesDir, decisionsPath, req.EventsCachePath); err != nil {
 		return Summary{}, err
 	}
 	if err := validatePersonIDOptions(req.Options); err != nil {
@@ -256,6 +263,9 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 		return Summary{}, err
 	}
 	if err := checkEventsCacheOutputPaths(req.EventsCachePath, casesDir, manifestPath); err != nil {
+		return Summary{}, err
+	}
+	if err := checkResponsesOutput(req.Options.Options, casesDir, manifestPath, req.EventsCachePath); err != nil {
 		return Summary{}, err
 	}
 	if err := validatePersonIDOptions(req.Options.Options); err != nil {
@@ -1180,6 +1190,11 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 		manifestBytes = append(manifestBytes, '\n')
 	}
 
+	responsesBytes, responsesSummary, err := prepareResponses(ordered, opts.Options, dig, casesDir, manifestPath)
+	if err != nil {
+		return Summary{}, err
+	}
+
 	cleanCasesDir := filepath.Clean(casesDir)
 	if err := os.MkdirAll(cleanCasesDir, 0o700); err != nil {
 		return Summary{}, err
@@ -1203,6 +1218,9 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 			return Summary{}, err
 		}
 	}
+	if err := writeResponses(opts.ResponsesPath, responsesBytes); err != nil {
+		return Summary{}, err
+	}
 
 	return Summary{
 		EventsRead:            len(ordered),
@@ -1213,6 +1231,7 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 		CodeHostUnavailable:   chUnavailable,
 		CodeHostOutOfScope:    chOutOfScope,
 		CodeHostCapped:        chCapped,
+		Responses:             responsesSummary,
 	}, nil
 }
 
@@ -1365,6 +1384,11 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		}
 	}
 
+	responsesBytes, responsesSummary, err := prepareResponses(ordered, opts, dig, casesDir, decisionsPath)
+	if err != nil {
+		return Summary{}, err
+	}
+
 	cleanCasesDir := filepath.Clean(casesDir)
 	if err := os.MkdirAll(cleanCasesDir, 0o700); err != nil {
 		return Summary{}, err
@@ -1384,6 +1408,9 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err := os.WriteFile(filepath.Clean(decisionsPath), decBytes, 0o600); err != nil {
 		return Summary{}, err
 	}
+	if err := writeResponses(opts.ResponsesPath, responsesBytes); err != nil {
+		return Summary{}, err
+	}
 
 	return Summary{
 		EventsRead:            len(ordered),
@@ -1394,6 +1421,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		CodeHostUnavailable:   chUnavailable,
 		CodeHostOutOfScope:    chOutOfScope,
 		CodeHostCapped:        chCapped,
+		Responses:             responsesSummary,
 	}, nil
 }
 
@@ -1488,6 +1516,7 @@ type exportedRecord struct {
 	rawWorkstream         string
 	itemID                string
 	rawFlagID             string
+	proposalFlagID        string
 	decidedSeq            int64
 	contradictorySendBack bool
 	caseDoc               format.Case
@@ -1866,9 +1895,16 @@ type plannedReleaseState struct {
 	members []string
 }
 
+type closedAsk struct {
+	rawWorkstream string
+	rawFlagID     string
+	caseDoc       format.Case
+}
+
 type replayOutcome struct {
 	resolved []exportedRecord
 	pending  []pendingExportedRecord
+	closed   []closedAsk
 }
 
 func replayHistory(events []Event, redact, includeRelated bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
@@ -1893,6 +1929,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 	resolvedAskIdx := map[string]int{}
 	repoRenames := map[string]string{}
 	var records []exportedRecord
+	var closedAsks []closedAsk
 	var currentSeq int64
 
 	touchItem := func(it *itemState) {
@@ -2120,6 +2157,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		records = append(records, exportedRecord{
 			rawWorkstream:         prop.rawWorkstream,
 			itemID:                prop.itemID,
+			proposalFlagID:        prop.flagID,
 			decidedSeq:            decidedSeq,
 			contradictorySendBack: optionID == "send_back" && !prop.canSendBack,
 			caseDoc:               c,
@@ -3999,6 +4037,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				continue
 			}
 			if p.Resolution == "closed_without_answer" {
+				closedAsks = append(closedAsks, closedAsk{rawWorkstream: open.rawWorkstream, rawFlagID: open.flagID, caseDoc: open.caseDoc})
 				if open.isRefineFlag && open.itemID != "" {
 					it := items[open.itemID]
 					if it != nil && it.refinement != nil && it.refinement.flagID != "" && open.flagID == it.refinement.flagID {
@@ -4054,6 +4093,9 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			if err := json.Unmarshal(ev.Data, &p); err == nil {
 				if p.FlagID != "" {
 					closedFlags[p.FlagID] = true
+				}
+				if open := openFlags[p.FlagID]; open != nil {
+					closedAsks = append(closedAsks, closedAsk{rawWorkstream: open.rawWorkstream, rawFlagID: open.flagID, caseDoc: open.caseDoc})
 				}
 				if open := openFlags[p.FlagID]; open != nil && open.isRefineFlag && open.itemID != "" {
 					if it := items[open.itemID]; it != nil && it.pendingRefineAsk != nil && it.pendingRefineAsk.flagID == p.FlagID {
@@ -4416,6 +4458,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 	return &replayOutcome{
 		resolved: records,
 		pending:  pending,
+		closed:   closedAsks,
 	}, nil
 }
 

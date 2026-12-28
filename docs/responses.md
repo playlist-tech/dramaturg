@@ -21,6 +21,8 @@ The key is `scope`, `case_id`, `case_revision` and `recommendation_id`. Use the 
 `advice.id` by default. If the host stores the assessment run ID instead, set the file's
 `id_source` to `run_id` and use that ID throughout. Choose IDs that distinguish attempts.
 Keep personal information and response text out of this file.
+The Metronome exporter [writes this file](../exporters/metronome/README.md#write-the-host-responses-file-with---responses-out)
+from an event log.
 
 - Mark earlier recommendations for a question as `superseded`. At most one can be current
   per scope, case and revision. Its state is `open`, `closed_without_decision` or `decided`.
