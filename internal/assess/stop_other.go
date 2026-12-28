@@ -2,7 +2,12 @@
 
 package assess
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+)
+
+const runnerReadFlags = os.O_RDONLY
 
 func stopWithChildren(cmd *exec.Cmd) {}
 

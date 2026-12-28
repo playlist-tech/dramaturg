@@ -27,14 +27,14 @@ var agyClient = agentClient{
 	call: func(dir, model, prompt string) agentCall {
 		settings, err := prepareAgyWorkspace(dir)
 		if err != nil {
-			return agentCall{args: []string{"--dramaturg-hook-setup-failed"}}
+			return agentCall{err: err}
 		}
 		line, err := json.Marshal(agyStreamInput{
 			Event:   "user",
 			Message: agyUserContent{Content: prompt},
 		})
 		if err != nil {
-			return agentCall{args: []string{"--dramaturg-hook-setup-failed"}}
+			return agentCall{err: err}
 		}
 		return agentCall{
 			args: []string{

@@ -169,9 +169,27 @@ func TestAgyHookSetupFailureFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := agyClient.call(notADir, "gemini-helium-low", "private prompt")
-	if slices.Contains(call.args, "stream-json") || strings.Contains(call.stdin, "private prompt") {
-		t.Fatalf("failed hook setup must not send prompt or start normal turn: %+v", call)
+	if call.err == nil || len(call.args) != 0 || call.stdin != "" {
+		t.Fatalf("failed hook setup must report call.err without building args or stdin: %+v", call)
 	}
+
+	marker := filepath.Join(t.TempDir(), "started")
+	script := filepath.Join(t.TempDir(), "client")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agentClients["broken-setup-test"] = agentClient{
+		call:  func(_, _, prompt string) agentCall { return agyClient.call(notADir, "m", prompt) },
+		reply: agyReply,
+	}
+	t.Cleanup(func() { delete(agentClients, "broken-setup-test") })
+	if got, _, err := agent("broken-setup-test", script, "m", "private prompt"); !errors.Is(err, errAgentFailed) || got != "" {
+		t.Fatalf("expected errAgentFailed before exec, got %q (%v)", got, err)
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatal("executable was started after hook setup failed")
+	}
+
 	okStream := agyInitLine + agyResultLine("SUCCESS", validAdvice, "", 1, nil)
 	if got, _, err := agyReply(notADir, []byte(okStream)); !errors.Is(err, errAgentFailed) || got != "" {
 		t.Fatalf("expected missing hooks.json to fail closed, got %q (%v)", got, err)

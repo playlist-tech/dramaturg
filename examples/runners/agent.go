@@ -15,6 +15,7 @@ type agentCall struct {
 	args  []string
 	stdin string
 	env   []string
+	err   error
 }
 
 type agentClient struct {
@@ -55,6 +56,9 @@ func agent(client, program, model, prompt string) (string, assess.Usage, error) 
 	}
 	defer os.RemoveAll(dir)
 	call := profile.call(dir, model, prompt)
+	if call.err != nil {
+		return "", empty, errAgentFailed
+	}
 	cmd := exec.Command(program, call.args...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(call.stdin)

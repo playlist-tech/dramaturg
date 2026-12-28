@@ -49,6 +49,11 @@ connect directly, refuse redirects and reject credentials or query strings in th
 Name the client, then give its executable and a model. Set and export `AGENT_CLI` to the
 executable name on your path or its absolute path. No key variable is needed.
 
+Each client runs in a private directory inside the [temporary directory owned by
+`assess`](../../README.md#assess-a-case). Dramaturg removes it even when a timeout
+kills the wrapper. This cleanup does not cover files a client saves elsewhere, such as
+in its account home, or files you keep in `--work-dir`.
+
 For a signed-in Antigravity CLI, set `AGENT_CLI` to `agy` or its absolute path and
 `MODEL_NAME` to an available model from `agy models`. Use a dedicated home directory.
 Antigravity CLI 1.6.4 has no switch to omit built-in tool declarations, turn off
@@ -86,9 +91,7 @@ For a signed-in Copilot CLI, set `AGENT_CLI` to `copilot` or its absolute path a
 `MODEL_NAME` to an available model. The wrapper points `COPILOT_HOME` at its private
 directory, so the client loads none of your tool servers, plugins, hooks or instructions
 and its saved session is removed with that directory. The sign-in was still found on
-macOS. Check that it is on your system before relying on it. A run stopped at the time
-limit leaves that directory in your temporary directory, and the session in it can hold
-the case. Remove `advice-*` directories there after a timeout.
+macOS. Check that it is on your system before relying on it.
 
 ```sh
 dramaturg assess --case "$case_file" --work-dir "$trial" \
