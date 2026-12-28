@@ -340,19 +340,11 @@ esac
 	return scriptPath
 }
 
-func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
-	if got := metronome.AdvisorOwnerID("default", "pat"); got != "o_cb4d11d56e9e3ecf10f2e3e3" {
-		t.Fatalf("AdvisorOwnerID(default, pat) = %q, want o_cb4d11d56e9e3ecf10f2e3e3", got)
-	}
-
-	runnerScript := writeFakeAdvisorRunner(t)
-	root := t.TempDir()
-	attachmentsDir := filepath.Join(root, "attachments")
-	recordFile := filepath.Join(root, "runs.jsonl")
-
+func adviseGoldenBatch(t *testing.T, attachmentsDir, recordFile string) []metronome.AdvisorReply {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	err := metronome.AdviseBatch(context.Background(), bytes.NewReader(sixAskGoldenBatchJSON(t)), &stdout, metronome.AdviseConfig{
-		Runner:         runnerScript,
+		Runner:         writeFakeAdvisorRunner(t),
 		Jobs:           3,
 		Timeout:        15 * time.Second,
 		AttachmentsDir: attachmentsDir,
@@ -366,61 +358,17 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AdviseBatch failed: %v (stderr=%s)", err, stderr.String())
 	}
-
-	var parsedReply struct {
+	var reply struct {
 		Recommendations []metronome.AdvisorReply `json:"recommendations"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &parsedReply); err != nil {
+	if err := json.Unmarshal(stdout.Bytes(), &reply); err != nil {
 		t.Fatalf("unmarshal reply: %v\n%s", err, stdout.Bytes())
 	}
-	if len(parsedReply.Recommendations) != 7 {
-		t.Fatalf("recommendations len = %d, want 7: %+v", len(parsedReply.Recommendations), parsedReply.Recommendations)
-	}
+	return reply.Recommendations
+}
 
-	wantOrder := []string{"F2", "F5", "F6", "F8", "F9", "F11", "F12"}
-	byFlag := make(map[string]metronome.AdvisorReply, 7)
-	for i, rec := range parsedReply.Recommendations {
-		if rec.FlagID != wantOrder[i] {
-			t.Fatalf("recommendation[%d].FlagID = %q, want deterministic batch order %q", i, rec.FlagID, wantOrder[i])
-		}
-		byFlag[rec.FlagID] = rec
-		if rec.Integrity == "" || len(rec.Integrity) > 16384 {
-			t.Fatalf("flag %s integrity len = %d, want 1..16384", rec.FlagID, len(rec.Integrity))
-		}
-	}
-
-	if r := byFlag["F9"]; r.Choice != "approve" || r.Abstain || r.Answer != "" || len(r.MissingFacts) != 0 || !strings.Contains(r.Reason, "inherited defaults not in batch") {
-		t.Fatalf("F9 plan reply = %+v; want choice=approve, no missing_facts array, noted gaps folded into reason", r)
-	}
-	if r := byFlag["F11"]; r.Choice != "send-back" || r.Abstain || r.Answer != "" {
-		t.Fatalf("F11 amend reply = %+v; want mapped host choice=send-back", r)
-	}
-	if r := byFlag["F5"]; r.Answer != "postgres" || r.Choice != "" || r.Abstain {
-		t.Fatalf("F5 answer reply = %+v; want answer=postgres", r)
-	}
-	if r := byFlag["F8"]; !r.Abstain || len(r.MissingFacts) != 1 || r.MissingFacts[0] != "criteria: expected row count" {
-		t.Fatalf("F8 abstain reply = %+v; want abstain with missing_facts", r)
-	}
-
-	cohortDir := filepath.Join(root, "cohort-cases")
-	decisionsPath := filepath.Join(root, "decisions.json")
-	if _, err := metronome.ExportEvents(sixAskResolvedEvents(t), metronome.Options{
-		Workstream:      "default",
-		DecidedSince:    "2026-11-26T09:04:00Z",
-		AdvisorOwnerIDs: true,
-	}, cohortDir, decisionsPath); err != nil {
-		t.Fatalf("ExportEvents with AdvisorOwnerIDs: %v", err)
-	}
-
-	decBytes, err := os.ReadFile(decisionsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decSet, err := decisions.Parse(decBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+func recordedAdvice(t *testing.T, attachmentsDir string) (map[string]backtest.Recorded, map[string]format.Case) {
+	t.Helper()
 	attEntries, err := os.ReadDir(attachmentsDir)
 	if err != nil {
 		t.Fatal(err)
@@ -457,6 +405,107 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 			Recipient:      att.RecipientDigest,
 		}
 	}
+	return recordedByCase, snapCases
+}
+
+func scoreRecordedAdvice(t *testing.T, casesDir, decisionsPath, resultsDir string, recordedByCase map[string]backtest.Recorded) []backtest.Result {
+	t.Helper()
+	_, err := backtest.Run(context.Background(), backtest.Config{
+		CasesDir:         casesDir,
+		DecisionsFile:    decisionsPath,
+		OutDir:           resultsDir,
+		MatchAskedPerson: true,
+		Recorded: func(c format.Case) []backtest.Recorded {
+			rec, ok := recordedByCase[c.ID+"@"+c.Revision]
+			if !ok {
+				return nil
+			}
+			return []backtest.Recorded{rec}
+		},
+		Invoke: func(ctx context.Context, c format.Case, judge bool) (format.Advice, record.Run) {
+			if !judge {
+				t.Fatalf("unexpected non-judge runner call during recorded scoring for %s", c.ID)
+			}
+			return format.Advice{
+				SchemaVersion:     format.SchemaVersionV1,
+				ID:                "adv-judge",
+				CaseID:            c.ID,
+				CaseRevision:      c.Revision,
+				Verdict:           "recommend",
+				RecommendedOption: "agree",
+				Reason:            "Matches.",
+				Confidence:        "high",
+			}, record.Run{RunID: "run-judge", AdviceValid: true}
+		},
+	})
+	if err != nil {
+		t.Fatalf("backtest.Run with MatchAskedPerson failed: %v", err)
+	}
+	resultList, err := report.ReadResults(resultsDir)
+	if err != nil {
+		t.Fatalf("report.ReadResults: %v", err)
+	}
+	return resultList
+}
+
+func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
+	if got := metronome.AdvisorOwnerID("default", "pat"); got != "o_cb4d11d56e9e3ecf10f2e3e3" {
+		t.Fatalf("AdvisorOwnerID(default, pat) = %q, want o_cb4d11d56e9e3ecf10f2e3e3", got)
+	}
+
+	root := t.TempDir()
+	attachmentsDir := filepath.Join(root, "attachments")
+	recordFile := filepath.Join(root, "runs.jsonl")
+
+	recommendations := adviseGoldenBatch(t, attachmentsDir, recordFile)
+	if len(recommendations) != 7 {
+		t.Fatalf("recommendations len = %d, want 7: %+v", len(recommendations), recommendations)
+	}
+
+	wantOrder := []string{"F2", "F5", "F6", "F8", "F9", "F11", "F12"}
+	byFlag := make(map[string]metronome.AdvisorReply, 7)
+	for i, rec := range recommendations {
+		if rec.FlagID != wantOrder[i] {
+			t.Fatalf("recommendation[%d].FlagID = %q, want deterministic batch order %q", i, rec.FlagID, wantOrder[i])
+		}
+		byFlag[rec.FlagID] = rec
+		if rec.Integrity == "" || len(rec.Integrity) > 16384 {
+			t.Fatalf("flag %s integrity len = %d, want 1..16384", rec.FlagID, len(rec.Integrity))
+		}
+	}
+
+	if r := byFlag["F9"]; r.Choice != "approve" || r.Abstain || r.Answer != "" || len(r.MissingFacts) != 0 || !strings.Contains(r.Reason, "inherited defaults not in batch") {
+		t.Fatalf("F9 plan reply = %+v; want choice=approve, no missing_facts array, noted gaps folded into reason", r)
+	}
+	if r := byFlag["F11"]; r.Choice != "send-back" || r.Abstain || r.Answer != "" {
+		t.Fatalf("F11 amend reply = %+v; want mapped host choice=send-back", r)
+	}
+	if r := byFlag["F5"]; r.Answer != "postgres" || r.Choice != "" || r.Abstain {
+		t.Fatalf("F5 answer reply = %+v; want answer=postgres", r)
+	}
+	if r := byFlag["F8"]; !r.Abstain || len(r.MissingFacts) != 1 || r.MissingFacts[0] != "criteria: expected row count" {
+		t.Fatalf("F8 abstain reply = %+v; want abstain with missing_facts", r)
+	}
+
+	cohortDir := filepath.Join(root, "cohort-cases")
+	decisionsPath := filepath.Join(root, "decisions.json")
+	if _, err := metronome.ExportEvents(sixAskResolvedEvents(t), metronome.Options{
+		Workstream:      "default",
+		DecidedSince:    "2026-11-26T09:04:00Z",
+		AdvisorOwnerIDs: true,
+	}, cohortDir, decisionsPath); err != nil {
+		t.Fatalf("ExportEvents with AdvisorOwnerIDs: %v", err)
+	}
+
+	decBytes, err := os.ReadFile(decisionsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decisions.Parse(decBytes); err != nil {
+		t.Fatal(err)
+	}
+
+	recordedByCase, snapCases := recordedAdvice(t, attachmentsDir)
 	if len(recordedByCase) != 7 {
 		t.Fatalf("archived attachment count = %d, want 7 (%v)", len(recordedByCase), keysOf(recordedByCase))
 	}
@@ -502,44 +551,7 @@ func TestAdviseBatchSixAskGoldenJoinAndEndToEndCohortScoring(t *testing.T) {
 		t.Fatalf("cohort cases = %d, want 7", len(cohortCases))
 	}
 
-	resultsDir := filepath.Join(root, "results")
-	_, err = backtest.Run(context.Background(), backtest.Config{
-		CasesDir:         cohortDir,
-		DecisionsFile:    decisionsPath,
-		OutDir:           resultsDir,
-		MatchAskedPerson: true,
-		Recorded: func(c format.Case) []backtest.Recorded {
-			rec, ok := recordedByCase[c.ID+"@"+c.Revision]
-			if !ok {
-				return nil
-			}
-			return []backtest.Recorded{rec}
-		},
-		Invoke: func(ctx context.Context, c format.Case, judge bool) (format.Advice, record.Run) {
-			if !judge {
-				t.Fatalf("unexpected non-judge runner call during recorded scoring for %s", c.ID)
-			}
-			return format.Advice{
-				SchemaVersion:     format.SchemaVersionV1,
-				ID:                "adv-judge",
-				CaseID:            c.ID,
-				CaseRevision:      c.Revision,
-				Verdict:           "recommend",
-				RecommendedOption: "agree",
-				Reason:            "Matches.",
-				Confidence:        "high",
-			}, record.Run{RunID: "run-judge", AdviceValid: true}
-		},
-	})
-	if err != nil {
-		t.Fatalf("backtest.Run with MatchAskedPerson failed: %v", err)
-	}
-	_ = decSet
-
-	resultList, err := report.ReadResults(resultsDir)
-	if err != nil {
-		t.Fatalf("report.ReadResults: %v", err)
-	}
+	resultList := scoreRecordedAdvice(t, cohortDir, decisionsPath, filepath.Join(root, "results"), recordedByCase)
 	rep := report.BuildWith(resultList, nil, report.Options{MinCases: 1})
 	if !rep.RecordedAdvice || rep.Coverage == nil || rep.Coverage.Human != 7 || rep.Coverage.Recommended.Count != 3 || rep.Coverage.Abstained != 4 || rep.Coverage.Missing != 0 || rep.Coverage.Unusable != 0 {
 		t.Fatalf("unexpected coverage report: RecordedAdvice=%v Coverage=%+v", rep.RecordedAdvice, rep.Coverage)
