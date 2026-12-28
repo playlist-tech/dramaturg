@@ -476,6 +476,12 @@ dramaturg-metronome-advise \
   choices (such as non-proposal fixed-choice asks) or non-item/slice subjects are omitted from
   `recommendations` without failing sibling asks or turning free-text prose into a choice,
   while proposals with missing or ambiguous plan-vs-amend identity fail closed.
+- **Decision evidence**. When a v1 batch supplies PR checks, the runner sees their
+  result alongside the PR state. Related slices keep their own IDs and statuses.
+  A target slice includes its plan position, cross-item dependencies and recorded
+  decisions. Each proposed slice or amendment patch keeps its planner assumptions
+  and options. Only a recorded decision can supply an answer and its timestamp.
+  Older batches that omit these fields produce the same cases as before.
 - **Truncated parts & reply bounds**: context parts cut at Metronome's 8 KiB part limit
   (`truncated: true`, UTF-8 prefix in `text`) render cleanly with an explicit
   `[shortened: truncated at 8192 bytes by host]` notice. Reply entries enforce
