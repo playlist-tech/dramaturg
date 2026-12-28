@@ -144,3 +144,84 @@ func TestReportWithoutResultsStillNeedsThemUnlessOpenQuestionsAreGiven(t *testin
 		})
 	}
 }
+
+func TestReportRanksOpenBlockersIdenticallyInMarkdownAndJSON(t *testing.T) {
+	open := pendingSnapshot(t, `{
+  "schema_version": "host.pending.v1",
+  "as_of": "2026-04-10T12:00:00Z",
+  "pending": [
+    {"scope": "acme", "case_id": "single-low", "case_revision": "r1", "decision_kind": "plan_approval",
+     "asked_at": "2026-04-10T06:00:00Z", "blocked_items": 1},
+    {"scope": "acme", "case_id": "shared-a", "case_revision": "r1", "decision_kind": "ask_decide",
+     "asked_at": "2026-04-10T09:00:00Z", "blocker_key": "deploy:R1", "blocked_items": 4},
+    {"scope": "acme", "case_id": "shared-b", "case_revision": "r2", "decision_kind": "ask_decide",
+     "asked_at": "2026-04-10T10:00:00Z", "blocker_key": "deploy:R1", "blocked_items": 4},
+    {"scope": "acme", "case_id": "held-heavy", "case_revision": "r1", "decision_kind": "plan_approval",
+     "asked_at": "2026-04-08T12:00:00Z", "blocker_key": "deploy:R1", "blocked_items": 9,
+     "hold": {"since": "2026-04-09T00:00:00Z", "revisit_at": "2026-04-20T00:00:00Z"}},
+    {"scope": "acme", "case_id": "unknown-impact", "case_revision": "r1", "decision_kind": "ask_answer",
+     "asked_at": "2026-04-10T01:00:00Z"}
+  ]
+}`)
+
+	var mdOut, jsonOut, stderr bytes.Buffer
+	if code := run([]string{"report", "--open", open}, &mdOut, &stderr); code != 0 {
+		t.Fatalf("markdown exit %d: %s", code, stderr.String())
+	}
+	if code := run([]string{"report", "--open", open, "--format", "json"}, &jsonOut, &stderr); code != 0 {
+		t.Fatalf("json exit %d: %s", code, stderr.String())
+	}
+
+	var parsed struct {
+		Open struct {
+			WithoutBlockerKey   int `json:"without_blocker_key"`
+			WithoutBlockedItems int `json:"without_blocked_items"`
+			Blockers            []struct {
+				Scope        string `json:"scope"`
+				BlockerKey   string `json:"blocker_key"`
+				BlockedItems *int   `json:"blocked_items"`
+				Questions    int    `json:"questions"`
+				Cases        []struct {
+					CaseID string `json:"case_id"`
+				} `json:"cases"`
+			} `json:"blockers"`
+			HeldBlockers []struct {
+				BlockerKey   string `json:"blocker_key"`
+				BlockedItems *int   `json:"blocked_items"`
+				Questions    int    `json:"questions"`
+			} `json:"held_blockers"`
+		} `json:"open_questions"`
+	}
+	if err := json.Unmarshal(jsonOut.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Open.WithoutBlockerKey != 2 || parsed.Open.WithoutBlockedItems != 1 {
+		t.Fatalf("unexpected missing counts: %+v", parsed.Open)
+	}
+	if len(parsed.Open.Blockers) != 3 || len(parsed.Open.HeldBlockers) != 1 {
+		t.Fatalf("unexpected blocker groups: %+v", parsed.Open)
+	}
+	if parsed.Open.Blockers[0].BlockerKey != "deploy:R1" || parsed.Open.Blockers[0].Questions != 2 ||
+		parsed.Open.Blockers[0].BlockedItems == nil || *parsed.Open.Blockers[0].BlockedItems != 4 {
+		t.Fatalf("expected shared deploy:R1 group ranked first with 4 blocked items and 2 questions, got %+v", parsed.Open.Blockers[0])
+	}
+	if parsed.Open.Blockers[1].Cases[0].CaseID != "single-low" || parsed.Open.Blockers[2].Cases[0].CaseID != "unknown-impact" {
+		t.Fatalf("unexpected unheld blocker order: %+v", parsed.Open.Blockers)
+	}
+	if parsed.Open.HeldBlockers[0].BlockerKey != "deploy:R1" || parsed.Open.HeldBlockers[0].Questions != 1 ||
+		parsed.Open.HeldBlockers[0].BlockedItems == nil || *parsed.Open.HeldBlockers[0].BlockedItems != 9 {
+		t.Fatalf("unexpected held blocker group: %+v", parsed.Open.HeldBlockers[0])
+	}
+
+	md := mdOut.String()
+	idxFirst := strings.Index(md, "`shared-a@r1`")
+	idxSecond := strings.Index(md, "`single-low@r1`")
+	idxThird := strings.Index(md, "`unknown-impact@r1`")
+	idxHeld := strings.Index(md, "`held-heavy@r1`")
+	if idxFirst < 0 || idxSecond <= idxFirst || idxThird <= idxSecond || idxHeld <= idxThird {
+		t.Fatalf("markdown group order did not match JSON order (%d, %d, %d, %d):\n%s", idxFirst, idxSecond, idxThird, idxHeld, md)
+	}
+	if !strings.Contains(md, "Without a blocker key: 2. Without a blocked-item count: 1.") {
+		t.Fatalf("markdown lacks missing-field counts:\n%s", md)
+	}
+}

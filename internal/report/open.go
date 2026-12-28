@@ -9,11 +9,14 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/playlist-tech/dramaturg/internal/backtest"
 	"github.com/playlist-tech/dramaturg/internal/format"
 	"github.com/playlist-tech/dramaturg/internal/record"
 )
+
+const maxBlockerCasesMarkdown = 5
 
 type Snapshot struct {
 	AsOf    string         `json:"as_of"`
@@ -21,12 +24,15 @@ type Snapshot struct {
 }
 
 type OpenQuestion struct {
-	Scope        string    `json:"scope"`
-	CaseID       string    `json:"case_id"`
-	CaseRevision string    `json:"case_revision"`
-	DecisionKind string    `json:"decision_kind"`
-	AskedAt      string    `json:"asked_at"`
-	Hold         *OpenHold `json:"hold"`
+	Scope        string         `json:"scope"`
+	CaseID       string         `json:"case_id"`
+	CaseRevision string         `json:"case_revision"`
+	DecisionKind string         `json:"decision_kind"`
+	AskedAt      string         `json:"asked_at"`
+	BlockerKey   string         `json:"blocker_key,omitempty"`
+	BlockedItems *int           `json:"blocked_items,omitempty"`
+	Hold         *OpenHold      `json:"hold"`
+	Holds        []OpenHoldSpan `json:"holds,omitempty"`
 }
 
 type OpenHold struct {
@@ -34,13 +40,22 @@ type OpenHold struct {
 	RevisitAt string `json:"revisit_at"`
 }
 
+type OpenHoldSpan struct {
+	Since string `json:"since"`
+	Until string `json:"until"`
+}
+
 type Open struct {
-	AsOf    string     `json:"as_of"`
-	Total   int        `json:"total"`
-	Held    OpenGroup  `json:"held"`
-	NotHeld OpenGroup  `json:"no_documented_hold"`
-	Decided int        `json:"decided_since_snapshot"`
-	Kinds   []OpenKind `json:"kinds"`
+	AsOf                string        `json:"as_of"`
+	Total               int           `json:"total"`
+	Held                OpenGroup     `json:"held"`
+	NotHeld             OpenGroup     `json:"no_documented_hold"`
+	Decided             int           `json:"decided_since_snapshot"`
+	WithoutBlockerKey   int           `json:"without_blocker_key"`
+	WithoutBlockedItems int           `json:"without_blocked_items"`
+	Kinds               []OpenKind    `json:"kinds"`
+	Blockers            []OpenBlocker `json:"blockers"`
+	HeldBlockers        []OpenBlocker `json:"held_blockers"`
 }
 
 type OpenGroup struct {
@@ -54,6 +69,22 @@ type OpenKind struct {
 	DecisionKind string `json:"decision_kind"`
 	Held         int    `json:"held"`
 	NotHeld      int    `json:"no_documented_hold"`
+}
+
+type OpenBlocker struct {
+	Scope                   string            `json:"scope,omitempty"`
+	BlockerKey              string            `json:"blocker_key,omitempty"`
+	BlockedItems            *int              `json:"blocked_items,omitempty"`
+	Questions               int               `json:"questions"`
+	WaitOutsideHoldsSeconds *float64          `json:"wait_outside_holds_seconds,omitempty"`
+	OldestAgeSeconds        *float64          `json:"oldest_age_seconds,omitempty"`
+	Cases                   []OpenBlockerCase `json:"cases"`
+}
+
+type OpenBlockerCase struct {
+	CaseID       string `json:"case_id"`
+	CaseRevision string `json:"case_revision"`
+	DecisionKind string `json:"decision_kind"`
 }
 
 func ReadSnapshot(path string) (Snapshot, error) {
@@ -98,9 +129,33 @@ func (s Snapshot) check() error {
 				return fmt.Errorf("open questions snapshot: pending[%d].asked_at is not an RFC 3339 time at or before as_of", i)
 			}
 		}
+		if q.BlockerKey != "" && strings.TrimSpace(q.BlockerKey) == "" {
+			return fmt.Errorf("open questions snapshot: pending[%d].blocker_key cannot be blank", i)
+		}
+		if q.BlockedItems != nil && *q.BlockedItems < 0 {
+			return fmt.Errorf("open questions snapshot: pending[%d].blocked_items cannot be negative", i)
+		}
 		if q.Hold != nil {
 			if order, err := format.CompareRFC3339(q.Hold.Since, q.Hold.RevisitAt); err != nil || order >= 0 {
 				return fmt.Errorf("open questions snapshot: pending[%d].hold needs since before revisit_at", i)
+			}
+		}
+		for j, span := range q.Holds {
+			if length, err := format.RFC3339Elapsed(span.Since, span.Until); err != nil || length <= 0 {
+				return fmt.Errorf("open questions snapshot: pending[%d].holds[%d] needs since before until", i, j)
+			}
+			if j > 0 {
+				if order, err := format.CompareRFC3339(q.Holds[j-1].Until, span.Since); err != nil || order > 0 {
+					return fmt.Errorf("open questions snapshot: pending[%d].holds[%d] starts before the previous hold ends", i, j)
+				}
+			}
+			if order, err := format.CompareRFC3339(span.Until, s.AsOf); err != nil || order > 0 {
+				return fmt.Errorf("open questions snapshot: pending[%d].holds[%d] ends after as_of", i, j)
+			}
+			if q.AskedAt != "" {
+				if order, err := format.CompareRFC3339(q.AskedAt, span.Since); err != nil || order > 0 {
+					return fmt.Errorf("open questions snapshot: pending[%d].holds[%d] starts before asked_at", i, j)
+				}
 			}
 		}
 	}
@@ -123,15 +178,28 @@ func openQuestions(snapshot Snapshot, results []backtest.Result) *Open {
 			decided[[3]string{result.Scope, result.CaseID, result.CaseRevision}] = true
 		}
 	}
-	open := &Open{AsOf: snapshot.AsOf, Kinds: []OpenKind{}}
+	open := &Open{
+		AsOf:         snapshot.AsOf,
+		Kinds:        []OpenKind{},
+		Blockers:     []OpenBlocker{},
+		HeldBlockers: []OpenBlocker{},
+	}
+	asOfTime, _ := format.ParseRFC3339DateTime(snapshot.AsOf)
 	kinds := map[string]*OpenKind{}
 	var heldAges, otherAges []float64
+	var heldQuestions, unheldQuestions []OpenQuestion
 	for _, q := range snapshot.Pending {
 		if decided[[3]string{q.Scope, q.CaseID, q.CaseRevision}] {
 			open.Decided++
 			continue
 		}
 		open.Total++
+		if q.BlockerKey == "" {
+			open.WithoutBlockerKey++
+		}
+		if q.BlockedItems == nil {
+			open.WithoutBlockedItems++
+		}
 		name := record.Token(q.DecisionKind)
 		kind := kinds[name]
 		if kind == nil {
@@ -141,6 +209,9 @@ func openQuestions(snapshot Snapshot, results []backtest.Result) *Open {
 		group, ages, count := &open.NotHeld, &otherAges, &kind.NotHeld
 		if q.held(snapshot.AsOf) {
 			group, ages, count = &open.Held, &heldAges, &kind.Held
+			heldQuestions = append(heldQuestions, q)
+		} else {
+			unheldQuestions = append(unheldQuestions, q)
 		}
 		group.Count++
 		*count++
@@ -153,11 +224,292 @@ func openQuestions(snapshot Snapshot, results []backtest.Result) *Open {
 	}
 	open.Held.ages(heldAges)
 	open.NotHeld.ages(otherAges)
+	open.Blockers = rankOpenBlockers(unheldQuestions, asOfTime)
+	open.HeldBlockers = rankOpenBlockers(heldQuestions, asOfTime)
 	for _, kind := range kinds {
 		open.Kinds = append(open.Kinds, *kind)
 	}
 	sort.Slice(open.Kinds, func(i, j int) bool { return open.Kinds[i].DecisionKind < open.Kinds[j].DecisionKind })
 	return open
+}
+
+type rankedBlocker struct {
+	blocker       OpenBlocker
+	hasBlocked    bool
+	blocked       int
+	hasWait       bool
+	maxOutside    time.Duration
+	maxAge        time.Duration
+	firstRawScope string
+	firstRawKey   string
+	firstRawCase  string
+	firstRawRev   string
+}
+
+func rankOpenBlockers(questions []OpenQuestion, asOfTime time.Time) []OpenBlocker {
+	if len(questions) == 0 {
+		return []OpenBlocker{}
+	}
+	byKey := map[[2]string][]OpenQuestion{}
+	var buckets [][]OpenQuestion
+	var keyedOrder [][2]string
+	for _, q := range questions {
+		if q.BlockerKey == "" {
+			buckets = append(buckets, []OpenQuestion{q})
+			continue
+		}
+		k := [2]string{q.Scope, q.BlockerKey}
+		if _, exists := byKey[k]; !exists {
+			keyedOrder = append(keyedOrder, k)
+		}
+		byKey[k] = append(byKey[k], q)
+	}
+	for _, k := range keyedOrder {
+		buckets = append(buckets, byKey[k])
+	}
+
+	ranked := make([]rankedBlocker, 0, len(buckets))
+	for _, members := range buckets {
+		sorted := slices.Clone(members)
+		slices.SortFunc(sorted, compareOpenMemberQuestions)
+
+		var groupBlocked *int
+		hasBlocked := false
+		blockedVal := 0
+		if sorted[0].BlockedItems != nil {
+			consistent := true
+			want := *sorted[0].BlockedItems
+			for _, m := range sorted[1:] {
+				if m.BlockedItems == nil || *m.BlockedItems != want {
+					consistent = false
+					break
+				}
+			}
+			if consistent {
+				v := want
+				groupBlocked = &v
+				hasBlocked = true
+				blockedVal = v
+			}
+		}
+
+		hasWait := false
+		var maxOutside, maxAge time.Duration
+		cases := make([]OpenBlockerCase, 0, len(sorted))
+		for _, m := range sorted {
+			if age, outside, ok := openWaitOutsideHolds(m, asOfTime); ok {
+				if !hasWait || outside > maxOutside {
+					maxOutside = outside
+				}
+				if !hasWait || age > maxAge {
+					maxAge = age
+				}
+				hasWait = true
+			}
+			cases = append(cases, OpenBlockerCase{
+				CaseID:       record.Token(m.CaseID),
+				CaseRevision: record.Token(m.CaseRevision),
+				DecisionKind: record.Token(m.DecisionKind),
+			})
+		}
+
+		entry := OpenBlocker{
+			Scope:        record.Token(sorted[0].Scope),
+			BlockerKey:   record.Token(sorted[0].BlockerKey),
+			BlockedItems: groupBlocked,
+			Questions:    len(sorted),
+			Cases:        cases,
+		}
+		if hasWait {
+			outsideSec := maxOutside.Seconds()
+			ageSec := maxAge.Seconds()
+			entry.WaitOutsideHoldsSeconds = &outsideSec
+			entry.OldestAgeSeconds = &ageSec
+		}
+
+		ranked = append(ranked, rankedBlocker{
+			blocker:       entry,
+			hasBlocked:    hasBlocked,
+			blocked:       blockedVal,
+			hasWait:       hasWait,
+			maxOutside:    maxOutside,
+			maxAge:        maxAge,
+			firstRawScope: sorted[0].Scope,
+			firstRawKey:   sorted[0].BlockerKey,
+			firstRawCase:  sorted[0].CaseID,
+			firstRawRev:   sorted[0].CaseRevision,
+		})
+	}
+
+	slices.SortFunc(ranked, compareRankedBlockers)
+	out := make([]OpenBlocker, len(ranked))
+	for i, r := range ranked {
+		out[i] = r.blocker
+	}
+	return out
+}
+
+func compareOpenMemberQuestions(a, b OpenQuestion) int {
+	aHas := a.AskedAt != ""
+	bHas := b.AskedAt != ""
+	if aHas != bHas {
+		if aHas {
+			return -1
+		}
+		return 1
+	}
+	if aHas {
+		if cmp, err := format.CompareRFC3339(a.AskedAt, b.AskedAt); err == nil && cmp != 0 {
+			return cmp
+		}
+	}
+	if a.CaseID != b.CaseID {
+		return strings.Compare(a.CaseID, b.CaseID)
+	}
+	return strings.Compare(a.CaseRevision, b.CaseRevision)
+}
+
+func compareRankedBlockers(a, b rankedBlocker) int {
+	if a.hasBlocked != b.hasBlocked {
+		if a.hasBlocked {
+			return -1
+		}
+		return 1
+	}
+	if a.hasBlocked && a.blocked != b.blocked {
+		if a.blocked > b.blocked {
+			return -1
+		}
+		return 1
+	}
+	if a.hasWait != b.hasWait {
+		if a.hasWait {
+			return -1
+		}
+		return 1
+	}
+	if a.hasWait && a.maxOutside != b.maxOutside {
+		if a.maxOutside > b.maxOutside {
+			return -1
+		}
+		return 1
+	}
+	if a.blocker.Questions != b.blocker.Questions {
+		if a.blocker.Questions > b.blocker.Questions {
+			return -1
+		}
+		return 1
+	}
+	if a.hasWait && a.maxAge != b.maxAge {
+		if a.maxAge > b.maxAge {
+			return -1
+		}
+		return 1
+	}
+	if a.blocker.Scope != b.blocker.Scope {
+		return strings.Compare(a.blocker.Scope, b.blocker.Scope)
+	}
+	aKeyed := a.blocker.BlockerKey != ""
+	bKeyed := b.blocker.BlockerKey != ""
+	if aKeyed != bKeyed {
+		if aKeyed {
+			return -1
+		}
+		return 1
+	}
+	if a.blocker.BlockerKey != b.blocker.BlockerKey {
+		return strings.Compare(a.blocker.BlockerKey, b.blocker.BlockerKey)
+	}
+	if a.blocker.Cases[0].CaseID != b.blocker.Cases[0].CaseID {
+		return strings.Compare(a.blocker.Cases[0].CaseID, b.blocker.Cases[0].CaseID)
+	}
+	if a.blocker.Cases[0].CaseRevision != b.blocker.Cases[0].CaseRevision {
+		return strings.Compare(a.blocker.Cases[0].CaseRevision, b.blocker.Cases[0].CaseRevision)
+	}
+	if a.firstRawScope != b.firstRawScope {
+		return strings.Compare(a.firstRawScope, b.firstRawScope)
+	}
+	if a.firstRawKey != b.firstRawKey {
+		return strings.Compare(a.firstRawKey, b.firstRawKey)
+	}
+	if a.firstRawCase != b.firstRawCase {
+		return strings.Compare(a.firstRawCase, b.firstRawCase)
+	}
+	return strings.Compare(a.firstRawRev, b.firstRawRev)
+}
+
+type clippedSpan struct {
+	since time.Time
+	until time.Time
+}
+
+func openWaitOutsideHolds(q OpenQuestion, asOfTime time.Time) (time.Duration, time.Duration, bool) {
+	if q.AskedAt == "" || asOfTime.IsZero() {
+		return 0, 0, false
+	}
+	askedTime, err := format.ParseRFC3339DateTime(q.AskedAt)
+	if err != nil {
+		return 0, 0, false
+	}
+	askedUTC, asOfUTC := askedTime.UTC(), asOfTime.UTC()
+	if asOfUTC.Before(askedUTC) {
+		return 0, 0, false
+	}
+	age := asOfUTC.Sub(askedUTC)
+
+	var spans []clippedSpan
+	addSpan := func(rawSince, rawUntil string) {
+		s, errS := format.ParseRFC3339DateTime(rawSince)
+		u, errU := format.ParseRFC3339DateTime(rawUntil)
+		if errS != nil || errU != nil {
+			return
+		}
+		since, until := s.UTC(), u.UTC()
+		if since.Before(askedUTC) {
+			since = askedUTC
+		}
+		if until.After(asOfUTC) {
+			until = asOfUTC
+		}
+		if until.After(since) {
+			spans = append(spans, clippedSpan{since: since, until: until})
+		}
+	}
+	if q.Hold != nil {
+		addSpan(q.Hold.Since, q.Hold.RevisitAt)
+	}
+	for _, h := range q.Holds {
+		addSpan(h.Since, h.Until)
+	}
+	if len(spans) == 0 {
+		return age, age, true
+	}
+	slices.SortFunc(spans, func(a, b clippedSpan) int {
+		if c := a.since.Compare(b.since); c != 0 {
+			return c
+		}
+		return a.until.Compare(b.until)
+	})
+	merged := spans[:1]
+	for _, cur := range spans[1:] {
+		last := &merged[len(merged)-1]
+		if !cur.since.After(last.until) {
+			if cur.until.After(last.until) {
+				last.until = cur.until
+			}
+			continue
+		}
+		merged = append(merged, cur)
+	}
+	var heldDuration time.Duration
+	for _, m := range merged {
+		heldDuration += m.until.Sub(m.since)
+	}
+	outside := age - heldDuration
+	if outside < 0 {
+		outside = 0
+	}
+	return age, outside, true
 }
 
 func (g *OpenGroup) ages(ages []float64) {
@@ -195,5 +547,73 @@ func openMarkdown(b *strings.Builder, open *Open) {
 			fmt.Fprintf(b, "| `%s` | %d | %d |\n", kind.DecisionKind, kind.Held, kind.NotHeld)
 		}
 	}
-	b.WriteString("\nOnly holds the host recorded are known. A question with no documented hold may still be held on purpose, so it is not counted as waiting on a person. An open question is neither agreement nor disagreement, and its age is not time saved.\n")
+	if open.Total > 0 {
+		fmt.Fprintf(b, "\nShared decisions open: %d with no documented hold, %d under a documented hold. Without a blocker key: %d. Without a blocked-item count: %d.\n",
+			len(open.Blockers), len(open.HeldBlockers), open.WithoutBlockerKey, open.WithoutBlockedItems)
+		if len(open.Blockers) > 0 {
+			b.WriteString("\n### Ranked by work held up (no documented hold)\n\n")
+			b.WriteString("| Rank | Scope | Blocker | Blocked items | Wait outside holds | Age | Questions | Cases |\n")
+			b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+			for i, g := range open.Blockers {
+				fmt.Fprintf(b, "| %d | %s | %s | %s | %s | %s | %d | %s |\n",
+					i+1,
+					openTokenCell(g.Scope),
+					openTokenCell(g.BlockerKey),
+					openBlockedItemsCell(g.BlockedItems),
+					openSecondsCell(g.WaitOutsideHoldsSeconds),
+					openSecondsCell(g.OldestAgeSeconds),
+					g.Questions,
+					openCasesCell(g.Cases))
+			}
+		}
+		if len(open.HeldBlockers) > 0 {
+			b.WriteString("\n### Under a documented hold (listed apart)\n\n")
+			b.WriteString("| Scope | Blocker | Blocked items | Wait outside holds | Age | Questions | Cases |\n")
+			b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
+			for _, g := range open.HeldBlockers {
+				fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %d | %s |\n",
+					openTokenCell(g.Scope),
+					openTokenCell(g.BlockerKey),
+					openBlockedItemsCell(g.BlockedItems),
+					openSecondsCell(g.WaitOutsideHoldsSeconds),
+					openSecondsCell(g.OldestAgeSeconds),
+					g.Questions,
+					openCasesCell(g.Cases))
+			}
+		}
+	}
+	b.WriteString("\nOnly holds the host recorded are known. Wait outside holds subtracts only hold intervals present in the snapshot. A question with no documented hold may still be held on purpose, so it is not counted as waiting on a person. An open question is neither agreement nor disagreement, and its age is not time saved.\n")
+}
+
+func openTokenCell(token string) string {
+	if token == "" {
+		return "none"
+	}
+	return "`" + token + "`"
+}
+
+func openBlockedItemsCell(count *int) string {
+	if count == nil {
+		return "not known"
+	}
+	return fmt.Sprint(*count)
+}
+
+func openSecondsCell(val *float64) string {
+	if val == nil {
+		return "n/a"
+	}
+	return seconds(*val)
+}
+
+func openCasesCell(cases []OpenBlockerCase) string {
+	limit := min(len(cases), maxBlockerCasesMarkdown)
+	parts := make([]string, 0, limit+1)
+	for i := range limit {
+		parts = append(parts, fmt.Sprintf("`%s@%s`", cases[i].CaseID, cases[i].CaseRevision))
+	}
+	if extra := len(cases) - limit; extra > 0 {
+		parts = append(parts, fmt.Sprintf("+%d more", extra))
+	}
+	return strings.Join(parts, ", ")
 }

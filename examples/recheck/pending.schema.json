@@ -19,6 +19,8 @@
           "case_file": {"type": "string", "pattern": "^[a-zA-Z0-9_.-]+[.]case[.]json$"},
           "asked_at": {"type": "string", "format": "date-time"},
           "asked_person_id": {"type": "string", "pattern": "^person-[0-9a-f]{16}$"},
+          "blocker_key": {"type": "string", "minLength": 1, "pattern": "\\S"},
+          "blocked_items": {"type": "integer"},
           "item_id": {"type": "string"},
           "flag_id": {"type": "string"},
           "hold": {
@@ -28,6 +30,18 @@
             "properties": {
               "since": {"type": "string", "format": "date-time"},
               "revisit_at": {"type": "string", "format": "date-time"}
+            }
+          },
+          "holds": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["since", "until"],
+              "properties": {
+                "since": {"type": "string", "format": "date-time"},
+                "until": {"type": "string", "format": "date-time"}
+              }
             }
           }
         }

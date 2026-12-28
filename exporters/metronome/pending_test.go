@@ -11,6 +11,7 @@ import (
 	"github.com/playlist-tech/dramaturg/exporters/metronome"
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 	"github.com/playlist-tech/dramaturg/internal/format"
+	"github.com/playlist-tech/dramaturg/internal/report"
 )
 
 func TestExportPendingEventsSnapshotsOpenAsksTracksReassignmentAndJoinsLaterResolvedDecisions(t *testing.T) {
@@ -656,5 +657,420 @@ func TestPendingPreservesHistoricalPostDropAnswersAndIncludesReopenedPostDoneAsk
 	}
 	if m.Pending[0].CaseID != "ask-F_REOPENED_DECIDE" || m.Pending[1].CaseID != "amend-I1" {
 		t.Fatalf("unexpected reopened pending entries: %+v", m.Pending)
+	}
+}
+
+func TestExportPendingEventsPopulatesBlockerRankingFieldsWithoutAlteringCaseFiles(t *testing.T) {
+	stableKey := []byte("0123456789abcdef0123456789abcdef")
+	baseSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+	events := []metronome.Event{
+		{
+			Seq: 1, ID: "B1", Type: "workstream_created", At: ts("2026-04-10T08:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"workstream": "acme"}),
+		},
+		{
+			Seq: 2, ID: "B2", Type: "item_added", At: ts("2026-04-10T08:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_ROOT",
+				"ref": "https://github.com/acme/old-svc/issues/1", "title": "Root plan", "owner": "pat@example.com", "predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 3, ID: "B3", Type: "repo_renamed", At: ts("2026-04-10T08:01:30Z"),
+			Data: mustRawJSON(t, map[string]any{"from": "acme/old-svc", "to": "acme/new-svc"}),
+		},
+		{
+			Seq: 4, ID: "B4", Type: "item_added", At: ts("2026-04-10T08:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_MID",
+				"after": []string{"acme/new-svc#1"}, "title": "Mid item", "owner": "pat@example.com", "predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 5, ID: "B5", Type: "item_added", At: ts("2026-04-10T08:02:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_LEAF",
+				"title": "Leaf item via slice_after", "owner": "pat@example.com", "predicted_tier": 2,
+			}),
+		},
+		{
+			Seq: 6, ID: "B6", Type: "plan_proposed", At: ts("2026-04-10T08:03:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_LEAF",
+				"slices":  []map[string]any{{"title": "Leaf slice", "repo": "acme/new-svc", "after_items": []string{"I_MID"}}},
+			}),
+		},
+		{
+			Seq: 7, ID: "B7", Type: "plan_approved", At: ts("2026-04-10T08:03:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_LEAF", "revision": 6, "confirmed_tier": 2, "slice_ids": []string{"I_LEAF.1"},
+			}),
+		},
+		{
+			Seq: 8, ID: "B8", Type: "item_added", At: ts("2026-04-10T08:04:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_DROPPED_DEP",
+				"after": []string{"I_ROOT"}, "title": "Dropped dependent", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 9, ID: "B9", Type: "item_dropped", At: ts("2026-04-10T08:04:10Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I_DROPPED_DEP"}),
+		},
+		{
+			Seq: 10, ID: "B10", Type: "plan_proposed", At: ts("2026-04-10T08:05:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_ROOT",
+				"slices":  []map[string]any{{"title": "Root slice", "repo": "acme/new-svc"}},
+			}),
+		},
+		{
+			Seq: 11, ID: "B11", Type: "flow_wait_annotated", At: ts("2026-04-10T08:30:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"subject": map[string]any{"kind": "item", "id": "I_ROOT"},
+				"wait":    map[string]any{"at": "2026-04-10T08:30:00Z", "revisit_at": "2026-04-10T11:30:00Z"},
+			}),
+		},
+		{
+			Seq: 12, ID: "B12", Type: "flow_wait_cleared", At: ts("2026-04-10T10:30:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"subject": map[string]any{"kind": "item", "id": "I_ROOT"},
+			}),
+		},
+		{
+			Seq: 13, ID: "B13", Type: "item_added", At: ts("2026-04-10T08:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_DEP1",
+				"after": []string{"I_DEP2"}, "title": "Deploy item 1 (cyclic edge test)", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 14, ID: "B14", Type: "item_added", At: ts("2026-04-10T08:10:10Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_DEP2",
+				"after": []string{"I_DEP1"}, "title": "Deploy item 2", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 15, ID: "B15", Type: "item_added", At: ts("2026-04-10T08:10:20Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_DEP_CHILD1",
+				"after": []string{"I_DEP1", "I_DEP2"}, "title": "Shared child 1", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 16, ID: "B16", Type: "item_added", At: ts("2026-04-10T08:10:30Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_DEP_CHILD2",
+				"after": []string{"I_DEP2"}, "title": "Child 2 of DEP2", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 17, ID: "B17", Type: "deploy_claimed", At: ts("2026-04-10T08:20:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id": "R_SECRET_DEPLOY", "item_id": "I_DEP1", "items": []string{"I_DEP1", "I_DEP2"},
+			}),
+		},
+		{
+			Seq: 18, ID: "dep-req/0", Type: "deploy_reported", At: ts("2026-04-10T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"run_id": "R_SECRET_DEPLOY", "items": []string{"I_DEP1", "I_DEP2"},
+				"result": map[string]any{"verdict": "needs_person", "ask": "Canary healthy?"},
+			}),
+		},
+		{
+			Seq: 19, ID: "dep-req/1", Type: "run_closed", At: ts("2026-04-10T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{"run_id": "R_SECRET_DEPLOY", "reason": "reported"}),
+		},
+		{
+			Seq: 20, ID: "dep-req/2", Type: "flag_raised", At: ts("2026-04-10T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_DEP1", "subject": map[string]any{"kind": "item", "id": "I_DEP1"},
+				"ask": "decide", "question": "Deploy of I_DEP1 needs you: Canary healthy?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 21, ID: "dep-req/3", Type: "flag_raised", At: ts("2026-04-10T09:00:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_DEP2", "subject": map[string]any{"kind": "item", "id": "I_DEP2"},
+				"ask": "decide", "question": "Deploy of I_DEP2 needs you: Canary healthy?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 22, ID: "B22", Type: "pr_adopted", At: ts("2026-04-10T09:10:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_BR1", "slice_id": "I_BR1.1",
+				"repo": "acme/old-svc", "number": 71, "head_sha": "1111111", "title": "PR 1", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 23, ID: "B23", Type: "pr_adopted", At: ts("2026-04-10T09:11:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_BR2", "slice_id": "I_BR2.1",
+				"repo": "acme/new-svc", "number": 72, "head_sha": "2222222", "title": "PR 2", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 24, ID: "br1/0", Type: "flag_raised", At: ts("2026-04-10T09:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_BR1", "subject": map[string]any{"kind": "slice", "id": "I_BR1.1"},
+				"ask": "decide", "question": "Base checks red on I_BR1.1", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 25, ID: "br1/1", Type: "base_red_raised", At: ts("2026-04-10T09:15:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I_BR1.1", "head_sha": "1111111", "base_sha": baseSHA, "flag_id": "F_BR1",
+			}),
+		},
+		{
+			Seq: 26, ID: "br2/0", Type: "flag_raised", At: ts("2026-04-10T09:20:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_BR2", "subject": map[string]any{"kind": "slice", "id": "I_BR2.1"},
+				"ask": "decide", "question": "Base checks red on I_BR2.1", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 27, ID: "br2/1", Type: "base_red_raised", At: ts("2026-04-10T09:20:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"slice_id": "I_BR2.1", "head_sha": "2222222", "base_sha": baseSHA, "flag_id": "F_BR2",
+			}),
+		},
+		{
+			Seq: 28, ID: "B28", Type: "item_added", At: ts("2026-04-10T09:25:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_REL1", "title": "Release member 1", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 29, ID: "B29", Type: "item_added", At: ts("2026-04-10T09:25:10Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_REL2", "title": "Release member 2", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 30, ID: "B30", Type: "planned_release_created", At: ts("2026-04-10T09:26:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"release_id": "REL_SECRET_1", "name": "April train",
+				"members": []map[string]any{{"item_id": "I_REL1"}, {"item_id": "I_REL2"}},
+			}),
+		},
+		{
+			Seq: 31, ID: "B31", Type: "release_reported", At: ts("2026-04-10T09:30:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_REL1", "outcome": "passed", "summary": "Healthy", "evidence": "https://example.com/r1",
+			}),
+		},
+		{
+			Seq: 32, ID: "B32", Type: "flag_raised", At: ts("2026-04-10T09:30:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_REL1", "subject": map[string]any{"kind": "item", "id": "I_REL1"},
+				"ask": "verify", "question": "Sign off I_REL1?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 33, ID: "B33", Type: "release_reported", At: ts("2026-04-10T09:31:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"item_id": "I_REL2", "outcome": "passed", "summary": "Healthy", "evidence": "https://example.com/r2",
+			}),
+		},
+		{
+			Seq: 34, ID: "B34", Type: "flag_raised", At: ts("2026-04-10T09:31:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_REL2", "subject": map[string]any{"kind": "item", "id": "I_REL2"},
+				"ask": "verify", "question": "Sign off I_REL2?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 35, ID: "B35", Type: "flag_raised", At: ts("2026-04-10T09:40:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_WS_PLAIN", "subject": map[string]any{"kind": "workstream", "id": "acme"},
+				"ask": "answer", "question": "Workstream-wide question?", "owner": "pat@example.com",
+			}),
+		},
+		{
+			Seq: 36, ID: "B36", Type: "flag_raised", At: ts("2026-04-10T09:45:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_WS_KEYED", "subject": map[string]any{"kind": "workstream", "id": "acme"},
+				"ask": "answer", "question": "Keyed workstream question?", "owner": "pat@example.com",
+				"blocker_key": "SECRET_SANDBOX_KEY",
+			}),
+		},
+	}
+
+	plainDir := t.TempDir()
+	plainCases := filepath.Join(plainDir, "cases")
+	plainManifestPath := filepath.Join(plainDir, "pending.json")
+	if _, err := metronome.ExportPendingEvents(events, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: stableKey},
+		AsOf:    "2026-04-10T12:00:00Z",
+	}, plainCases, plainManifestPath); err != nil {
+		t.Fatalf("plain pending export failed: %v", err)
+	}
+
+	rawPlain, err := os.ReadFile(plainManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plainManifest metronome.PendingManifest
+	if err := json.Unmarshal(rawPlain, &plainManifest); err != nil {
+		t.Fatal(err)
+	}
+	byCase := map[string]metronome.PendingEntry{}
+	for _, e := range plainManifest.Pending {
+		byCase[e.CaseID] = e
+		caseBytes, err := os.ReadFile(filepath.Join(plainCases, e.CaseFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(caseBytes), "blocked_items") || strings.Contains(string(caseBytes), `"holds"`) {
+			t.Fatalf("case file %s unexpectedly gained manifest-only ranking fields:\n%s", e.CaseFile, string(caseBytes))
+		}
+	}
+
+	rootEntry := byCase["plan-I_ROOT"]
+	if rootEntry.BlockerKey != "" || rootEntry.BlockedItems == nil || *rootEntry.BlockedItems != 3 {
+		t.Fatalf("expected plan-I_ROOT to have absent blocker_key and blocked_items=3, got %+v", rootEntry)
+	}
+	if len(rootEntry.Holds) != 1 || rootEntry.Holds[0].Since != "2026-04-10T08:30:00Z" || rootEntry.Holds[0].Until != "2026-04-10T10:30:00Z" {
+		t.Fatalf("expected plan-I_ROOT to carry cleared hold span [08:30, 10:30], got %+v", rootEntry.Holds)
+	}
+
+	dep1, dep2 := byCase["ask-F_DEP1"], byCase["ask-F_DEP2"]
+	if dep1.BlockerKey != "deploy:R_SECRET_DEPLOY" || dep2.BlockerKey != dep1.BlockerKey ||
+		dep1.BlockedItems == nil || *dep1.BlockedItems != 4 || dep2.BlockedItems == nil || *dep2.BlockedItems != 4 {
+		t.Fatalf("expected shared deploy blocker with deduplicated 4 blocked items, got dep1=%+v dep2=%+v", dep1, dep2)
+	}
+
+	br1, br2 := byCase["ask-F_BR1"], byCase["ask-F_BR2"]
+	wantBaseKey := "base-red:acme/new-svc:" + baseSHA
+	if br1.BlockerKey != wantBaseKey || br2.BlockerKey != wantBaseKey ||
+		br1.BlockedItems == nil || *br1.BlockedItems != 2 || br2.BlockedItems == nil || *br2.BlockedItems != 2 {
+		t.Fatalf("expected shared base-red blocker across renamed repo with 2 blocked items, got br1=%+v br2=%+v", br1, br2)
+	}
+
+	rel1, rel2 := byCase["ask-F_REL1"], byCase["ask-F_REL2"]
+	if rel1.BlockerKey != "release:REL_SECRET_1" || rel2.BlockerKey != rel1.BlockerKey ||
+		rel1.BlockedItems == nil || *rel1.BlockedItems != 2 || rel2.BlockedItems == nil || *rel2.BlockedItems != 2 {
+		t.Fatalf("expected shared planned-release blocker with 2 blocked items, got rel1=%+v rel2=%+v", rel1, rel2)
+	}
+
+	wsPlain, wsKeyed := byCase["ask-F_WS_PLAIN"], byCase["ask-F_WS_KEYED"]
+	if wsPlain.BlockerKey != "" || wsPlain.BlockedItems != nil {
+		t.Fatalf("expected workstream ask without key to leave both fields absent, got %+v", wsPlain)
+	}
+	if wsKeyed.BlockerKey != "SECRET_SANDBOX_KEY" || wsKeyed.BlockedItems != nil {
+		t.Fatalf("expected keyed workstream ask to fill blocker_key and leave blocked_items absent, got %+v", wsKeyed)
+	}
+
+	redactDir := t.TempDir()
+	redactManifestPath := filepath.Join(redactDir, "pending.json")
+	if _, err := metronome.ExportPendingEvents(events, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: stableKey, Redact: true},
+		AsOf:    "2026-04-10T12:00:00Z",
+	}, filepath.Join(redactDir, "cases"), redactManifestPath); err != nil {
+		t.Fatalf("redacted pending export failed: %v", err)
+	}
+	rawRedacted, err := os.ReadFile(redactManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"R_SECRET_DEPLOY", "REL_SECRET_1", "SECRET_SANDBOX_KEY", "new-svc", "old-svc", baseSHA} {
+		if strings.Contains(string(rawRedacted), secret) {
+			t.Fatalf("redacted pending manifest leaked %q:\n%s", secret, string(rawRedacted))
+		}
+	}
+
+	withHeldDep2 := append(append([]metronome.Event(nil), events...), metronome.Event{
+		Seq: 37, ID: "B37", Type: "flow_wait_annotated", At: ts("2026-04-10T10:00:00Z"),
+		Data: mustRawJSON(t, map[string]any{
+			"subject": map[string]any{"kind": "item", "id": "I_DEP2"},
+			"wait":    map[string]any{"at": "2026-04-10T10:00:00Z", "revisit_at": "2026-04-11T00:00:00Z"},
+		}),
+	})
+	splitEvents := make([]metronome.Event, 0, len(withHeldDep2))
+	for _, ev := range withHeldDep2 {
+		if ev.Seq == 13 {
+			ev.Data = mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_DEP1",
+				"title": "Deploy item 1 without cycle to DEP2", "owner": "pat@example.com",
+			})
+		} else if ev.Seq == 14 {
+			ev.Data = mustRawJSON(t, map[string]any{
+				"workstream": "acme", "item_id": "I_DEP2",
+				"title": "Deploy item 2 without cycle to DEP1", "owner": "pat@example.com",
+			})
+		}
+		splitEvents = append(splitEvents, ev)
+	}
+	splitDir := t.TempDir()
+	splitManifestPath := filepath.Join(splitDir, "pending.json")
+	if _, err := metronome.ExportPendingEvents(splitEvents, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: stableKey},
+		AsOf:    "2026-04-10T12:00:00Z",
+	}, filepath.Join(splitDir, "cases"), splitManifestPath); err != nil {
+		t.Fatalf("split held/unheld pending export failed: %v", err)
+	}
+	snap, err := report.ReadSnapshot(splitManifestPath)
+	if err != nil {
+		t.Fatalf("ReadSnapshot rejected exported pending manifest: %v", err)
+	}
+	built := report.BuildWith(nil, nil, report.Options{MinCases: 1, Open: &snap})
+	if len(built.Open.Blockers) != 6 || len(built.Open.HeldBlockers) != 1 {
+		t.Fatalf("unexpected open groups from exported manifest: unheld=%+v held=%+v", built.Open.Blockers, built.Open.HeldBlockers)
+	}
+	if built.Open.Blockers[0].Cases[0].CaseID != "plan-I_ROOT" || *built.Open.Blockers[0].BlockedItems != 3 ||
+		*built.Open.Blockers[0].WaitOutsideHoldsSeconds != 6900 {
+		t.Fatalf("expected plan-I_ROOT ranked #1 with 3 blocked items and 1h55m wait outside cleared hold, got %+v", built.Open.Blockers[0])
+	}
+	var unheldDeploy *report.OpenBlocker
+	for i := range built.Open.Blockers {
+		if built.Open.Blockers[i].BlockerKey == "deploy:R_SECRET_DEPLOY" {
+			unheldDeploy = &built.Open.Blockers[i]
+			break
+		}
+	}
+	if unheldDeploy == nil || unheldDeploy.Questions != 1 || unheldDeploy.BlockedItems == nil || *unheldDeploy.BlockedItems != 2 {
+		t.Fatalf("held deploy ask inflated unheld deploy group: %+v", unheldDeploy)
+	}
+
+	laterReleaseFail := append(append([]metronome.Event(nil), splitEvents...),
+		metronome.Event{
+			Seq: 38, ID: "B38", Type: "flag_resolved", At: ts("2026-04-10T12:01:00Z"),
+			Data: mustRawJSON(t, map[string]any{"flag_id": "F_DEP1", "answer": "Proceed", "resolution": "answered"}),
+		},
+		metronome.Event{
+			Seq: 39, ID: "B39", Type: "release_reported", At: ts("2026-04-10T12:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{"item_id": "I_DEP1", "outcome": "failed", "reason": "Smoke check failed"}),
+		},
+		metronome.Event{
+			Seq: 40, ID: "B40", Type: "flag_raised", At: ts("2026-04-10T12:02:00Z"),
+			Data: mustRawJSON(t, map[string]any{
+				"flag_id": "F_REL_FAIL_AFTER_DEPLOY", "subject": map[string]any{"kind": "item", "id": "I_DEP1"},
+				"ask": "decide", "question": "Release of I_DEP1 failed", "owner": "pat@example.com",
+			}),
+		},
+	)
+	laterDir := t.TempDir()
+	laterManifestPath := filepath.Join(laterDir, "pending.json")
+	if _, err := metronome.ExportPendingEvents(laterReleaseFail, metronome.PendingOptions{
+		Options: metronome.Options{Workstream: "acme", Key: stableKey},
+		AsOf:    "2026-04-10T12:05:00Z",
+	}, filepath.Join(laterDir, "cases"), laterManifestPath); err != nil {
+		t.Fatalf("later release-failure pending export failed: %v", err)
+	}
+	rawLater, err := os.ReadFile(laterManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var laterManifest metronome.PendingManifest
+	if err := json.Unmarshal(rawLater, &laterManifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range laterManifest.Pending {
+		if entry.CaseID == "ask-F_REL_FAIL_AFTER_DEPLOY" && entry.BlockerKey != "" {
+			t.Fatalf("later release failure ask inherited stale deploy blocker_key: %+v", entry)
+		}
 	}
 }
