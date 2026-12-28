@@ -97,6 +97,7 @@ func TestCopilotRefusesUnusableOutput(t *testing.T) {
 		"second answer":    copilotStart + answer + answer + copilotDone,
 		"tool request":     copilotStart + copilotMessage("final_answer", validAdvice, "shell") + copilotDone,
 		"tool event":       copilotStart + copilotToolResult + answer + copilotDone,
+		"tool then answer": copilotStart + copilotMessage("", "", "glob") + answer + copilotDone,
 		"failed result":    copilotStart + answer + `{"type":"result","exitCode":1}` + "\n",
 		"result no status": copilotStart + answer + `{"type":"result"}` + "\n",
 		"malformed":        copilotStart + "private\n" + answer + copilotDone,
