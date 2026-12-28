@@ -2021,6 +2021,7 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 	plannedReleases := map[string]*plannedReleaseState{}
 	openFlags := map[string]*openAsk{}
 	closedFlags := map[string]bool{}
+	settlements := map[string]flagSettlement{}
 	pairedApprovalFlags := map[string]bool{}
 	autoNoticeFlags := map[string]bool{}
 	resolvedAskIdx := map[string]int{}
@@ -4247,6 +4248,7 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 
 		case "flag_resolved":
 			var p struct {
+				flagSettlement
 				FlagID     string `json:"flag_id"`
 				Owner      string `json:"owner"`
 				Answer     string `json:"answer"`
@@ -4256,6 +4258,9 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
 			}
 			if p.FlagID != "" {
+				if !closedFlags[p.FlagID] && (p.Resolution == "answered" || p.Resolution == "") && p.flagSettlement != (flagSettlement{}) {
+					settlements[p.FlagID] = p.flagSettlement
+				}
 				closedFlags[p.FlagID] = true
 			}
 			if pairedApprovalFlags[p.FlagID] || autoNoticeFlags[p.FlagID] {
@@ -4707,6 +4712,20 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 		return strings.Compare(a.caseDoc.Revision, b.caseDoc.Revision)
 	})
 	populatePendingBlockerMetadata(events, pending, items, slicesByID, repoRenames, redact, dig)
+	if len(settlements) > 0 {
+		for i := range records {
+			rec := &records[i]
+			flag := rec.rawFlagID
+			if rec.isProposal {
+				flag = rec.proposalFlagID
+			}
+			if s, ok := settlements[flag]; ok {
+				if err := s.apply(rec, dig); err != nil {
+					return nil, fmt.Errorf("decision at seq %d: %w", rec.decidedSeq, err)
+				}
+			}
+		}
+	}
 
 	return &replayOutcome{
 		resolved:     records,

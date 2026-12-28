@@ -23,8 +23,8 @@ import this package and opens no network connections.
   Dramaturg's `send_back` option ID to the host's `send-back` choice. Automatic approvals
   from a workstream's plan gate are recorded with `source: "automatic"` and no human wait
   time.
-- One `ask_<kind>` case for each ask answered by a person (or automatically accepted for
-  deploy retry with `source: "automatic"` and no human wait time), including human refine
+- One `ask_<kind>` case for each ask answered by a person or settled by policy,
+  including automatic deploy retries and human refine
   confirmations accepted or sent back through the tracker CLI. Timed-out, open and
   superseded asks are skipped.
 - As-of isolation: each `*.case.json` snapshot contains only state that existed at the
@@ -35,6 +35,31 @@ import this package and opens no network connections.
   to `[asked_at, decided_at]`, with no free-text reason or author) and later follow-up
   `outcome` (`clean`, `reopened`, `reverted` or `unknown`) are written only to the separate
   `--decisions-out` file.
+
+## Who settled an ask
+
+When a host records routing, the decision keeps two independent fields from
+`flag_resolved`. The host can settle an ask locally or through a router
+(`resolved_via`), and a person or a policy can settle it (`resolved_by`).
+
+| Settlement | Decision in the export |
+| --- | --- |
+| Local person | `source` is `human`. The recipient remains in `asked_person_id`. |
+| Routed person | `source` is `human`. The recipient remains in `asked_person_id` for matching advice. The routed answerer gets a separate opaque `answered_person_id` when known. |
+| Policy, local or routed | `source` is `automatic` and `resolved_by` is `policy`. The answer is retained without person IDs, human wait or holds. |
+
+The same identifier settings apply to both people. The export omits the raw answerer,
+verification text and handoff ID. An unnamed routed answerer stays unknown. Only the
+resolution determines attribution. An attempted route can still end in a local answer.
+No routing fields enter the case or the prompt.
+
+A receipt can still show that the original recipient saw the advice. An explicit response
+on a routed or policy settlement is excluded from `--responses-out` and counted under
+`responses_excluded`. See [reporting](../../docs/report.md#routed-decisions).
+
+Events without the markers retain their existing format. Upgrade the reader before
+exporting routed work, since older strict readers reject the additional fields.
+Re-export and score into a fresh results directory if an older exporter read routed events.
 
 ## Refresh after a refinement is sent back
 
@@ -263,7 +288,7 @@ answer. It covers every recommendation in the `--workstream` filter. `--asked-si
   without `--key-env` makes a new key on every run, so every row is counted as
   `identity_mismatch` and none is written. Without a stable key the asked person's
   identifier also changes between exports, so recorded advice cannot be matched to the
-  person who decided.
+  original recipient.
 - `shown_at` is the earliest `render_receipt` time for that recommendation, on any
   surface, whose recipient is the owner the recommendation was prepared for. A display to
   anyone else is counted and never sets it. Neither does the workstream's recommendation

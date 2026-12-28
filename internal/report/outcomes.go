@@ -122,13 +122,15 @@ type OutcomeGroups struct {
 }
 
 type KindOutcomes struct {
+	Routed       bool   `json:"routed,omitempty"`
 	DecisionKind string `json:"decision_kind"`
 	OutcomeGroups
 }
 
 type FollowUp struct {
-	ObservedThrough string `json:"observed_through"`
-	Horizon         string `json:"horizon"`
+	Routed          *OutcomeGroups `json:"routed,omitempty"`
+	ObservedThrough string         `json:"observed_through"`
+	Horizon         string         `json:"horizon"`
 	OutcomeGroups
 	ByKind        []KindOutcomes `json:"by_kind"`
 	OutsideCohort int            `json:"outside_cohort"`
@@ -166,7 +168,11 @@ func (g *OutcomeGroups) add(state outcomeState, r backtest.Result) {
 func (obs Outcomes) Summarize(results []backtest.Result) (*FollowUp, error) {
 	summary := &FollowUp{ObservedThrough: obs.cutoff, Horizon: obs.horizon.String(), ByKind: []KindOutcomes{}, OutsideCohort: len(obs.observations)}
 	seen := map[decisionKey]bool{}
-	kinds := map[string]*KindOutcomes{}
+	type group struct {
+		kind   string
+		routed bool
+	}
+	kinds := map[group]*KindOutcomes{}
 	for _, r := range results {
 		if r.Source != sourceHuman && r.Source != sourceAutomatic {
 			continue
@@ -180,17 +186,32 @@ func (obs Outcomes) Summarize(results []backtest.Result) (*FollowUp, error) {
 		if ok {
 			summary.OutsideCohort--
 		}
-		kind := kindName(r)
+		kind := group{kindName(r), r.Routed()}
 		if kinds[kind] == nil {
-			kinds[kind] = &KindOutcomes{DecisionKind: kind}
+			kinds[kind] = &KindOutcomes{DecisionKind: kind.kind, Routed: kind.routed}
 		}
 		kinds[kind].add(state, r)
-		summary.add(state, r)
+		if r.Routed() {
+			if summary.Routed == nil {
+				summary.Routed = &OutcomeGroups{}
+			}
+			summary.Routed.add(state, r)
+		} else {
+			summary.add(state, r)
+		}
 	}
 	for _, group := range kinds {
 		summary.ByKind = append(summary.ByKind, *group)
 	}
-	slices.SortFunc(summary.ByKind, func(a, b KindOutcomes) int { return strings.Compare(a.DecisionKind, b.DecisionKind) })
+	slices.SortFunc(summary.ByKind, func(a, b KindOutcomes) int {
+		if a.Routed != b.Routed {
+			if a.Routed {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(a.DecisionKind, b.DecisionKind)
+	})
 	return summary, nil
 }
 
@@ -209,9 +230,18 @@ func followUpMarkdown(b *strings.Builder, f *FollowUp) {
 			row("Unscored", g.Unscored)
 		}
 	}
-	show("All decisions", f.OutcomeGroups)
+	if f.Routed != nil {
+		show("Local decisions", f.OutcomeGroups)
+		show("Routed decisions", *f.Routed)
+	} else {
+		show("All decisions", f.OutcomeGroups)
+	}
 	for _, kind := range f.ByKind {
-		show("`"+kind.DecisionKind+"`", kind.OutcomeGroups)
+		label := "`" + kind.DecisionKind + "`"
+		if kind.Routed {
+			label += " (routed)"
+		}
+		show(label, kind.OutcomeGroups)
 	}
 	b.WriteString("\nThe advice rows cover recommendations only. A linked signal indicates an observed outcome. It cannot establish causation.\n")
 }

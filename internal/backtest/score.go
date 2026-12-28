@@ -37,6 +37,9 @@ func DecisionDigest(d decisions.Decision) string {
 	if d.Answer != "" {
 		fields = append(fields, d.Answer)
 	}
+	if d.Settlement != (decisions.Settlement{}) {
+		fields = append(fields, d.ResolvedVia, d.ResolvedBy, d.AnsweredPersonID)
+	}
 	b, _ := json.Marshal(fields)
 	return record.Digest(b)
 }
@@ -55,6 +58,7 @@ func initialResult(c format.Case, d decisions.Decision, err error) Result {
 		return r
 	}
 	r.Source, r.HumanWait, r.Outcome, r.ChosenOption = d.Source, d.HumanWait, d.Outcome, d.OptionID
+	r.Settlement = d.Settlement
 	r.DecisionDigest = DecisionDigest(d)
 	for _, h := range d.Holds {
 		r.Holds = append(r.Holds, Hold{Since: h.SinceRFC3339(), Until: h.UntilRFC3339()})
@@ -107,7 +111,7 @@ func (it item) matches(r Result) bool {
 		(r.DecisionDigest != "" && r.DecisionDigest != want.DecisionDigest) ||
 		r.CaseID != want.CaseID || r.CaseRevision != want.CaseRevision || r.Scope != want.Scope ||
 		r.DecisionKind != want.DecisionKind || r.BlockerKey != want.BlockerKey ||
-		r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||
+		r.Settlement != want.Settlement || r.Source != want.Source || r.Outcome != want.Outcome || r.HumanWait != want.HumanWait ||
 		!slices.Equal(r.Holds, want.Holds) ||
 		(r.OptionCount != nil && (want.OptionCount == nil || *r.OptionCount != *want.OptionCount)) ||
 		r.ChosenOption != want.ChosenOption || r.Counterfactual != want.Counterfactual ||

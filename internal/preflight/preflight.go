@@ -31,6 +31,7 @@ type Summary struct {
 }
 
 type Group struct {
+	Routed              bool           `json:"routed,omitempty"`
 	Recorded            int            `json:"recorded"`
 	EvidenceCheck       *EvidenceCheck `json:"evidence_check,omitempty"`
 	Scope               string         `json:"scope"`
@@ -92,7 +93,11 @@ func Inspect(dir, decisionsPath string, opts Options) (Summary, error) {
 	if opts.MinHumanWait != nil {
 		result.MinHumanWait = opts.MinHumanWait.String()
 	}
-	groups := map[[2]string]*cohort{}
+	type groupKey struct {
+		scope, kind string
+		routed      bool
+	}
+	groups := map[groupKey]*cohort{}
 	seen := map[[3]string]bool{}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".case.json") {
@@ -113,11 +118,13 @@ func Inspect(dir, decisionsPath string, opts Options) (Summary, error) {
 			return Summary{}, errors.New("duplicate case identity in cases directory")
 		}
 		seen[identity] = true
-		key := [2]string{c.Scope, c.DecisionKind}
+		d, _ := set.Find(c.Scope, c.ID, c.Revision)
+		key := groupKey{c.Scope, c.DecisionKind, d.Routed()}
 		g := groups[key]
 		if g == nil {
 			g = &cohort{
 				Group: Group{
+					Routed:        key.routed,
 					Scope:         record.Token(c.Scope),
 					DecisionKind:  record.Token(c.DecisionKind),
 					EvidenceCheck: newEvidenceCheck(opts.Rules[c.DecisionKind]),
@@ -134,7 +141,7 @@ func Inspect(dir, decisionsPath string, opts Options) (Summary, error) {
 	}
 	seenKinds := map[string]bool{}
 	for key, g := range groups {
-		seenKinds[key[1]] = true
+		seenKinds[key.kind] = true
 		result.Groups = append(result.Groups, g.finish())
 	}
 	for kind := range opts.Rules {
@@ -144,6 +151,12 @@ func Inspect(dir, decisionsPath string, opts Options) (Summary, error) {
 	}
 	slices.Sort(result.UnmatchedKinds)
 	slices.SortFunc(result.Groups, func(a, b Group) int {
+		if a.Routed != b.Routed {
+			if a.Routed {
+				return 1
+			}
+			return -1
+		}
 		return cmp.Or(cmp.Compare(a.Scope, b.Scope), cmp.Compare(a.DecisionKind, b.DecisionKind))
 	})
 	return result, nil

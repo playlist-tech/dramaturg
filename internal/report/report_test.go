@@ -582,3 +582,43 @@ func TestRecordedAdviceIsReportedApartFromReplays(t *testing.T) {
 		})
 	}
 }
+
+func TestRoutedAgreementStaysApartEvenForTheSameKind(t *testing.T) {
+	local := result("ask_answer", backtest.StatusJudged, no())
+	local.CaseID, local.RecordedAdvice = "local", true
+	local.Advice = &format.Advice{Verdict: "recommend", ID: "one", Confidence: "high"}
+	routed := local
+	routed.CaseID, routed.Agreed = "remote", yes()
+	raw := []byte(`{"resolved_via":"routed","resolved_by":"person"}`)
+	if err := json.Unmarshal(raw, &routed); err != nil {
+		t.Fatal(err)
+	}
+	results := []backtest.Result{local, routed}
+	got := Build(results, nil, 1)
+	if got.Cases != 2 || got.Agreements.Total != 0 || got.Kinds[0].Cases != 1 || got.Cohorts.Considered != 1 || got.Coverage.Human != 2 {
+		t.Errorf("mixed routed into local: %+v", got)
+	}
+	var doc struct {
+		Routed struct {
+			Kinds      []Kind
+			Agreements Agreements
+			Cohorts    Cohorts
+		}
+	}
+	b, err := json.Marshal(got)
+	if err != nil || json.Unmarshal(b, &doc) != nil || doc.Routed.Agreements.Total != 1 || doc.Routed.Cohorts.Considered != 1 || len(doc.Routed.Kinds) != 1 || doc.Routed.Kinds[0].JudgedMatch.Count != 1 {
+		t.Error("no separate routed counts")
+	}
+	if text := string(Markdown(got)); !strings.Contains(text, "Routed decisions") || !strings.Contains(text, "Local decisions") {
+		t.Error("missing separate agreement sections")
+	}
+	host := HostResponses{Entries: []hostResponse{{recommendationKey: recommendationKey{decisionKey: decisionKey{CaseID: "remote"}, RecommendationID: "one"}, State: "decided"}}}
+	responses, err := host.Summarize(results)
+	if err != nil || responses.Matched != 0 {
+		t.Errorf("credited someone else with a match: %+v %v", responses, err)
+	}
+	outcomes, err := (Outcomes{}).Summarize(results)
+	if err != nil || outcomes.Agreed.Decisions != 0 || outcomes.Disagreed.Decisions != 1 || outcomes.Routed == nil || outcomes.Routed.Agreed.Decisions != 1 || len(outcomes.ByKind) != 2 {
+		t.Errorf("mixed follow-up: %+v %v", outcomes, err)
+	}
+}

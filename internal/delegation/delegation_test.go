@@ -404,3 +404,16 @@ func TestThresholdsOutOfRangeAreRefused(t *testing.T) {
 		t.Errorf("the defaults were refused: %v", err)
 	}
 }
+
+func TestRoutedAgreementCannotSupportLocalDelegation(t *testing.T) {
+	results := decided("via", 6, shape{recorded: true, advised: "accept", chosen: "accept"})
+	for i := range results {
+		if err := json.Unmarshal([]byte(`{"resolved_via":"routed","resolved_by":"person"}`), &results[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := Assess(results, observed(t, results, nil, nil), strict)
+	if err != nil || len(f.Assessments) != 0 || f.ProspectiveExcluded.Routed != 6 {
+		t.Fatalf("routed agreement credited: %+v %v", f, err)
+	}
+}

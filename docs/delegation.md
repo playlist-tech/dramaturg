@@ -4,6 +4,10 @@
 a rule, and drafts that rule when it does. It grants nothing. It writes to no host and
 changes no playbook. An owner reads the draft and decides.
 
+Only local human answers can support a delegation rule. Routed human answers are
+counted under `routed` in the exclusions for each evidence set. Policy settlements
+count as automatic.
+
 ```sh
 dramaturg delegation --results recorded-results --results backtest-results \
   --outcomes outcomes.json --out delegation.json

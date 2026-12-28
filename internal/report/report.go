@@ -51,28 +51,33 @@ type Options struct {
 }
 
 type Report struct {
-	Counterfactual bool          `json:"counterfactual,omitempty"`
-	RecordedAdvice bool          `json:"recorded_advice,omitempty"`
-	Coverage       *Coverage     `json:"coverage,omitempty"`
-	SchemaVersion  string        `json:"schema_version"`
-	Cases          int           `json:"cases"`
-	MinCases       int           `json:"min_cases"`
-	MinHumanWait   string        `json:"min_human_wait,omitempty"`
-	Cohorts        Cohorts       `json:"cohorts"`
-	SingleOption   *SingleOption `json:"single_option,omitempty"`
-	Kinds          []Kind        `json:"kinds"`
-	Choices        []Choices     `json:"choices"`
-	Confidence     []Confidence  `json:"confidence"`
-	MissingFacts   MissingFacts  `json:"missing_facts"`
-	Agreements     Agreements    `json:"agreements"`
-	BlockerKeys    BlockerKeys   `json:"blocker_keys"`
-	Failures       []FailureKind `json:"failures"`
-	RunnerTime     RunnerTime    `json:"runner_time"`
-	HumanWait      HumanWait     `json:"human_wait"`
-	Usage          *Usage        `json:"usage,omitempty"`
-	Open           *Open         `json:"open_questions,omitempty"`
-	Responses      *Responses    `json:"responses,omitempty"`
-	FollowUp       *FollowUp     `json:"follow_up,omitempty"`
+	Counterfactual bool      `json:"counterfactual,omitempty"`
+	RecordedAdvice bool      `json:"recorded_advice,omitempty"`
+	Coverage       *Coverage `json:"coverage,omitempty"`
+	SchemaVersion  string    `json:"schema_version"`
+	Cases          int       `json:"cases"`
+	MinCases       int       `json:"min_cases"`
+	MinHumanWait   string    `json:"min_human_wait,omitempty"`
+	Comparisons
+	Routed      *Comparisons  `json:"routed,omitempty"`
+	BlockerKeys BlockerKeys   `json:"blocker_keys"`
+	Failures    []FailureKind `json:"failures"`
+	RunnerTime  RunnerTime    `json:"runner_time"`
+	HumanWait   HumanWait     `json:"human_wait"`
+	Usage       *Usage        `json:"usage,omitempty"`
+	Open        *Open         `json:"open_questions,omitempty"`
+	Responses   *Responses    `json:"responses,omitempty"`
+	FollowUp    *FollowUp     `json:"follow_up,omitempty"`
+}
+
+type Comparisons struct {
+	Cohorts      Cohorts       `json:"cohorts"`
+	SingleOption *SingleOption `json:"single_option,omitempty"`
+	Kinds        []Kind        `json:"kinds"`
+	Choices      []Choices     `json:"choices"`
+	Confidence   []Confidence  `json:"confidence"`
+	MissingFacts MissingFacts  `json:"missing_facts"`
+	Agreements   Agreements    `json:"agreements"`
 }
 
 type Kind struct {
@@ -201,6 +206,9 @@ func readResult(path string) (backtest.Result, error) {
 }
 
 func check(result backtest.Result) error {
+	if !result.ValidFor(result.Source) || (result.ResolvedBy == "policy" && (result.Status != backtest.StatusNotScored || result.HumanWait != "")) {
+		return errors.New("inconsistent resolution markers or scored policy decision")
+	}
 	if !slices.Contains(statuses, result.Status) {
 		return fmt.Errorf("status %q is not one of %s", result.Status, strings.Join(statuses, ", "))
 	}
@@ -279,6 +287,38 @@ func Build(results []backtest.Result, records []record.Run, minCases int) Report
 	return BuildWith(results, records, Options{MinCases: minCases})
 }
 
+func comparisons(results []backtest.Result, minCases int, minimum *time.Duration) Comparisons {
+	out := Comparisons{
+		Cohorts:      cohorts(results, minimum),
+		SingleOption: singleOption(results),
+		Kinds:        kinds(results, minCases),
+		Choices:      choices(results, minCases, minimum),
+		Confidence:   confidence(results, minCases, minimum),
+		MissingFacts: missingFacts(results, minimum),
+	}
+	for _, result := range results {
+		if agreed(result) {
+			out.Agreements.Total++
+			switch result.Outcome {
+			case "clean":
+				out.Agreements.Clean++
+			case "reopened":
+				out.Agreements.Reopened++
+			case "reverted":
+				out.Agreements.Reverted++
+			case "rolled_back":
+				out.Agreements.RolledBack++
+			default:
+				out.Agreements.Unknown++
+			}
+			if slices.Contains(wrongOutcomes, result.Outcome) {
+				out.Agreements.WentWrong++
+			}
+		}
+	}
+	return out
+}
+
 func BuildWith(results []backtest.Result, records []record.Run, opts Options) Report {
 	minCases := opts.MinCases
 	if minCases < 1 {
@@ -288,14 +328,23 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 		SchemaVersion: SchemaVersion,
 		Cases:         len(results),
 		MinCases:      minCases,
-		Cohorts:       cohorts(results, opts.MinHumanWait),
-		SingleOption:  singleOption(results),
-		Kinds:         kinds(results, minCases),
-		Choices:       choices(results, minCases, opts.MinHumanWait),
-		Confidence:    confidence(results, minCases, opts.MinHumanWait),
-		MissingFacts:  missingFacts(results, opts.MinHumanWait),
 		Failures:      []FailureKind{},
 	}
+	local := results
+	if slices.ContainsFunc(results, backtest.Result.Routed) {
+		local = nil
+		var routed []backtest.Result
+		for _, r := range results {
+			if r.Routed() {
+				routed = append(routed, r)
+			} else {
+				local = append(local, r)
+			}
+		}
+		group := comparisons(routed, minCases, opts.MinHumanWait)
+		report.Routed = &group
+	}
+	report.Comparisons = comparisons(local, minCases, opts.MinHumanWait)
 	if opts.MinHumanWait != nil {
 		report.MinHumanWait = opts.MinHumanWait.String()
 	}
@@ -307,24 +356,6 @@ func BuildWith(results []backtest.Result, records []record.Run, opts Options) Re
 	for _, result := range results {
 		report.Counterfactual = report.Counterfactual || result.Counterfactual
 		report.RecordedAdvice = report.RecordedAdvice || result.RecordedAdvice
-		if agreed(result) {
-			report.Agreements.Total++
-			switch result.Outcome {
-			case "clean":
-				report.Agreements.Clean++
-			case "reopened":
-				report.Agreements.Reopened++
-			case "reverted":
-				report.Agreements.Reverted++
-			case "rolled_back":
-				report.Agreements.RolledBack++
-			default:
-				report.Agreements.Unknown++
-			}
-			if slices.Contains(wrongOutcomes, result.Outcome) {
-				report.Agreements.WentWrong++
-			}
-		}
 		if result.BlockerKey != "" {
 			keyCases[result.BlockerKey]++
 			report.BlockerKeys.CasesWithKey++

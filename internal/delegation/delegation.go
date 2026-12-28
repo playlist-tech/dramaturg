@@ -83,6 +83,7 @@ func (e Evidence) agreementBelow(percent int) bool {
 }
 
 type Excluded struct {
+	Routed             int `json:"routed,omitempty"`
 	NotHuman           int `json:"not_human"`
 	UnknownSource      int `json:"unknown_source"`
 	NoScope            int `json:"no_scope"`
@@ -264,6 +265,8 @@ func gather(results []backtest.Result, excluded *Excluded, people *personIndex) 
 			excluded.NotHuman++
 		case r.Source != sourceHuman:
 			excluded.UnknownSource++
+		case r.Routed():
+			excluded.Routed++
 		case r.Scope == "":
 			excluded.NoScope++
 		case r.ChosenOption == "":
@@ -361,7 +364,7 @@ func Parse(data []byte) (File, error) {
 	counts := []int{file.Counterfactual, file.BacktestAlsoRecorded, file.LegacyDecisions}
 	for _, e := range []Excluded{file.ProspectiveExcluded, file.BacktestExcluded} {
 		counts = append(counts, e.NoPerson, e.OtherPerson)
-		counts = append(counts, e.NotHuman, e.UnknownSource, e.NoScope, e.SingleOption, e.FreeText, e.OptionsNotRecorded, e.Abstained, e.NoComparison, e.NoAdviceLead)
+		counts = append(counts, e.Routed, e.NotHuman, e.UnknownSource, e.NoScope, e.SingleOption, e.FreeText, e.OptionsNotRecorded, e.Abstained, e.NoComparison, e.NoAdviceLead)
 	}
 	for _, a := range file.Assessments {
 		for _, e := range []Evidence{a.Prospective, a.Backtest} {

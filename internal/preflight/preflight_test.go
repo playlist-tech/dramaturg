@@ -209,3 +209,22 @@ func TestChoicesWithOneAllowedOptionNeitherVoteNorCountAsPredictions(t *testing.
 		t.Errorf("one-option choices left coverage or the wait figures: %+v", g)
 	}
 }
+
+func TestRoutedChoicesDoNotTeachTheLocalBaseline(t *testing.T) {
+	dir, file := dataset(t, []sample{{id: "one", asked: "2026-01-01T10:00:00Z", decided: "2026-01-01T10:01:00Z", choice: "a"}, {id: "two", asked: "2026-01-01T11:00:00Z", decided: "2026-01-01T11:01:00Z", choice: "a"}})
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	row := doc["decisions"].([]any)[0].(map[string]any)
+	row["resolved_via"], row["resolved_by"] = "routed", "person"
+	writeJSON(t, file, doc)
+	got, err := Inspect(dir, file, Options{})
+	if err != nil || len(got.Groups) != 2 || got.Groups[0].Baseline.NoHistory != 1 || got.Groups[1].Baseline.NoHistory != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
