@@ -583,18 +583,22 @@ func TestOutcomesExportRefusesInvalidFlagsCutoffsClockSkewAndOverlappingPaths(t 
 
 func TestOutcomesExportLinksHostPRReopenedAndRejectsSequenceGaps(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		adopted   bool
-		renamed   bool
-		otherRepo bool
-		settled   bool
-		wantWrite int
-		wantSig   int
-		wantUnset int
+		name           string
+		adopted        bool
+		renamed        bool
+		renamePreOpen  bool
+		reopenOldAlias bool
+		otherRepo      bool
+		settled        bool
+		wantWrite      int
+		wantSig        int
+		wantUnset      int
 	}{
-		{name: "pr_opened + pr_reopened {pr}", wantWrite: 1, wantSig: 1},
-		{name: "pr_adopted + pr_reopened {pr}", adopted: true, wantWrite: 1, wantSig: 1},
-		{name: "repo_renamed + pr_reopened {pr}", renamed: true, wantWrite: 1, wantSig: 1},
+		{name: "pr_opened + pr_reopened {pr}", settled: true, wantWrite: 1, wantSig: 1},
+		{name: "pr_adopted + pr_reopened {pr}", adopted: true, settled: true, wantWrite: 1, wantSig: 1},
+		{name: "repo_renamed + pr_reopened {pr}", renamed: true, settled: true, wantWrite: 1, wantSig: 1},
+		{name: "repo_renamed + pr_reopened old repo alias", renamed: true, reopenOldAlias: true, settled: true, wantWrite: 1, wantSig: 1},
+		{name: "repo_renamed before pr_opened old repo alias", renamePreOpen: true, settled: true, wantWrite: 1, wantSig: 1},
 		{name: "unrelated repo same PR number unsettled", otherRepo: true, wantUnset: 1},
 		{name: "unrelated repo same PR number settled", otherRepo: true, settled: true, wantWrite: 1},
 	} {
@@ -607,6 +611,9 @@ func TestOutcomesExportLinksHostPRReopenedAndRejectsSequenceGaps(t *testing.T) {
 				"slices": []map[string]any{{"title": "Check health", "repo": "acme/demo"}},
 			})
 			l.add("plan_approved", "2026-05-01T09:04:00Z", map[string]any{"item_id": "I1", "revision": 3, "confirmed_tier": 2, "slice_ids": []string{"I1.1"}})
+			if tc.renamePreOpen {
+				l.add("repo_renamed", "2026-05-01T09:04:30Z", map[string]any{"from": "acme/demo", "to": "acme/renamed"})
+			}
 			if tc.adopted {
 				l.add("pr_adopted", "2026-05-01T09:05:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "slice_id": "I1.1", "repo": "acme/demo", "number": 17})
 			} else {
@@ -618,6 +625,11 @@ func TestOutcomesExportLinksHostPRReopenedAndRejectsSequenceGaps(t *testing.T) {
 			}
 			if tc.renamed {
 				l.add("repo_renamed", "2026-05-01T09:06:00Z", map[string]any{"from": "acme/demo", "to": "acme/renamed"})
+				if !tc.reopenOldAlias {
+					prRef = "acme/renamed#17"
+				}
+			}
+			if tc.renamePreOpen {
 				prRef = "acme/renamed#17"
 			}
 			l.add("pr_reopened", "2026-05-01T09:07:00Z", map[string]any{"pr": prRef})

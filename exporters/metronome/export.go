@@ -2029,7 +2029,7 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 			return
 		}
 		id := trimBlank(itemID)
-		repo := canonicalRepoKey(rawRepo)
+		repo := resolveRenamedRepo(canonicalRepoKey(rawRepo), repoRenames)
 		if id == "" || repo == "" || number <= 0 {
 			return
 		}
@@ -4310,10 +4310,10 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 						markItemOutcome(prefix, ev.Seq, ev.At, "", "reopened", false)
 					}
 				} else if collectOutcomes && trimBlank(p.PR) != "" {
-					if reopenedKey := canonicalPRKey(p.PR, "", nil); reopenedKey != "" {
+					if reopenedKey := canonicalPRKey(p.PR, "", repoRenames); reopenedKey != "" {
 						seenItems := map[string]bool{}
 						for _, tr := range trackedPRs {
-							if fmt.Sprintf("%s#%d", tr.repo, tr.number) == reopenedKey && !seenItems[tr.itemID] {
+							if fmt.Sprintf("%s#%d", resolveRenamedRepo(tr.repo, repoRenames), tr.number) == reopenedKey && !seenItems[tr.itemID] {
 								seenItems[tr.itemID] = true
 								recordItemOutcomeSignal(tr.itemID, ev.Seq, ev.At, "", "reopened")
 							}
