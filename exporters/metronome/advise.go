@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -200,6 +201,9 @@ func advisorSlugger() digester {
 func normalizeAdvisorLimits(lim AdvisorReplyLimits) (AdvisorReplyLimits, error) {
 	if lim.MaxReplyBytes < 0 || lim.MaxReasonRunes < 0 || lim.MaxAnswerRunes < 0 || lim.MaxMissingFacts < 0 || lim.MaxMissingFactRunes < 0 || lim.MaxIntegrityBytes < 0 || lim.DeadlineSeconds < 0 {
 		return AdvisorReplyLimits{}, errors.New("advisor batch limits must not be negative")
+	}
+	if int64(lim.DeadlineSeconds) > math.MaxInt64/int64(time.Second) {
+		return AdvisorReplyLimits{}, errors.New("advisor deadline exceeds the supported duration")
 	}
 	if lim.MaxReplyBytes == 0 {
 		lim.MaxReplyBytes = defaultMaxReplyBytes
@@ -1420,12 +1424,20 @@ func writeExclusiveArtifact(path string, data []byte) error {
 	return excl.Close()
 }
 
+func advisorBudget(total time.Duration) (run, shutdown time.Duration) {
+	reply := min(2*time.Second, total/10)
+	available := total - reply
+	shutdown = min(assess.MaxShutdownWait, available/2)
+	return available - shutdown, shutdown
+}
+
 // AdviseBatch assesses every eligible ask in a Metronome v1 advisor batch.
 // Metronome advances its delivery cursor for all asks in a chunk on exit 0 (never
 // retrying omitted asks at that revision token), and on a non-zero exit before the
 // host deadline binary-splits multi-ask chunks to advise healthy siblings, retries a
 // lone failing ask once, and skips only a persistent single-ask failure.
 func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig) error {
+	batchStart := time.Now()
 	if trimBlank(cfg.Runner) == "" {
 		return errors.New("a runner command is required")
 	}
@@ -1495,15 +1507,10 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 	}
 
 	batchCtx := ctx
-	var cancelBatch context.CancelFunc
-	if batch.Limits.DeadlineSeconds > 0 {
-		total := time.Duration(batch.Limits.DeadlineSeconds) * time.Second
-		margin := min(2*time.Second, total/10)
-		budget := total - margin
-		if budget <= 0 {
-			budget = total
-		}
-		batchCtx, cancelBatch = context.WithTimeout(ctx, budget)
+	runBudget, shutdownBudget := advisorBudget(time.Duration(batch.Limits.DeadlineSeconds) * time.Second)
+	if runBudget > 0 {
+		var cancelBatch context.CancelFunc
+		batchCtx, cancelBatch = context.WithDeadline(ctx, batchStart.Add(runBudget))
 		defer cancelBatch()
 	}
 
@@ -1638,13 +1645,14 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 					stderrSink = &runStderr
 				}
 				res, err := assess.Run(runCtx, assess.Request{
-					Case:      effective,
-					Runner:    cfg.Runner,
-					Timeout:   askTimeout,
-					PassEnv:   cfg.PassEnv,
-					WorkDir:   workDir,
-					Stderr:    stderrSink,
-					LookupEnv: lookup,
+					Case:           effective,
+					Runner:         cfg.Runner,
+					Timeout:        askTimeout,
+					ShutdownBudget: shutdownBudget,
+					PassEnv:        cfg.PassEnv,
+					WorkDir:        workDir,
+					Stderr:         stderrSink,
+					LookupEnv:      lookup,
 				})
 				_ = os.RemoveAll(workDir)
 				if cfg.Stderr != nil && runStderr.Len() > 0 {

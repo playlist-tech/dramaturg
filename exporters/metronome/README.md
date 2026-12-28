@@ -533,15 +533,23 @@ dramaturg-metronome-advise \
   arrays only on `abstain: true` (folding noted gaps into `reason` on `choice` / `answer`),
   preserve categorical `confidence` (`low` | `medium` | `high`), reject run credentials and
   control characters, and attach a compact digest-only `integrity` JSON document.
-- **Batch budgets**: `AdviseBatch` bounds overall execution by `batch.limits.deadline_seconds`
-  minus a small output margin and runs up to `--jobs N` concurrent assessments while preserving
-  batch order on standard output. Because Metronome advances its delivery cursor for every ask
-  in a chunk when the advisor exits `0` (treating omitted asks as permanently finished for that
-  revision token), `AdviseBatch` returns an error with empty `stdout` whenever an eligible ask
-  fails or times out; Metronome then binary-splits multi-ask chunks to advise healthy siblings,
-  retries a lone failing ask once, and skips only a persistent single-ask failure. Configure
-  modest Metronome advisor batch sizes (for example `batch: 2` to `4`) alongside `--jobs` so
-  splitting and sibling assessments stay fast and well inside the batch deadline.
+- **Batch budgets**. The clock starts when the adapter enters `AdviseBatch`, before
+  reading the batch and preparing cases. For a positive `batch.limits.deadline_seconds`,
+  the adapter reserves 10% of the time (up to two seconds) for the reply. It sets aside
+  half the remaining time (up to four seconds) for runner shutdown, split equally
+  between open pipes and temporary directory cleanup. Concurrent workers share one
+  cutoff. A 120-second deadline gives the batch 114 seconds for preparation and
+  assessment, four for shutdown and two for the reply. With one second, the split is
+  450, 450 and 100 milliseconds. With no batch deadline, the per-ask timeout and
+  normal shutdown limits apply. Allow for process startup and slow storage when
+  configuring the host. The adapter cannot bound those delays.
+- **Batch failures**. The adapter runs up to `--jobs N` assessments concurrently and
+  returns replies in batch order. Metronome advances the cursor for every ask on exit
+  `0`, including omitted asks. If an eligible ask fails or times out, the adapter exits
+  with an error and empty standard output. This lets Metronome retry smaller groups
+  to isolate the failed ask. If another group succeeds, the host retries a lone
+  failed ask once before skipping it. A host timeout prevents splitting on that attempt.
+  Keep batches small (for example, two to four asks) so retries finish quickly.
 - **End-to-end live cohort scoring**: when `--attachments-dir DIR` is set, each assessed ask
   atomically saves its pre-playbook `NAME.case.json` and `NAME.attachment.json` bound to
   Metronome's pseudonymous `o_<24hex>` owner digest (`ask.owner`), requiring no secret key in

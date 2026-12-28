@@ -120,3 +120,19 @@ func TestFormatAdvisorReplyBindsPreparedAskCaseAndToken(t *testing.T) {
 		t.Fatal("expected formatAdvisorReply to reject cross-ask substitution with same owner")
 	}
 }
+
+func TestAdvisorTimeReservesShutdownAndOutputOnce(t *testing.T) {
+	for _, tc := range []struct {
+		total, run, shutdown time.Duration
+	}{
+		{0, 0, 0},
+		{time.Second, 450 * time.Millisecond, 450 * time.Millisecond},
+		{10 * time.Second, 5 * time.Second, 4 * time.Second},
+		{2 * time.Minute, 114 * time.Second, 4 * time.Second},
+	} {
+		run, shutdown := advisorBudget(tc.total)
+		if run != tc.run || shutdown != tc.shutdown {
+			t.Errorf("total %v: run %v, shutdown %v, want %v and %v", tc.total, run, shutdown, tc.run, tc.shutdown)
+		}
+	}
+}
