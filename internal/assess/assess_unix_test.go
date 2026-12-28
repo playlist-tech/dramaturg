@@ -101,7 +101,7 @@ func TestAUsagePipeCannotKeepATimedOutRunnerWaiting(t *testing.T) {
 mkfifo "$DRAMATURG_USAGE_FILE"
 sleep 30`))
 	req.WorkDir = t.TempDir()
-	req.Timeout = time.Second
+	req.Timeout = 5 * time.Second
 	done := make(chan error, 1)
 	go func() {
 		_, err := Run(t.Context(), req)
