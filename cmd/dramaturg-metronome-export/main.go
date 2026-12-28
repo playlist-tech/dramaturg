@@ -17,10 +17,10 @@ import (
 )
 
 const usageText = `usage:
-  dramaturg-metronome-export --url URL [--events-cache FILE] --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
-  dramaturg-metronome-export --url URL [--events-cache FILE] --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
+  dramaturg-metronome-export --url URL [--events-cache FILE] --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--advisor-owner-ids] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--advisor-owner-ids] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
+  dramaturg-metronome-export --url URL [--events-cache FILE] --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--advisor-owner-ids] [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--advisor-owner-ids] [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
 `
 
 const defaultExportTimeout = 2 * time.Minute
@@ -51,7 +51,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	var baseURL, eventsFile, eventsCache, casesDir, decisionsOut, pendingOut, responsesOut, asOf, askedSince, decidedSince, workstream, tokenEnv, keyEnv string
 	var githubAPI, githubTokenEnv string
 	var githubRepos, githubRepoAliases stringSliceFlag
-	var pending, relatedItems, githubEnabled, redact, allowInsecureHTTP bool
+	var pending, relatedItems, advisorOwnerIDs, githubEnabled, redact, allowInsecureHTTP bool
 	var timeout, githubTimeout, githubTotalTimeout time.Duration
 	var pageSize int
 
@@ -67,6 +67,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.StringVar(&askedSince, "asked-since", "", "optional RFC 3339 lower bound on case asked_at timestamp")
 	fs.StringVar(&decidedSince, "decided-since", "", "optional RFC 3339 lower bound on resolved decision decided_at timestamp")
 	fs.BoolVar(&relatedItems, "related-items", false, "include bounded same-workstream sibling item evidence from explicit structured links")
+	fs.BoolVar(&advisorOwnerIDs, "advisor-owner-ids", false, "emit Metronome stored-advisor pseudonymous o_<24hex> owner digests as asked_person_id for local cohort scoring (incompatible with --redact and --key-env)")
 	fs.StringVar(&workstream, "workstream", "", "optional workstream name filter")
 	fs.StringVar(&tokenEnv, "token-env", metronome.DefaultTokenVariable, "environment variable holding the Metronome read token")
 	fs.BoolVar(&githubEnabled, "github", false, "read as-of pull request, issue and commit-ancestry evidence from the code host (requires --github-repo)")
@@ -119,6 +120,10 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	}
 	if hasEvents && strings.TrimSpace(eventsCache) != "" {
 		fmt.Fprintln(stderr, "dramaturg-metronome-export: --events-cache requires --url and cannot be combined with --events")
+		return 2
+	}
+	if advisorOwnerIDs && (redact || strings.TrimSpace(keyEnv) != "") {
+		fmt.Fprintln(stderr, "dramaturg-metronome-export: --advisor-owner-ids cannot be combined with --redact or --key-env")
 		return 2
 	}
 	if strings.TrimSpace(askedSince) != "" {
@@ -225,13 +230,14 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	}
 
 	opts := metronome.Options{
-		Workstream:   strings.TrimSpace(workstream),
-		AskedSince:   strings.TrimSpace(askedSince),
-		DecidedSince: strings.TrimSpace(decidedSince),
-		RelatedItems: relatedItems,
-		Redact:       redact,
-		Key:          hmacKey,
-		CodeHost:     codeHostOpts,
+		Workstream:      strings.TrimSpace(workstream),
+		AskedSince:      strings.TrimSpace(askedSince),
+		DecidedSince:    strings.TrimSpace(decidedSince),
+		RelatedItems:    relatedItems,
+		Redact:          redact,
+		AdvisorOwnerIDs: advisorOwnerIDs,
+		Key:             hmacKey,
+		CodeHost:        codeHostOpts,
 
 		ResponsesPath: strings.TrimSpace(responsesOut),
 	}

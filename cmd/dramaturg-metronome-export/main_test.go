@@ -1021,3 +1021,62 @@ func TestCLIRefusesAResponsesPathThatOverlapsTheEventsCacheBeforeFetching(t *tes
 		}
 	}
 }
+
+func TestCLIAdvisorOwnerIDsMatchesHostPseudonymousDigestAndRejectsRedactOrKeyEnv(t *testing.T) {
+	eventsPath := filepath.Join(t.TempDir(), "events.json")
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "item_added", "at": "2026-11-26T09:00:00Z", "data": map[string]any{
+			"workstream": "default", "item_id": "I1", "title": "item 1", "owner": "pat",
+		}},
+		{"seq": 2, "id": "E2", "type": "flag_raised", "at": "2026-11-26T09:00:00Z", "data": map[string]any{
+			"flag_id": "F2", "subject": map[string]any{"kind": "item", "id": "I1"},
+			"ask": "answer", "question": "Which rollout order?", "owner": "pat",
+		}},
+		{"seq": 3, "id": "E3", "type": "flag_resolved", "at": "2026-11-26T09:05:00Z", "data": map[string]any{
+			"flag_id": "F2", "answer": "Canary first.", "resolution": "answered",
+		}},
+	}
+	rawEvents, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, rawEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lookup := func(key string) (string, bool) {
+		if key == "PILOT_KEY" {
+			return "secret", true
+		}
+		return "", false
+	}
+	for _, badArgs := range [][]string{
+		{"--events", eventsPath, "--advisor-owner-ids", "--redact", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json")},
+		{"--events", eventsPath, "--advisor-owner-ids", "--key-env", "PILOT_KEY", "--cases-dir", filepath.Join(t.TempDir(), "c"), "--decisions-out", filepath.Join(t.TempDir(), "d.json")},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(badArgs, lookup, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v: want exit 2, got %d (stderr=%q)", badArgs, code, stderr.String())
+		}
+	}
+
+	outDir := t.TempDir()
+	decPath := filepath.Join(outDir, "decisions.json")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--events", eventsPath,
+		"--advisor-owner-ids",
+		"--cases-dir", filepath.Join(outDir, "cases"),
+		"--decisions-out", decPath,
+	}, lookup, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d stderr=%q", code, stderr.String())
+	}
+	decBytes, err := os.ReadFile(decPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(decBytes), `"asked_person_id": "o_cb4d11d56e9e3ecf10f2e3e3"`) {
+		t.Fatalf("expected o_cb4d11d56e9e3ecf10f2e3e3 in decisions.json:\n%s", decBytes)
+	}
+}

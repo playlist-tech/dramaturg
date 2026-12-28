@@ -313,3 +313,60 @@ go run ./cmd/dramaturg-metronome-export \
   title/text similarity, later events or other workstreams — along with each link's source and
   any gaps (unresolved or cross-workstream dependencies, omitted lower-ranked candidates,
   truncated summaries, or siblings without an approved plan yet).
+
+## Credential-free stored advisor batch adapter (`dramaturg-metronome-advise`)
+
+Metronome's stored advisor loop (`kind: advise`) invokes a registered command with no
+Metronome token, server URL or GitHub credential, passes a v1 JSON batch of open human asks on
+standard input, and reads `{"recommendations":[...]}` from standard output before rechecking
+each echoed revision token and attaching current recommendations itself.
+
+`cmd/dramaturg-metronome-advise` (`metronome.AdviseBatch`) adapts that batch directly to
+Dramaturg's assessment runner with zero network calls:
+
+```sh
+go build -o /usr/local/bin/dramaturg-metronome-advise ./cmd/dramaturg-metronome-advise
+
+dramaturg-metronome-advise \
+  --runner 'your-runner-command' \
+  --playbook /etc/dramaturg/playbook.json \
+  --attachments-dir /var/lib/dramaturg/attachments \
+  --record /var/lib/dramaturg/runs.jsonl \
+  --jobs 2 \
+  --timeout 45s
+```
+
+- **Join parity with resolved exports**: plan approvals (`proposal_seq > 0`, context part
+  `"proposal"` / `proposal_kind: "plan"`) map to `plan-<item_id>@seq-<proposal_seq>` with
+  `asked_at = proposal_at` and host `send-back` <-> Dramaturg `send_back` (including
+  `approve`-only backlog plans); amendment approvals (`proposal_seq > 0`, context part
+  `"amendment"` / `proposal_kind: "amendment"`) map to `amend-<item_id>@seq-<proposal_seq>`;
+  free-text item and slice asks (`proposal_seq == 0`, `choices: []`) map to
+  `ask-<flag_id>@seq-<raised_seq>` with `asked_at = raised_at`. Asks with incompatible host
+  choices (such as non-proposal fixed-choice asks) or non-item/slice subjects are omitted from
+  `recommendations` without failing sibling asks or turning free-text prose into a choice,
+  while proposals with missing or ambiguous plan-vs-amend identity fail closed.
+- **Truncated parts & reply bounds**: context parts cut at Metronome's 8 KiB part limit
+  (`truncated: true`, UTF-8 prefix in `text`) render cleanly with an explicit
+  `[shortened: truncated at 8192 bytes by host]` notice. Reply entries enforce
+  `batch.limits` (`max_reason_runes`, `max_answer_runes`, `max_missing_facts`,
+  `max_missing_fact_runes`, `max_integrity_bytes`, `max_reply_bytes`), emit `missing_facts`
+  arrays only on `abstain: true` (folding noted gaps into `reason` on `choice` / `answer`),
+  preserve categorical `confidence` (`low` | `medium` | `high`), reject run credentials and
+  control characters, and attach a compact digest-only `integrity` JSON document.
+- **Batch budgets**: `AdviseBatch` bounds overall execution by `batch.limits.deadline_seconds`
+  minus a small output margin and runs up to `--jobs N` concurrent assessments while preserving
+  batch order on standard output. Because Metronome advances its delivery cursor for every ask
+  in a chunk when the advisor exits `0` (treating omitted asks as permanently finished for that
+  revision token), `AdviseBatch` returns an error with empty `stdout` whenever an eligible ask
+  fails or times out; Metronome then binary-splits multi-ask chunks to advise healthy siblings,
+  retries a lone failing ask once, and skips only a persistent single-ask failure. Configure
+  modest Metronome advisor batch sizes (for example `batch: 2` to `4`) alongside `--jobs` so
+  splitting and sibling assessments stay fast and well inside the batch deadline.
+- **End-to-end live cohort scoring**: when `--attachments-dir DIR` is set, each assessed ask
+  atomically saves its pre-playbook `NAME.case.json` and `NAME.attachment.json` bound to
+  Metronome's pseudonymous `o_<24hex>` owner digest (`ask.owner`), requiring no secret key in
+  the advisor process. When exporting the private local resolved cohort later, pass
+  `--advisor-owner-ids` (`Options.AdvisorOwnerIDs`, refused with `--redact` and `--key-env`
+  because the host digest is unkeyed SHA-256) so `decisions.json` emits matching `o_<24hex>`
+  `asked_person_id` values for `dramaturg backtest --attachments DIR --match-asked-person`.
