@@ -154,15 +154,20 @@ in Dramaturg changes. This is the whole contract for `dramaturg assess`.
 | Standard input | One prompt as text: the instructions, the advice schema and the case as JSON. |
 | Case file | With `--work-dir`, `DRAMATURG_CASE_FILE` holds the absolute path of the case alone, as JSON. Use it when the wrapper builds its own request. |
 | Answer | One advice JSON object on standard output and nothing else, at most 4 MiB. With `--work-dir` the wrapper can write it to the path in `DRAMATURG_ADVICE_FILE`. A file there that is not blank is used in place of standard output. It must be a regular file of at most 4 MiB. |
-| Usage | Optional. With `--work-dir`, write `{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}` with your own figures to the path in `DRAMATURG_USAGE_FILE`. Leave out a figure the platform does not report. It must be a regular file. |
+| Usage | Optional. With `--work-dir`, write `{"input_tokens": 0, "output_tokens": 0, "cost_usd": 0}` with your own figures to the path in `DRAMATURG_USAGE_FILE`. Leave out a figure the platform does not report. It must be a regular file of at most 4 MiB. |
 | Environment | `PATH`, `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `USER`, `LOGNAME` and `SHELL` from your own. Name each further variable with `--runner-env NAME`. |
 | Temporary files | `TMPDIR` is a private directory for this call. Keep scratch files there. Dramaturg removes it afterwards, also after a failure or a timeout. If removal fails or takes too long, the call gives no advice and files may remain. |
-| Time limit | `--timeout` applies to each call. `assess` allows five minutes unless you set it. At the limit, on Unix, Dramaturg kills the command's process group, and the call gives no advice. Allow up to four more seconds for open pipes and cleanup. |
+| Time limit | `--timeout` applies to each call. `assess` allows five minutes unless you set it. `DRAMATURG_TIMEOUT_SECONDS` holds the limit for this call in whole seconds, rounded down. It can be shorter than `--timeout` when the caller has less time left. `0` means under one second is left, so stop at once and do not pass it on as a limit. Dramaturg sets the value itself and ignores `--runner-env DRAMATURG_TIMEOUT_SECONDS`. At the limit, on Unix, Dramaturg kills the command's process group, and the call gives no advice. Allow up to four more seconds for open pipes and cleanup. |
 | Failure | A non-zero exit, empty output or an answer that is not valid advice for the case gives no advice. Standard error goes to the operator, so keep case text out of it. |
 | Credentials | Give the wrapper only what it needs to ask for an answer. It must hold no credential that can write, publish or approve. |
 
 Dramaturg checks the answer against the case, so the wrapper does not have to: the JSON,
 the case revision, the option and the evidence references.
+
+Killing the wrapper does not stop work it started somewhere else. If the wrapper starts a
+job on your platform and waits for it, read `DRAMATURG_TIMEOUT_SECONDS` and cancel the job
+a few seconds before that limit. Otherwise the job keeps running after the call has timed
+out.
 
 In this wrapper `ask_platform` stands in for the call to your platform. It receives the
 prompt on standard input and must print the answer. Here it prints a stored answer, so the

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ const (
 	CaseFileVariable   = "DRAMATURG_CASE_FILE"
 	AdviceFileVariable = "DRAMATURG_ADVICE_FILE"
 	UsageFileVariable  = "DRAMATURG_USAGE_FILE"
+	TimeoutVariable    = "DRAMATURG_TIMEOUT_SECONDS"
 
 	caseFileName   = "case.json"
 	adviceFileName = "advice.json"
@@ -114,6 +116,10 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		return res, fmt.Errorf("create runner temporary directory: %w", err)
 	}
 
+	limit := req.Timeout
+	if deadline, ok := ctx.Deadline(); ok {
+		limit = min(limit, time.Until(deadline))
+	}
 	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
 	defer cancel()
 
@@ -123,7 +129,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	cmd.Stdin = bytes.NewReader(Prompt(caseJSON))
 	cmd.Stdout = stdout
 	cmd.Stderr = req.Stderr
-	cmd.Env = runnerEnv(lookup, req.PassEnv, workDir, tempDir)
+	cmd.Env = runnerEnv(lookup, req.PassEnv, workDir, tempDir, limit)
 	grace := req.shutdownGrace()
 	cmd.WaitDelay = grace
 	stopWithChildren(cmd)
@@ -248,9 +254,9 @@ func prepareWorkDir(dir string, caseJSON []byte) error {
 	return os.WriteFile(filepath.Join(dir, caseFileName), append(caseJSON, '\n'), 0o600)
 }
 
-func runnerEnv(lookup func(string) (string, bool), passEnv []string, workDir, tempDir string) []string {
-	env := []string{"TMPDIR=" + tempDir}
-	seen := map[string]bool{"TMPDIR": true}
+func runnerEnv(lookup func(string) (string, bool), passEnv []string, workDir, tempDir string, limit time.Duration) []string {
+	env := []string{"TMPDIR=" + tempDir, TimeoutVariable + "=" + wholeSeconds(limit)}
+	seen := map[string]bool{"TMPDIR": true, TimeoutVariable: true}
 	for _, name := range append(append([]string{}, baseEnvironment...), passEnv...) {
 		if seen[name] {
 			continue
@@ -268,6 +274,10 @@ func runnerEnv(lookup func(string) (string, bool), passEnv []string, workDir, te
 		)
 	}
 	return env
+}
+
+func wholeSeconds(limit time.Duration) string {
+	return strconv.FormatInt(int64(max(limit, 0)/time.Second), 10)
 }
 
 func runnerOutput(workDir string, stdout *boundedBuffer) ([]byte, error) {
