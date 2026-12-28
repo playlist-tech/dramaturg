@@ -43,8 +43,14 @@ matches the case identifier, revision, defined option identifiers and evidence r
 checked against the case. Dramaturg ships no model: the runner is any command you choose
 that reads the prompt on standard input and prints one advice JSON object.
 
-The [runner examples](examples/runners/README.md) show how to use an HTTP chat API,
-a signed-in command-line agent or a local model server and measure the results.
+The [runner examples](examples/runners/README.md) cover four model sources and how to
+measure the results:
+
+1. A signed-in command-line client on a subscription you already have. This is the default
+   and needs no endpoint or key.
+2. An HTTPS endpoint with a key.
+3. A keyless local model.
+4. Your own platform, through a small wrapper. The examples state the whole runner contract.
 
 ```sh
 ./dramaturg assess \

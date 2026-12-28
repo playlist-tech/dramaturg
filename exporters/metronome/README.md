@@ -498,13 +498,20 @@ Dramaturg's assessment runner with zero network calls:
 go build -o /usr/local/bin/dramaturg-metronome-advise ./cmd/dramaturg-metronome-advise
 
 dramaturg-metronome-advise \
-  --runner 'your-runner-command' \
+  --runner 'model-runner agent claude claude MODEL' \
   --playbook /etc/dramaturg/playbook.json \
   --attachments-dir /var/lib/dramaturg/attachments \
   --record /var/lib/dramaturg/runs.jsonl \
   --jobs 2 \
-  --timeout 45s
+  --timeout 2m
 ```
+
+The runner shown is the default: a [signed-in command-line client](../../examples/runners/README.md#signed-in-command-line-client),
+which needs no endpoint or key. Replace `MODEL` with a model your client offers, and build
+`model-runner` as that guide shows. Where the loop runs
+unattended, use [an HTTPS endpoint with a key](../../examples/runners/README.md#https-endpoint-with-a-key),
+[a local model](../../examples/runners/README.md#keyless-local-model) or
+[your own platform](../../examples/runners/README.md#your-own-platform).
 
 - **Join parity with resolved exports**: plan approvals (`proposal_seq > 0`, context part
   `"proposal"` / `proposal_kind: "plan"`) map to `plan-<item_id>@seq-<proposal_seq>` with
