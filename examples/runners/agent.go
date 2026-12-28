@@ -14,6 +14,7 @@ import (
 type agentCall struct {
 	args  []string
 	stdin string
+	env   []string
 }
 
 type agentClient struct {
@@ -27,9 +28,10 @@ var (
 )
 
 var agentClients = map[string]agentClient{
-	"agy":    agyClient,
-	"claude": claudeClient,
-	"codex":  codexClient,
+	"agy":     agyClient,
+	"claude":  claudeClient,
+	"codex":   codexClient,
+	"copilot": copilotClient,
 }
 
 func agentClientNames() string {
@@ -62,6 +64,7 @@ func agent(client, program, model, prompt string) (string, assess.Usage, error) 
 			cmd.Env = append(cmd.Env, name+"="+v)
 		}
 	}
+	cmd.Env = append(cmd.Env, call.env...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return "", empty, errors.New("cannot start agent executable")

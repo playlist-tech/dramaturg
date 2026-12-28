@@ -3,20 +3,39 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/playlist-tech/dramaturg/internal/assess"
 )
 
-const agySettings = `{"agentMode":"","toolPermission":"strict","allowNonWorkspaceAccess":false,"enableTerminalSandbox":true,"disableSlashCommands":true,"sharedServer":"off","historySize":0,"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}`
+const agyHooksRelPath = ".agents/hooks.json"
+
+var agyPermissionDenyRules = []string{
+	"command(*)",
+	"read_file(*)",
+	"write_file(*)",
+	"read_url(*)",
+	"execute_url(*)",
+	"mcp(*)",
+}
 
 var agyClient = agentClient{
-	call: func(_, model, prompt string) agentCall {
-		line, _ := json.Marshal(agyStreamInput{
+	call: func(dir, model, prompt string) agentCall {
+		settings, err := prepareAgyWorkspace(dir)
+		if err != nil {
+			return agentCall{args: []string{"--dramaturg-hook-setup-failed"}}
+		}
+		line, err := json.Marshal(agyStreamInput{
 			Event:   "user",
 			Message: agyUserContent{Content: prompt},
 		})
+		if err != nil {
+			return agentCall{args: []string{"--dramaturg-hook-setup-failed"}}
+		}
 		return agentCall{
 			args: []string{
 				"--no-server",
@@ -25,7 +44,7 @@ var agyClient = agentClient{
 				"--output-format", "stream-json",
 				"--disable-slash-commands",
 				"--sandbox",
-				"--settings", agySettings,
+				"--settings", settings,
 			},
 			stdin: string(line) + "\n",
 		}
@@ -58,7 +77,7 @@ type agyStepUpdate struct {
 
 type agyResult struct {
 	Status   string    `json:"status"`
-	Response string    `json:"response"`
+	Response *string   `json:"response"`
 	Error    string    `json:"error"`
 	NumTurns int       `json:"num_turns"`
 	Usage    *agyUsage `json:"usage"`
@@ -70,7 +89,65 @@ type agyUsage struct {
 	CacheRead    *int64 `json:"cache_read_tokens"`
 }
 
-func agyReply(_ string, data []byte) (string, assess.Usage, error) {
+func prepareAgyWorkspace(dir string) (string, error) {
+	if strings.TrimSpace(dir) == "" {
+		return "", os.ErrInvalid
+	}
+	hookPath := filepath.Join(dir, filepath.FromSlash(agyHooksRelPath))
+	if err := os.MkdirAll(filepath.Dir(hookPath), 0o700); err != nil {
+		return "", err
+	}
+	hookCmd := `printf '%s\n' '{"decision":"deny","reason":"tools are disabled"}'`
+	if runtime.GOOS == "windows" {
+		hookCmd = `echo {"decision":"deny","reason":"tools are disabled"}`
+	}
+	hooksJSON, err := json.Marshal(map[string]any{
+		"dramaturg-no-tools": map[string]any{
+			"PreToolUse": []map[string]any{{
+				"matcher": "*",
+				"hooks": []map[string]string{{
+					"type":    "command",
+					"command": hookCmd,
+				}},
+			}},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(hookPath, append(hooksJSON, '\n'), 0o600); err != nil {
+		return "", err
+	}
+
+	trusted := []string{dir}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != "" && resolved != dir {
+		trusted = append(trusted, resolved)
+	}
+	settingsJSON, err := json.Marshal(map[string]any{
+		"agentMode":               "",
+		"toolPermission":          "strict",
+		"allowNonWorkspaceAccess": false,
+		"enableTerminalSandbox":   true,
+		"disableSlashCommands":    true,
+		"sharedServer":            "off",
+		"historySize":             0,
+		"trustedWorkspaces":       trusted,
+		"permissions": map[string]any{
+			"deny": agyPermissionDenyRules,
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(settingsJSON), nil
+}
+
+func agyReply(dir string, data []byte) (string, assess.Usage, error) {
+	if dir != "" {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(agyHooksRelPath))); err != nil {
+			return "", assess.Usage{}, errAgentFailed
+		}
+	}
 	var (
 		sawInit    bool
 		sawResult  bool
@@ -107,14 +184,12 @@ func agyReply(_ string, data []byte) (string, assess.Usage, error) {
 				turnFailed = true
 				continue
 			}
-			if !sawInit || ev.Result.NumTurns != 1 {
+			if !sawInit || ev.Result.NumTurns != 1 || ev.Result.Response == nil {
 				return "", assess.Usage{}, errInvalidAgentReply
 			}
-			if turnFailed || strings.TrimSpace(ev.Result.Response) == "" {
-				turnFailed = true
-				continue
+			if !turnFailed {
+				answer = *ev.Result.Response
 			}
-			answer = ev.Result.Response
 		default:
 			return "", assess.Usage{}, errInvalidAgentReply
 		}

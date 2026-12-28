@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -50,8 +52,9 @@ func agyResultLine(status, response, errMsg string, turns int, usage any) string
 	return string(b) + "\n"
 }
 
-func TestAgyInvocationIsolatesSessionAndSendsPromptOverStdinOnly(t *testing.T) {
-	call := agyClient.call(t.TempDir(), "gemini-helium-low", "private prompt text")
+func TestAgyInvocationInstallsPreToolDenyHookAndSendsPromptOverStdinOnly(t *testing.T) {
+	dir := t.TempDir()
+	call := agyClient.call(dir, "gemini-helium-low", "private prompt text")
 	args := " " + strings.Join(call.args, " ") + " "
 	if strings.Contains(args, "private prompt text") {
 		t.Fatal("prompt leaked into command-line arguments")
@@ -73,13 +76,14 @@ func TestAgyInvocationIsolatesSessionAndSendsPromptOverStdinOnly(t *testing.T) {
 		t.Fatalf("missing --settings argument in %v", call.args)
 	}
 	var settings struct {
-		AgentMode               *string `json:"agentMode"`
-		ToolPermission          string  `json:"toolPermission"`
-		AllowNonWorkspaceAccess *bool   `json:"allowNonWorkspaceAccess"`
-		EnableTerminalSandbox   bool    `json:"enableTerminalSandbox"`
-		DisableSlashCommands    bool    `json:"disableSlashCommands"`
-		SharedServer            string  `json:"sharedServer"`
-		HistorySize             *int    `json:"historySize"`
+		AgentMode               *string  `json:"agentMode"`
+		ToolPermission          string   `json:"toolPermission"`
+		AllowNonWorkspaceAccess *bool    `json:"allowNonWorkspaceAccess"`
+		EnableTerminalSandbox   bool     `json:"enableTerminalSandbox"`
+		DisableSlashCommands    bool     `json:"disableSlashCommands"`
+		SharedServer            string   `json:"sharedServer"`
+		HistorySize             *int     `json:"historySize"`
+		TrustedWorkspaces       []string `json:"trustedWorkspaces"`
 		Permissions             struct {
 			Deny []string `json:"deny"`
 		} `json:"permissions"`
@@ -96,9 +100,49 @@ func TestAgyInvocationIsolatesSessionAndSendsPromptOverStdinOnly(t *testing.T) {
 	if settings.SharedServer != "off" || settings.HistorySize == nil || *settings.HistorySize != 0 {
 		t.Fatalf("unexpected server or history settings: %+v", settings)
 	}
+	if !slices.Contains(settings.TrustedWorkspaces, dir) {
+		t.Fatalf("trustedWorkspaces %v must include %q so PreToolUse hook loads", settings.TrustedWorkspaces, dir)
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != "" && !slices.Contains(settings.TrustedWorkspaces, resolved) {
+		t.Fatalf("trustedWorkspaces %v must include resolved path %q", settings.TrustedWorkspaces, resolved)
+	}
 	for _, rule := range []string{"command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"} {
 		if !slices.Contains(settings.Permissions.Deny, rule) {
 			t.Errorf("missing deny rule %q in %v", rule, settings.Permissions.Deny)
+		}
+	}
+
+	hookBytes, err := os.ReadFile(filepath.Join(dir, ".agents", "hooks.json"))
+	if err != nil {
+		t.Fatalf("missing .agents/hooks.json: %v", err)
+	}
+	var hooksFile map[string]struct {
+		PreToolUse []struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"PreToolUse"`
+	}
+	if err := json.Unmarshal(hookBytes, &hooksFile); err != nil {
+		t.Fatalf("invalid hooks.json: %v", err)
+	}
+	hookSpec, ok := hooksFile["dramaturg-no-tools"]
+	if !ok || len(hookSpec.PreToolUse) != 1 || hookSpec.PreToolUse[0].Matcher != "*" || len(hookSpec.PreToolUse[0].Hooks) != 1 {
+		t.Fatalf("unexpected hooks.json contents: %s", hookBytes)
+	}
+	if runtime.GOOS != "windows" {
+		out, err := exec.Command("sh", "-c", hookSpec.PreToolUse[0].Hooks[0].Command).Output()
+		if err != nil {
+			t.Fatalf("hook command failed: %v", err)
+		}
+		var decision struct {
+			Decision string `json:"decision"`
+			Reason   string `json:"reason"`
+		}
+		if err := json.Unmarshal(out, &decision); err != nil || decision.Decision != "deny" || decision.Reason == "" {
+			t.Fatalf("unexpected hook output %q (%v)", out, err)
 		}
 	}
 
@@ -119,7 +163,22 @@ func TestAgyInvocationIsolatesSessionAndSendsPromptOverStdinOnly(t *testing.T) {
 	}
 }
 
-func TestAgyCompletedTurnPassesAnswerThroughAndSumsDisjointCachedInput(t *testing.T) {
+func TestAgyHookSetupFailureFailsClosed(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call := agyClient.call(notADir, "gemini-helium-low", "private prompt")
+	if slices.Contains(call.args, "stream-json") || strings.Contains(call.stdin, "private prompt") {
+		t.Fatalf("failed hook setup must not send prompt or start normal turn: %+v", call)
+	}
+	okStream := agyInitLine + agyResultLine("SUCCESS", validAdvice, "", 1, nil)
+	if got, _, err := agyReply(notADir, []byte(okStream)); !errors.Is(err, errAgentFailed) || got != "" {
+		t.Fatalf("expected missing hooks.json to fail closed, got %q (%v)", got, err)
+	}
+}
+
+func TestAgyCompletedTurnPassesAnswerThroughIncludingEmptyAndSumsDisjointCachedInput(t *testing.T) {
 	stream := agyInitLine +
 		agyUserStepLine +
 		agyResponseStep("ACTIVE", validAdvice[:20]) +
@@ -144,7 +203,19 @@ func TestAgyCompletedTurnPassesAnswerThroughAndSumsDisjointCachedInput(t *testin
 	unmetered := agyInitLine + agyUserStepLine + agyResultLine("SUCCESS", "non-advice text", "", 1, nil)
 	got, usage, err = agyReply("", []byte(unmetered))
 	if err != nil || got != "non-advice text" || usage.InputTokens != nil || usage.OutputTokens != nil || usage.CostUSD != nil {
-		t.Fatalf("expected non-advice text passed through for assess classification without invented usage, got %q %+v %v", got, usage, err)
+		t.Fatalf("expected non-advice text passed through without invented usage, got %q %+v %v", got, usage, err)
+	}
+
+	blank := agyInitLine + agyUserStepLine + agyResultLine("SUCCESS", "   \n", "", 1, map[string]int{"input_tokens": 3, "output_tokens": 1})
+	got, usage, err = agyReply("", []byte(blank))
+	if err != nil || got != "   \n" || usage.InputTokens == nil || *usage.InputTokens != 3 {
+		t.Fatalf("expected completed blank response passed through for ErrNoAdvice classification, got %q %+v %v", got, usage, err)
+	}
+
+	empty := agyInitLine + agyUserStepLine + agyResultLine("SUCCESS", "", "", 1, map[string]int{"input_tokens": 4, "output_tokens": 0})
+	got, usage, err = agyReply("", []byte(empty))
+	if err != nil || got != "" || usage.InputTokens == nil || *usage.InputTokens != 4 || usage.OutputTokens == nil || *usage.OutputTokens != 0 {
+		t.Fatalf("expected completed empty response passed through with usage preserved, got %q %+v %v", got, usage, err)
 	}
 }
 
@@ -153,7 +224,7 @@ func TestAgyRefusesMalformedFailedOrToolUsingStreams(t *testing.T) {
 	zeroUsage := map[string]int{"input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0}
 	okResult := agyResultLine("SUCCESS", validAdvice, "", 1, okUsage)
 	toolStep := `{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":2,"state":"DONE","step_type":"tool","tool_name":"search_web","tool_info":{"name":"search_web"}}}` + "\n"
-	subagentStep := `{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":2,"state":"DONE","step_type":"agent_response","subagent_info":{"subagents":[]}}}` + "\n"
+	subagentStep := `{"event":"step_update","step_update":{"conversation_id":"conv-1","step_index":2,"state":"DONE","step_type":"subagent","tool_name":"invoke_subagent","subagent_info":{"subagents":[]}}}` + "\n"
 
 	for name, tc := range map[string]struct {
 		stream    string
@@ -170,10 +241,11 @@ func TestAgyRefusesMalformedFailedOrToolUsingStreams(t *testing.T) {
 		"unknown event":    {stream: agyInitLine + `{"event":"other"}` + "\n" + okResult, wantErr: errInvalidAgentReply},
 		"zero turns":       {stream: agyInitLine + agyResultLine("SUCCESS", validAdvice, "", 0, okUsage), wantErr: errInvalidAgentReply},
 		"two turns":        {stream: agyInitLine + agyResultLine("SUCCESS", validAdvice, "", 2, okUsage), wantErr: errInvalidAgentReply},
+		"missing response": {stream: agyInitLine + `{"event":"result","result":{"status":"SUCCESS","num_turns":1}}` + "\n", wantErr: errInvalidAgentReply},
+		"null response":    {stream: agyInitLine + `{"event":"result","result":{"status":"SUCCESS","response":null,"num_turns":1}}` + "\n", wantErr: errInvalidAgentReply},
 		"startup error":    {stream: agyResultLine("ERROR", "", "private error", 0, zeroUsage), wantErr: errAgentFailed},
 		"mid-turn error":   {stream: agyInitLine + agyResultLine("ERROR", validAdvice, "private error", 1, okUsage), wantErr: errAgentFailed, wantInput: int64Ptr(10)},
 		"canceled status":  {stream: agyInitLine + agyResultLine("CANCELED", validAdvice, "", 1, okUsage), wantErr: errAgentFailed, wantInput: int64Ptr(10)},
-		"blank response":   {stream: agyInitLine + agyResultLine("SUCCESS", "   \n", "", 1, okUsage), wantErr: errAgentFailed, wantInput: int64Ptr(10)},
 		"tool step":        {stream: agyInitLine + toolStep + okResult, wantErr: errAgentFailed, wantInput: int64Ptr(10)},
 		"subagent step":    {stream: agyInitLine + subagentStep + okResult, wantErr: errAgentFailed, wantInput: int64Ptr(10)},
 		"unexpected step":  {stream: agyInitLine + `{"event":"step_update","step_update":{"step_type":"finish"}}` + "\n" + okResult, wantErr: errAgentFailed, wantInput: int64Ptr(10)},
@@ -224,7 +296,10 @@ test -z "$DRAMATURG_USAGE_FILE"
 test -z "$DRAMATURG_CASE_FILE"
 test -z "$DRAMATURG_ADVICE_FILE"
 test -z "$TEST_PRIVATE"
-test -z "$(ls -A)"
+test "$(ls -A)" = ".agents"
+test -f ".agents/hooks.json"
+grep '"PreToolUse"' ".agents/hooks.json" >/dev/null
+grep 'decision.*deny' ".agents/hooks.json" >/dev/null
 input="$(cat)"
 printf '%s' "$input" | grep '"event":"user"' >/dev/null
 printf '%s' "$input" | grep 'case-acme-export-101' >/dev/null
@@ -236,6 +311,10 @@ case "$model" in
   fail)
     printf '%s\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"private error","num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0}}}'
     exit 1
+    ;;
+  blank)
+    printf '%s\n' '` + strings.TrimSpace(agyInitLine) + `'
+    printf '%s\n' '` + strings.TrimSpace(agyResultLine("SUCCESS", "   ", "", 1, map[string]int{"input_tokens": 10, "output_tokens": 0})) + `'
     ;;
   invalid)
     printf '%s\n' '` + strings.TrimSpace(agyInitLine) + `'
@@ -256,7 +335,7 @@ esac
 	}
 	t.Setenv("TEST_PRIVATE", "secret")
 
-	for _, mode := range []string{"metered", "unmetered", "stdin", "invalid", "fail", "slow"} {
+	for _, mode := range []string{"metered", "unmetered", "stdin", "blank", "invalid", "fail", "slow"} {
 		t.Run(mode, func(t *testing.T) {
 			var stderr bytes.Buffer
 			req := assess.Request{
@@ -288,6 +367,11 @@ esac
 				}
 				if _, statErr := os.Stat(filepath.Join(req.WorkDir, "usage.json")); !errors.Is(statErr, os.ErrNotExist) {
 					t.Fatal("startup error invented usage file")
+				}
+				return
+			case "blank":
+				if !errors.Is(err, assess.ErrNoAdvice) {
+					t.Fatalf("expected ErrNoAdvice, got %v (%s)", err, &stderr)
 				}
 				return
 			case "invalid":
