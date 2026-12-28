@@ -11,25 +11,37 @@ import (
 
 func TestExportRefusesOverlappingPathsBeforeFetchingEvents(t *testing.T) {
 	for _, tc := range []struct {
-		name, primary, cache, responses, reasons string
-		pending                                  bool
+		name, primary, cache, responses, reasons, outcomes string
+		pending                                            bool
 	}{
-		{"cache alias", " decisions", "./ decisions", "", "", false},
-		{"nested cache", "decisions", "decisions/cache", "", "", false},
-		{"cache above manifest", "cache/manifest", "cache", "", "", true},
-		{"case alias", "manifest", "MANIFEST", "", "", true},
-		{"cache in cases", "manifest", "CASES/cache", "", "", true},
-		{"responses alias", " manifest", "", "./ manifest", "", true},
-		{"reasons under decisions", "decisions ", "", "", "decisions /reasons", false},
-		{"trimmed cache", "decisions", " cache ", "cache", "", false},
-		{"trimmed responses", "decisions", "", " responses ", "responses", false},
+		{"cache alias", " decisions", "./ decisions", "", "", "", false},
+		{"nested cache", "decisions", "decisions/cache", "", "", "", false},
+		{"cache above manifest", "cache/manifest", "cache", "", "", "", true},
+		{"case alias", "manifest", "MANIFEST", "", "", "", true},
+		{"cache in cases", "manifest", "CASES/cache", "", "", "", true},
+		{"responses alias", " manifest", "", "./ manifest", "", "", true},
+		{"reasons under decisions", "decisions ", "", "", "decisions /reasons", "", false},
+		{"trimmed cache", "decisions", " cache ", "cache", "", "", false},
+		{"trimmed responses", "decisions", "", " responses ", "responses", "", false},
+		{"reasons alias cache", "decisions", "cache", "", "CACHE", "", false},
+		{"outcomes alias decisions", " decisions", "", "", "", "./ decisions", false},
+		{"outcomes alias reasons", "decisions", "", "", "reasons", "REASONS", false},
+		{"outcomes alias responses", "decisions", "", "responses", "", "RESPONSES", false},
+		{"outcomes alias cache", "decisions", "cache", "", "", "CACHE", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			client := inMemoryClient(func(http.ResponseWriter, *http.Request) {
 				t.Fatal("unexpected HTTP request")
 			})
-			opts := metronome.Options{ResponsesPath: tc.responses, ReasonsPath: tc.reasons}
+			opts := metronome.Options{
+				ResponsesPath: tc.responses,
+				ReasonsPath:   tc.reasons,
+				OutcomesPath:  tc.outcomes,
+			}
+			if tc.outcomes != "" {
+				opts.OutcomesHorizon = "24h"
+			}
 			const base = "https://example.com"
 			var err error
 			if tc.pending {

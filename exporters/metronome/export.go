@@ -57,8 +57,11 @@ type Options struct {
 	Key             []byte
 	CodeHost        CodeHostOptions
 
-	ResponsesPath string
-	ReasonsPath   string
+	ResponsesPath   string
+	ReasonsPath     string
+	OutcomesPath    string
+	OutcomesHorizon string
+	ObservedThrough string
 }
 
 type HTTPRequest struct {
@@ -209,6 +212,7 @@ type Summary struct {
 
 	Responses  *ResponsesSummary `json:"responses,omitempty"`
 	Reasons    *ReasonsSummary   `json:"reasons,omitempty"`
+	Outcomes   *OutcomesSummary  `json:"outcomes,omitempty"`
 	PlanClaims *PlanClaimSummary `json:"plan_claims,omitempty"`
 }
 
@@ -239,6 +243,12 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 		return Summary{}, err
 	}
 	if err := checkReasonsOutput(req.Options, casesDir, decisionsPath, req.Options.ResponsesPath, req.EventsCachePath); err != nil {
+		return Summary{}, err
+	}
+	if err := validateOutcomesOptions(req.Options, false); err != nil {
+		return Summary{}, err
+	}
+	if err := checkOutcomesOutput(req.Options, casesDir, decisionsPath, req.Options.ResponsesPath, req.Options.ReasonsPath, req.EventsCachePath); err != nil {
 		return Summary{}, err
 	}
 	if err := validatePersonIDOptions(req.Options); err != nil {
@@ -272,7 +282,17 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 	if err != nil {
 		return Summary{}, err
 	}
-	return exportEventsWithFetcher(ctx, events, req.Options, fetcher, casesDir, decisionsPath)
+	opts := req.Options
+	if trimBlank(opts.OutcomesPath) != "" && trimBlank(opts.ObservedThrough) == "" {
+		now := time.Now().UTC()
+		for _, ev := range events {
+			if ev.At.After(now) {
+				now = ev.At.UTC()
+			}
+		}
+		opts.ObservedThrough = now.Format(time.RFC3339Nano)
+	}
+	return exportEventsWithFetcher(ctx, events, opts, fetcher, casesDir, decisionsPath)
 }
 
 func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, manifestPath string) (Summary, error) {
@@ -286,6 +306,9 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 		return Summary{}, err
 	}
 	if err := validateReasonsOptions(req.Options.Options, true); err != nil {
+		return Summary{}, err
+	}
+	if err := validateOutcomesOptions(req.Options.Options, true); err != nil {
 		return Summary{}, err
 	}
 	if err := validatePersonIDOptions(req.Options.Options); err != nil {
@@ -965,6 +988,12 @@ func ExportEventsContext(ctx context.Context, events []Event, opts Options, case
 	if err := checkReasonsOutput(opts, casesDir, decisionsPath, opts.ResponsesPath); err != nil {
 		return Summary{}, err
 	}
+	if err := validateOutcomesOptions(opts, false); err != nil {
+		return Summary{}, err
+	}
+	if err := checkOutcomesOutput(opts, casesDir, decisionsPath, opts.ResponsesPath, opts.ReasonsPath); err != nil {
+		return Summary{}, err
+	}
 	if trimBlank(opts.AskedSince) != "" {
 		if err := ValidateAskedSince(opts.AskedSince); err != nil {
 			return Summary{}, err
@@ -1021,6 +1050,9 @@ func ExportPendingEventsContext(ctx context.Context, events []Event, opts Pendin
 
 func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts PendingOptions, fetcher *codeHostFetcher, casesDir, manifestPath string) (Summary, error) {
 	if err := validateReasonsOptions(opts.Options, true); err != nil {
+		return Summary{}, err
+	}
+	if err := validateOutcomesOptions(opts.Options, true); err != nil {
 		return Summary{}, err
 	}
 	if trimBlank(opts.DecidedSince) != "" {
@@ -1253,6 +1285,18 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err := checkReasonsOutput(opts, casesDir, decisionsPath, opts.ResponsesPath); err != nil {
 		return Summary{}, err
 	}
+	if err := validateOutcomesOptions(opts, false); err != nil {
+		return Summary{}, err
+	}
+	if err := checkOutcomesOutput(opts, casesDir, decisionsPath, opts.ResponsesPath, opts.ReasonsPath); err != nil {
+		return Summary{}, err
+	}
+	collectOutcomes := trimBlank(opts.OutcomesPath) != ""
+	if collectOutcomes {
+		if err := validateContiguousOutcomeHistory(ordered); err != nil {
+			return Summary{}, err
+		}
+	}
 	var dig digester
 	if opts.AdvisorOwnerIDs {
 		dig = advisorSlugger()
@@ -1268,7 +1312,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if fetcher != nil {
 		chScope = fetcher.scope
 	}
-	records, err := replayHistory(ordered, opts.Redact, opts.RelatedItems, chScope, dig)
+	records, err := replayHistory(ordered, opts.Redact, opts.RelatedItems, collectOutcomes, chScope, dig)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -1401,6 +1445,10 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err != nil {
 		return Summary{}, err
 	}
+	outcomesBytes, outcomesSummary, err := prepareOutcomes(ordered, selected, opts, casesDir, decisionsPath, opts.ResponsesPath, opts.ReasonsPath)
+	if err != nil {
+		return Summary{}, err
+	}
 
 	cleanCasesDir := filepath.Clean(casesDir)
 	if err := os.MkdirAll(cleanCasesDir, 0o700); err != nil {
@@ -1427,6 +1475,9 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err := writeReasons(opts.ReasonsPath, reasonsBytes); err != nil {
 		return Summary{}, err
 	}
+	if err := writeOutcomes(opts.OutcomesPath, outcomesBytes); err != nil {
+		return Summary{}, err
+	}
 
 	return Summary{
 		EventsRead:            len(ordered),
@@ -1440,6 +1491,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		CodeHostCapped:        chCapped,
 		Responses:             responsesSummary,
 		Reasons:               reasonsSummary,
+		Outcomes:              outcomesSummary,
 	}, nil
 }
 
@@ -1540,6 +1592,8 @@ type exportedRecord struct {
 	hasDeclineReasonSlot  bool
 	statedReason          string
 	planClaim             *planClaim
+	outcomeSettled        bool
+	outcomeSignals        []recordedOutcomeSignal
 	caseDoc               format.Case
 	decision              decisions.Decision
 	targets               codeHostTargets
@@ -1934,8 +1988,8 @@ type replayOutcome struct {
 	closed   []closedAsk
 }
 
-func replayHistory(events []Event, redact, includeRelated bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
-	outcome, err := replayHistoryWithPending(events, redact, includeRelated, chScope, dig)
+func replayHistory(events []Event, redact, includeRelated, collectOutcomes bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
+	outcome, err := replayHistoryFull(events, redact, includeRelated, collectOutcomes, chScope, dig)
 	if err != nil {
 		return nil, err
 	}
@@ -1943,6 +1997,16 @@ func replayHistory(events []Event, redact, includeRelated bool, chScope codeHost
 }
 
 func replayHistoryWithPending(events []Event, redact, includeRelated bool, chScope codeHostScope, dig digester) (*replayOutcome, error) {
+	return replayHistoryFull(events, redact, includeRelated, false, chScope, dig)
+}
+
+type trackedItemPR struct {
+	itemID string
+	repo   string
+	number int
+}
+
+func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes bool, chScope codeHostScope, dig digester) (*replayOutcome, error) {
 	collectCodeHost := chScope.enabled()
 	workstreams := map[string]*workstreamState{}
 	items := map[string]*itemState{}
@@ -1955,9 +2019,27 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 	autoNoticeFlags := map[string]bool{}
 	resolvedAskIdx := map[string]int{}
 	repoRenames := map[string]string{}
+	var trackedPRs []trackedItemPR
 	var records []exportedRecord
 	var closedAsks []closedAsk
 	var currentSeq int64
+
+	recordTrackedPR := func(itemID, rawRepo string, number int) {
+		if !collectOutcomes {
+			return
+		}
+		id := trimBlank(itemID)
+		repo := resolveRenamedRepo(canonicalRepoKey(rawRepo), repoRenames)
+		if id == "" || repo == "" || number <= 0 {
+			return
+		}
+		for _, existing := range trackedPRs {
+			if existing.itemID == id && existing.repo == repo && existing.number == number {
+				return
+			}
+		}
+		trackedPRs = append(trackedPRs, trackedItemPR{itemID: id, repo: repo, number: number})
+	}
 
 	touchItem := func(it *itemState) {
 		if it != nil && currentSeq > it.lastSeq {
@@ -2046,7 +2128,10 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		return it.release
 	}
 
-	markItemOutcome := func(itemID string, afterSeq int64, excludeFlagID, outcome string, onlyIfUnknown bool) {
+	recordItemOutcomeSignal := func(itemID string, afterSeq int64, at time.Time, excludeFlagID, kind string) {
+		if !collectOutcomes {
+			return
+		}
 		it := items[itemID]
 		if it == nil {
 			return
@@ -2057,6 +2142,35 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if excludeFlagID != "" && records[idx].rawFlagID == excludeFlagID {
 				continue
+			}
+			records[idx].outcomeSignals = append(records[idx].outcomeSignals, recordedOutcomeSignal{
+				kind: kind,
+				at:   at,
+			})
+		}
+	}
+
+	markItemOutcome := func(itemID string, afterSeq int64, at time.Time, excludeFlagID, outcome string, onlyIfUnknown bool) {
+		it := items[itemID]
+		if it == nil {
+			return
+		}
+		for _, idx := range it.decisionIndices {
+			if records[idx].decidedSeq >= afterSeq {
+				continue
+			}
+			if excludeFlagID != "" && records[idx].rawFlagID == excludeFlagID {
+				continue
+			}
+			if collectOutcomes {
+				if onlyIfUnknown {
+					records[idx].outcomeSettled = true
+				} else {
+					records[idx].outcomeSignals = append(records[idx].outcomeSignals, recordedOutcomeSignal{
+						kind: outcome,
+						at:   at,
+					})
+				}
 			}
 			cur := records[idx].decision.Outcome
 			if onlyIfUnknown && cur != "unknown" {
@@ -2762,6 +2876,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				recordTrackedPR(p.ItemID, p.Repo, p.Number)
 				touchItem(it)
 				ws := trimBlank(p.Workstream)
 				if ws == "" {
@@ -3071,6 +3186,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			touchItem(it)
 			if it.lastApprovedPlanIdx >= 0 {
 				records[it.lastApprovedPlanIdx].decision.Outcome = "reopened"
+				if collectOutcomes {
+					records[it.lastApprovedPlanIdx].outcomeSignals = append(records[it.lastApprovedPlanIdx].outcomeSignals, recordedOutcomeSignal{
+						kind: "reopened",
+						at:   ev.At,
+					})
+				}
 				it.lastApprovedPlanIdx = -1
 			}
 			for _, sid := range it.sliceIDs {
@@ -3428,6 +3549,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				recordTrackedPR(sl.itemID, p.Repo, p.Number)
 				touchSliceItem(sl)
 				closeRun(sl.lastRunID, runs)
 				sl.status = "pr_open"
@@ -3905,7 +4027,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 						if it.deploy != nil {
 							it.deploy.started = false
 						}
-						markItemOutcome(fin, ev.Seq, "", "clean", true)
+						markItemOutcome(fin, ev.Seq, ev.At, "", "clean", true)
 					}
 				}
 			}
@@ -4165,25 +4287,38 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		case "pr_reopened":
 			var p struct {
 				SliceID string `json:"slice_id"`
+				PR      string `json:"pr"`
 			}
-			if err := json.Unmarshal(ev.Data, &p); err == nil && p.SliceID != "" {
-				if sl := slicesByID[p.SliceID]; sl != nil {
-					sl.status = "pr_open"
-					ensureSliceReview(sl, ev.Seq).status = "reopened"
-					if it := items[sl.itemID]; it != nil {
-						touchItem(it)
-						it.done = false
-						closeRun(it.lastRunID, runs)
-						if it.deploy != nil {
-							it.deploy.started = false
+			if err := json.Unmarshal(ev.Data, &p); err == nil {
+				if p.SliceID != "" {
+					if sl := slicesByID[p.SliceID]; sl != nil {
+						sl.status = "pr_open"
+						ensureSliceReview(sl, ev.Seq).status = "reopened"
+						if it := items[sl.itemID]; it != nil {
+							touchItem(it)
+							it.done = false
+							closeRun(it.lastRunID, runs)
+							if it.deploy != nil {
+								it.deploy.started = false
+							}
+							if it.release != nil {
+								it.release.awaiting = false
+							}
 						}
-						if it.release != nil {
-							it.release.awaiting = false
+						markItemOutcome(sl.itemID, ev.Seq, ev.At, "", "reopened", false)
+					} else if prefix, _, ok := strings.Cut(p.SliceID, "."); ok {
+						markItemOutcome(prefix, ev.Seq, ev.At, "", "reopened", false)
+					}
+				} else if collectOutcomes && trimBlank(p.PR) != "" {
+					if reopenedKey := canonicalPRKey(p.PR, "", repoRenames); reopenedKey != "" {
+						seenItems := map[string]bool{}
+						for _, tr := range trackedPRs {
+							if fmt.Sprintf("%s#%d", resolveRenamedRepo(tr.repo, repoRenames), tr.number) == reopenedKey && !seenItems[tr.itemID] {
+								seenItems[tr.itemID] = true
+								recordItemOutcomeSignal(tr.itemID, ev.Seq, ev.At, "", "reopened")
+							}
 						}
 					}
-					markItemOutcome(sl.itemID, ev.Seq, "", "reopened", false)
-				} else if prefix, _, ok := strings.Cut(p.SliceID, "."); ok {
-					markItemOutcome(prefix, ev.Seq, "", "reopened", false)
 				}
 			}
 
@@ -4206,7 +4341,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				if it.release != nil {
 					it.release.awaiting = false
 				}
-				markItemOutcome(p.ItemID, ev.Seq, p.FlagID, "reverted", false)
+				markItemOutcome(p.ItemID, ev.Seq, ev.At, p.FlagID, "reverted", false)
 			}
 
 		case "deploy_fix_forward", "release_fix_forward":
@@ -4237,7 +4372,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 						it.deploy.started = false
 					}
 				}
-				markItemOutcome(p.ItemID, ev.Seq, p.FlagID, "reopened", false)
+				markItemOutcome(p.ItemID, ev.Seq, ev.At, p.FlagID, "reopened", false)
 			}
 
 		case "item_done", "release_done", "deploy_recorded":
@@ -4270,7 +4405,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 						it.release.awaiting = false
 					}
 				}
-				markItemOutcome(p.ItemID, ev.Seq, "", "clean", true)
+				markItemOutcome(p.ItemID, ev.Seq, ev.At, "", "clean", true)
 			}
 
 		case "flow_wait_annotated":
@@ -4341,6 +4476,11 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 						}
 					}
 					repoRenames[from] = to
+					for i := range trackedPRs {
+						if trackedPRs[i].repo == from {
+							trackedPRs[i].repo = to
+						}
+					}
 				}
 			}
 		}

@@ -17,8 +17,8 @@ import (
 )
 
 const usageText = `usage:
-  dramaturg-metronome-export --url URL [--events-cache FILE] --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--advisor-owner-ids] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--reasons-out FILE] [--timeout DURATION]
-  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--advisor-owner-ids] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--reasons-out FILE] [--timeout DURATION]
+  dramaturg-metronome-export --url URL [--events-cache FILE] --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--advisor-owner-ids] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--reasons-out FILE] [--outcomes-out FILE --outcomes-horizon DURATION [--observed-through RFC3339]] [--timeout DURATION]
+  dramaturg-metronome-export --events FILE --cases-dir DIR --decisions-out FILE [--workstream NAME] [--asked-since RFC3339] [--decided-since RFC3339] [--related-items] [--advisor-owner-ids] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--reasons-out FILE] [--outcomes-out FILE --outcomes-horizon DURATION [--observed-through RFC3339]] [--timeout DURATION]
   dramaturg-metronome-export --url URL [--events-cache FILE] --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--advisor-owner-ids] [--workstream NAME] [--token-env NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
   dramaturg-metronome-export --events FILE --pending --cases-dir DIR [--pending-out FILE] [--as-of RFC3339] [--asked-since RFC3339] [--related-items] [--advisor-owner-ids] [--workstream NAME] [--github --github-repo OWNER/REPO ... [--github-repo-alias OLD_OWNER/OLD_REPO=NEW_OWNER/NEW_REPO ...]] [--github-api URL] [--github-token-env NAME] [--github-timeout DURATION] [--github-total-timeout DURATION] [--redact] [--key-env NAME] [--responses-out FILE] [--timeout DURATION]
 `
@@ -48,7 +48,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs := flag.NewFlagSet("dramaturg-metronome-export", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	var baseURL, eventsFile, eventsCache, casesDir, decisionsOut, pendingOut, responsesOut, reasonsOut, asOf, askedSince, decidedSince, workstream, tokenEnv, keyEnv string
+	var baseURL, eventsFile, eventsCache, casesDir, decisionsOut, pendingOut, responsesOut, reasonsOut, outcomesOut, outcomesHorizon, observedThrough, asOf, askedSince, decidedSince, workstream, tokenEnv, keyEnv string
 	var githubAPI, githubTokenEnv string
 	var githubRepos, githubRepoAliases stringSliceFlag
 	var pending, relatedItems, advisorOwnerIDs, githubEnabled, redact, allowInsecureHTTP bool
@@ -64,6 +64,9 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	fs.StringVar(&pendingOut, "pending-out", "", "optional path to write pending-ask manifest JSON file when --pending is set")
 	fs.StringVar(&responsesOut, "responses-out", "", "optional path to write the host responses file: which recommendations were displayed to the person they were prepared for")
 	fs.StringVar(&reasonsOut, "reasons-out", "", "optional path to write stated decline reasons JSON file for dramaturg lessons (resolved unredacted exports only)")
+	fs.StringVar(&outcomesOut, "outcomes-out", "", "optional path to write the decision follow-up outcomes JSON file (requires --outcomes-horizon)")
+	fs.StringVar(&outcomesHorizon, "outcomes-horizon", "", "positive follow-up observation window duration (for example 168h) when --outcomes-out is set")
+	fs.StringVar(&observedThrough, "observed-through", "", "optional RFC 3339 observation cutoff timestamp when --outcomes-out is set")
 	fs.StringVar(&asOf, "as-of", "", "optional RFC 3339 snapshot cutoff timestamp when --pending is set")
 	fs.StringVar(&askedSince, "asked-since", "", "optional RFC 3339 lower bound on case asked_at timestamp")
 	fs.StringVar(&decidedSince, "decided-since", "", "optional RFC 3339 lower bound on resolved decision decided_at timestamp")
@@ -92,7 +95,7 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 	explicitEmpty := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case "url", "events", "events-cache", "cases-dir", "decisions-out", "pending-out", "responses-out", "reasons-out", "as-of", "asked-since", "decided-since", "workstream", "token-env", "key-env", "github-api", "github-token-env":
+		case "url", "events", "events-cache", "cases-dir", "decisions-out", "pending-out", "responses-out", "reasons-out", "outcomes-out", "outcomes-horizon", "observed-through", "as-of", "asked-since", "decided-since", "workstream", "token-env", "key-env", "github-api", "github-token-env":
 			if strings.TrimSpace(f.Value.String()) == "" {
 				explicitEmpty = true
 			}
@@ -146,6 +149,10 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			fmt.Fprintln(stderr, "dramaturg-metronome-export: --reasons-out cannot be combined with --pending")
 			return 2
 		}
+		if strings.TrimSpace(outcomesOut) != "" || strings.TrimSpace(outcomesHorizon) != "" || strings.TrimSpace(observedThrough) != "" {
+			fmt.Fprintln(stderr, "dramaturg-metronome-export: --outcomes-out, --outcomes-horizon and --observed-through cannot be combined with --pending")
+			return 2
+		}
 		if strings.TrimSpace(decidedSince) != "" {
 			fmt.Fprintln(stderr, "dramaturg-metronome-export: --decided-since cannot be combined with --pending")
 			return 2
@@ -169,6 +176,29 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 			if err := metronome.ValidateDecidedSince(decidedSince); err != nil {
 				fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
 				return 2
+			}
+		}
+		hasOutcomesOut := strings.TrimSpace(outcomesOut) != ""
+		hasOutcomesHorizon := strings.TrimSpace(outcomesHorizon) != ""
+		hasObservedThrough := strings.TrimSpace(observedThrough) != ""
+		if hasOutcomesOut || hasOutcomesHorizon || hasObservedThrough {
+			if !hasOutcomesOut {
+				fmt.Fprintln(stderr, "dramaturg-metronome-export: --outcomes-horizon and --observed-through require --outcomes-out")
+				return 2
+			}
+			if !hasOutcomesHorizon {
+				fmt.Fprintln(stderr, "dramaturg-metronome-export: --outcomes-horizon is required when --outcomes-out is set")
+				return 2
+			}
+			if _, err := metronome.ValidateOutcomesHorizon(outcomesHorizon); err != nil {
+				fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
+				return 2
+			}
+			if hasObservedThrough {
+				if err := metronome.ValidateObservedThrough(observedThrough); err != nil {
+					fmt.Fprintf(stderr, "dramaturg-metronome-export: %v\n", err)
+					return 2
+				}
 			}
 		}
 	}
@@ -248,8 +278,11 @@ func runWithClient(args []string, lookupEnv func(string) (string, bool), client 
 		Key:             hmacKey,
 		CodeHost:        codeHostOpts,
 
-		ResponsesPath: strings.TrimSpace(responsesOut),
-		ReasonsPath:   strings.TrimSpace(reasonsOut),
+		ResponsesPath:   strings.TrimSpace(responsesOut),
+		ReasonsPath:     strings.TrimSpace(reasonsOut),
+		OutcomesPath:    strings.TrimSpace(outcomesOut),
+		OutcomesHorizon: strings.TrimSpace(outcomesHorizon),
+		ObservedThrough: strings.TrimSpace(observedThrough),
 	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -171,10 +171,11 @@ stream from `seq 1` on every run while still replaying full `1..latest_seq` hist
 
 ## Keep output paths separate
 
-Give the event cache, responses and stated reasons their own paths, outside the cases
-directory. Each of these files must also be separate from the decisions file or pending
-manifest. The exporter checks for identical and nested paths before fetching events or
-writing outputs. It resolves symbolic links and ignores letter case during comparison.
+Give the event cache, responses, stated reasons and follow-up outcomes their own paths,
+outside the cases directory. Each of these files must also be separate from the decisions
+file or pending manifest. The exporter checks for identical and nested paths before
+fetching events or writing outputs. It resolves symbolic links and ignores letter case
+during comparison.
 
 For example, `--decisions-out " decisions.json"` and `--responses-out "./ decisions.json"`
 refer to the same file. The leading space belongs to the decisions filename. Use distinct
@@ -316,6 +317,55 @@ go run ./cmd/dramaturg-metronome-export \
   `reasons.json` private and outside public repositories.
 - When `--reasons-out` is set, the export summary includes `reasons` with `written` plus
   optional `declines_without_reason` and `shortened` counts.
+
+## Write the follow-up outcomes file with `--outcomes-out`
+
+`dramaturg report --outcomes` and `dramaturg delegation --outcomes` read a
+[decision follow-up file](../../docs/outcomes.md) carrying an explicit `observed_through`
+cutoff, a positive `horizon` window and timestamped adverse signals per decision. Add
+`--outcomes-out FILE --outcomes-horizon DURATION` (with optional
+`--observed-through RFC3339`) to a resolved export to write it from the same event log:
+
+```sh
+go run ./cmd/dramaturg-metronome-export \
+  --events events.json --cases-dir cases --decisions-out decisions.json \
+  --outcomes-out outcomes.json --outcomes-horizon 168h
+dramaturg validate --outcomes outcomes.json
+```
+
+- `observed_through` defaults to the latest replayed event timestamp for `--events` and
+  `max(fetch_completed_utc, latest_event_utc)` for `--url`. An explicit `--observed-through`
+  earlier than the latest replayed event or any exported `decided_at` is refused. Because
+  complete observation through the cutoff is required, `--outcomes-out` also requires a
+  contiguous `1..N` event sequence history and refuses partial extracts or sequence gaps
+  before writing any files.
+- Writes one `{scope, case_id, case_revision, decided_at, signals}` row for each in-cohort
+  item or slice decision that either reached a settled tracker completion event
+  (`item_done`, `release_done`, `deploy_recorded` or `planned_release_signed_off`) or
+  recorded at least one adverse signal inside `[decided_at, decided_at + horizon]`
+  (inclusive), working in both plain and `--redact` modes. Workstream-subject asks without
+  item linkage (`unlinked`), unfinished items without an in-window adverse signal
+  (`unsettled` — including unfinished items whose only adverse signal occurred after the
+  horizon, so a late signal never makes an unsettled window read `clean`) and decisions with
+  non-monotonic pre-decision signal timestamps (`timestamp_skew`) are omitted and counted in
+  the `outcomes` summary so downstream commands classify them as `unknown` rather than
+  `mature and clean` by inactivity.
+- Post-decision adverse events on the item or its slices emit `{kind, observed_at}` signals:
+  `plan_sent_back` (on the item's last approved plan), `pr_reopened` (matching host
+  `{pr: "owner/repo#number"}` events against explicit `pr_opened` and `pr_adopted`
+  references across `repo_renamed`, as well as legacy `{slice_id}` events, without altering
+  `*.case.json` or `decisions.json`), `deploy_fix_forward` and `release_fix_forward` as
+  `reopened`; `deploy_revert` as `reverted` (excluding the flag that raised the revert or
+  fix-forward decision itself). Pre-merge review fix rounds (`rework_*`) are not treated as
+  adverse outcomes, and decisions with no adverse events emit `signals: []`. Note that
+  `clean` (`signals: []` through the follow-up window) only indicates that none of these
+  tracked host events was recorded in the log — on workstreams that rarely record reopen,
+  revert or fix-forward events, it reflects the absence of those signals rather than
+  independent proof that the decision was right.
+- The file is created with `0600` permissions, must not already exist or overlap any other
+  output or cache path, and is refused with `--pending`. When `--outcomes-out` is set, the
+  export summary includes `outcomes` (`observed_through`, `horizon`, `written`, plus
+  optional `signals`, `unlinked`, `unsettled` and `timestamp_skew`).
 
 ## Snapshot currently open pending asks for live advice
 

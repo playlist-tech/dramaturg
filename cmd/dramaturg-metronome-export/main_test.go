@@ -1160,3 +1160,96 @@ func TestCLIReasonsOutWritesStatedReasonsAndRejectsInvalidCombinations(t *testin
 		t.Errorf("stdout summary lacks reasons count: %s", stdout.String())
 	}
 }
+
+func TestCLIOutcomesOutWritesFollowUpFileAndRejectsInvalidCombinations(t *testing.T) {
+	events := []map[string]any{
+		{"seq": 1, "id": "E1", "type": "workstream_created", "at": "2026-02-15T08:00:00Z", "data": map[string]any{"workstream": "acme"}},
+		{"seq": 2, "id": "E2", "type": "item_added", "at": "2026-02-15T08:01:00Z", "data": map[string]any{
+			"workstream": "acme", "item_id": "I1", "title": "Add timeout check", "owner": "pat@example.com",
+		}},
+		{"seq": 3, "id": "E3", "type": "plan_proposed", "at": "2026-02-15T08:02:00Z", "data": map[string]any{
+			"item_id": "I1", "run_id": "R1", "approver": "pat@example.com",
+			"slices": []map[string]any{{"title": "Slice 1", "repo": "acme/service"}},
+		}},
+		{"seq": 4, "id": "E4", "type": "plan_approved", "at": "2026-02-15T08:05:00Z", "data": map[string]any{
+			"item_id": "I1", "revision": 3, "confirmed_tier": 1, "slice_ids": []string{"I1.1"},
+		}},
+		{"seq": 5, "id": "E5", "type": "deploy_revert", "at": "2026-02-15T12:00:00Z", "data": map[string]any{"item_id": "I1"}},
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	eventsPath := filepath.Join(dir, "events.json")
+	if err := os.WriteFile(eventsPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	noNetwork := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			t.Fatalf("unexpected network call before CLI validation: %s", r.URL.String())
+			return nil, nil
+		}),
+	}
+	lookup := func(key string) (string, bool) { return "token", key == "METRONOME_TOKEN" }
+
+	for _, badArgs := range [][]string{
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(dir, "c1"), "--decisions-out", filepath.Join(dir, "d1.json"), "--outcomes-out", " ", "--outcomes-horizon", "24h"},
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(dir, "c2"), "--decisions-out", filepath.Join(dir, "d2.json"), "--outcomes-out", filepath.Join(dir, "o2.json")},
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(dir, "c3"), "--decisions-out", filepath.Join(dir, "d3.json"), "--outcomes-horizon", "24h"},
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(dir, "c4"), "--decisions-out", filepath.Join(dir, "d4.json"), "--observed-through", "2026-02-20T00:00:00Z"},
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(dir, "c5"), "--decisions-out", filepath.Join(dir, "d5.json"), "--outcomes-out", filepath.Join(dir, "o5.json"), "--outcomes-horizon", "0s"},
+		{"--url", "https://metronome.example.com", "--cases-dir", filepath.Join(dir, "c6"), "--decisions-out", filepath.Join(dir, "d6.json"), "--outcomes-out", filepath.Join(dir, "o6.json"), "--outcomes-horizon", "24h", "--observed-through", "bad"},
+		{"--url", "https://metronome.example.com", "--pending", "--cases-dir", filepath.Join(dir, "c7"), "--outcomes-out", filepath.Join(dir, "o7.json"), "--outcomes-horizon", "24h"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := runWithClient(badArgs, lookup, noNetwork, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v: exit %d, want 2 (stderr=%q)", badArgs, code, stderr.String())
+		}
+	}
+
+	var overlapOut, overlapErr bytes.Buffer
+	if code := runWithClient([]string{
+		"--url", "https://metronome.example.com",
+		"--events-cache", filepath.Join(dir, "shared.json"),
+		"--outcomes-out", filepath.Join(dir, "SHARED.json"),
+		"--outcomes-horizon", "24h",
+		"--cases-dir", filepath.Join(dir, "c8"),
+		"--decisions-out", filepath.Join(dir, "d8.json"),
+	}, lookup, noNetwork, &overlapOut, &overlapErr); code != 1 || !strings.Contains(overlapErr.String(), "outcomes output") {
+		t.Fatalf("cache overlap: exit %d, stderr %q", code, overlapErr.String())
+	}
+
+	outcomesPath := filepath.Join(dir, "outcomes.json")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--events", eventsPath,
+		"--cases-dir", filepath.Join(dir, "cases"),
+		"--decisions-out", filepath.Join(dir, "decisions.json"),
+		"--outcomes-out", outcomesPath,
+		"--outcomes-horizon", "168h",
+		"--observed-through", "2026-02-25T00:00:00Z",
+	}, lookup, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	written, err := os.ReadFile(outcomesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"observed_through": "2026-02-25T00:00:00Z"`,
+		`"horizon": "168h"`,
+		`"case_id": "plan-I1"`,
+		`"kind": "reverted"`,
+		`"observed_at": "2026-02-15T12:00:00Z"`,
+	} {
+		if !strings.Contains(string(written), want) {
+			t.Errorf("outcomes.json lacks %s:\n%s", want, written)
+		}
+	}
+	if !strings.Contains(stdout.String(), `"outcomes":{"observed_through":"2026-02-25T00:00:00Z","horizon":"168h","written":1,"signals":1}`) {
+		t.Errorf("stdout summary lacks outcomes counts: %s", stdout.String())
+	}
+}
