@@ -278,6 +278,34 @@ are recommendations and displays the file leaves out:
 | `displays_to_others` | the display went to someone other than the owner |
 | `displays_unplaced` | the display names a recommendation that is not in the event log for that ask |
 
+## Write the stated reasons file with `--reasons-out`
+
+`dramaturg lessons --runner ... --reasons` accepts a
+[stated reasons file](../../docs/lessons.md#draft-the-preference-with-a-runner) explaining why
+a person chose differently from the advice on fixed-option decisions. Add `--reasons-out FILE`
+(`Options.ReasonsPath`) to a resolved export to write it from the same event log alongside
+`--decisions-out`:
+
+```sh
+go run ./cmd/dramaturg-metronome-export \
+  --events events.json --cases-dir cases --decisions-out decisions.json \
+  --reasons-out reasons.json
+```
+
+- Writes one `{scope, case_id, case_revision, reason}` row for each in-cohort human proposal
+  decline (`plan_declined` and `amend_declined`) carrying a non-blank `reason`, matching the
+  exported cohort filtered by `--workstream`, `--asked-since` and `--decided-since`.
+- Free-text ask answers are already stored in `decisions.json` (`answer`) and automatic
+  decisions are not human rationales, so neither is duplicated into `reasons.json`.
+- Control characters are sanitized and reasons exceeding the 4,000-rune schema limit are
+  shortened on a UTF-8 rune boundary with a trailing `…`.
+- Because decline reasons are raw human prose intended for private lesson drafting, the file
+  is created with `0600` owner-only permissions, must not already exist or overlap any other
+  output or cache path, and is refused when `--redact` or `--pending` is set. Keep
+  `reasons.json` private and outside public repositories.
+- When `--reasons-out` is set, the export summary includes `reasons` with `written` plus
+  optional `declines_without_reason` and `shortened` counts.
+
 ## Snapshot currently open pending asks for live advice
 
 Pass `--pending` (with `--cases-dir DIR`, optional `--pending-out FILE` and optional

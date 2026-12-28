@@ -58,6 +58,7 @@ type Options struct {
 	CodeHost        CodeHostOptions
 
 	ResponsesPath string
+	ReasonsPath   string
 }
 
 type HTTPRequest struct {
@@ -207,6 +208,7 @@ type Summary struct {
 	CodeHostCapped        int `json:"code_host_capped,omitempty"`
 
 	Responses  *ResponsesSummary `json:"responses,omitempty"`
+	Reasons    *ReasonsSummary   `json:"reasons,omitempty"`
 	PlanClaims *PlanClaimSummary `json:"plan_claims,omitempty"`
 }
 
@@ -231,6 +233,12 @@ func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath st
 		return Summary{}, err
 	}
 	if err := checkResponsesOutput(req.Options, casesDir, decisionsPath, req.EventsCachePath); err != nil {
+		return Summary{}, err
+	}
+	if err := validateReasonsOptions(req.Options, false); err != nil {
+		return Summary{}, err
+	}
+	if err := checkReasonsOutput(req.Options, casesDir, decisionsPath, req.Options.ResponsesPath, req.EventsCachePath); err != nil {
 		return Summary{}, err
 	}
 	if err := validatePersonIDOptions(req.Options); err != nil {
@@ -275,6 +283,9 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 		return Summary{}, err
 	}
 	if err := checkResponsesOutput(req.Options.Options, casesDir, manifestPath, req.EventsCachePath); err != nil {
+		return Summary{}, err
+	}
+	if err := validateReasonsOptions(req.Options.Options, true); err != nil {
 		return Summary{}, err
 	}
 	if err := validatePersonIDOptions(req.Options.Options); err != nil {
@@ -974,6 +985,12 @@ func ExportEventsContext(ctx context.Context, events []Event, opts Options, case
 	if err := validatePersonIDOptions(opts); err != nil {
 		return Summary{}, err
 	}
+	if err := validateReasonsOptions(opts, false); err != nil {
+		return Summary{}, err
+	}
+	if err := checkReasonsOutput(opts, casesDir, decisionsPath, opts.ResponsesPath); err != nil {
+		return Summary{}, err
+	}
 	if trimBlank(opts.AskedSince) != "" {
 		if err := ValidateAskedSince(opts.AskedSince); err != nil {
 			return Summary{}, err
@@ -1029,6 +1046,9 @@ func ExportPendingEventsContext(ctx context.Context, events []Event, opts Pendin
 }
 
 func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts PendingOptions, fetcher *codeHostFetcher, casesDir, manifestPath string) (Summary, error) {
+	if err := validateReasonsOptions(opts.Options, true); err != nil {
+		return Summary{}, err
+	}
 	if trimBlank(opts.DecidedSince) != "" {
 		return Summary{}, errors.New("--decided-since cannot be combined with --pending")
 	}
@@ -1253,6 +1273,12 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err := validatePersonIDOptions(opts); err != nil {
 		return Summary{}, err
 	}
+	if err := validateReasonsOptions(opts, false); err != nil {
+		return Summary{}, err
+	}
+	if err := checkReasonsOutput(opts, casesDir, decisionsPath, opts.ResponsesPath); err != nil {
+		return Summary{}, err
+	}
 	var dig digester
 	if opts.AdvisorOwnerIDs {
 		dig = advisorSlugger()
@@ -1397,6 +1423,10 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err != nil {
 		return Summary{}, err
 	}
+	reasonsBytes, reasonsSummary, err := prepareReasons(selected, opts, casesDir, decisionsPath, opts.ResponsesPath)
+	if err != nil {
+		return Summary{}, err
+	}
 
 	cleanCasesDir := filepath.Clean(casesDir)
 	if err := os.MkdirAll(cleanCasesDir, 0o700); err != nil {
@@ -1420,6 +1450,9 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err := writeResponses(opts.ResponsesPath, responsesBytes); err != nil {
 		return Summary{}, err
 	}
+	if err := writeReasons(opts.ReasonsPath, reasonsBytes); err != nil {
+		return Summary{}, err
+	}
 
 	return Summary{
 		EventsRead:            len(ordered),
@@ -1432,6 +1465,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		CodeHostOutOfScope:    chOutOfScope,
 		CodeHostCapped:        chCapped,
 		Responses:             responsesSummary,
+		Reasons:               reasonsSummary,
 	}, nil
 }
 
@@ -1529,6 +1563,8 @@ type exportedRecord struct {
 	proposalFlagID        string
 	decidedSeq            int64
 	contradictorySendBack bool
+	hasDeclineReasonSlot  bool
+	statedReason          string
 	planClaim             *planClaim
 	caseDoc               format.Case
 	decision              decisions.Decision
@@ -3027,9 +3063,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			closeRun(it.activePlanRunID, runs)
 			it.activePlanRunID = ""
 			if it.pendingPlan != nil && (p.Revision == 0 || p.Revision == it.pendingPlan.seq) {
-				if _, err := finalizeProposal(it, it.pendingPlan, "send_back", ev.Seq, ev.At); err != nil {
+				idx, err := finalizeProposal(it, it.pendingPlan, "send_back", ev.Seq, ev.At)
+				if err != nil {
 					return nil, err
 				}
+				records[idx].hasDeclineReasonSlot = true
+				records[idx].statedReason = p.Reason
 				it.pendingPlan = nil
 			}
 			if reason := trimBlank(p.Reason); reason != "" {
@@ -3196,9 +3235,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			closeRun(it.activePlanRunID, runs)
 			it.activePlanRunID = ""
 			if it.pendingAmend != nil && (p.Revision == 0 || p.Revision == it.pendingAmend.seq) {
-				if _, err := finalizeProposal(it, it.pendingAmend, "send_back", ev.Seq, ev.At); err != nil {
+				idx, err := finalizeProposal(it, it.pendingAmend, "send_back", ev.Seq, ev.At)
+				if err != nil {
 					return nil, err
 				}
+				records[idx].hasDeclineReasonSlot = true
+				records[idx].statedReason = p.Reason
 				it.pendingAmend = nil
 			}
 			if reason := trimBlank(p.Reason); reason != "" {
