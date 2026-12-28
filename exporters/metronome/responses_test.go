@@ -390,3 +390,171 @@ func TestWithoutAResponsesPathNothingIsWrittenOrReported(t *testing.T) {
 		t.Errorf("summary mentions responses: %s", encoded)
 	}
 }
+
+func (l *eventLog) approvePlan(at string, extra map[string]any) {
+	l.add("plan_approved", at, map[string]any{"item_id": "I1", "revision": 3, "confirmed_tier": 3, "slice_ids": []string{"I1.1"}})
+	l.resolve(at, "F1", "approved", extra)
+}
+
+func (l *eventLog) resolve(at, flag, answer string, extra map[string]any) {
+	data := map[string]any{"flag_id": flag, "owner": planOwner, "answer": answer, "resolution": "answered"}
+	for key, value := range extra {
+		data[key] = value
+	}
+	l.add("flag_resolved", at, data)
+}
+
+func recorded(recommendation, response string) map[string]any {
+	return map[string]any{
+		"recommendation": recommendation, "recommendation_shown": true,
+		"recommendation_response": response, "recommendation_response_reason": "Matches what I would do.",
+	}
+}
+
+func responseOf(written writtenResponses, runID string) string {
+	for _, row := range written.Responses {
+		if row.RecommendationID != runID {
+			continue
+		}
+		if row.Response == nil || row.RespondedAt == nil {
+			return ""
+		}
+		return *row.Response + " " + *row.RespondedAt
+	}
+	return "no row"
+}
+
+func TestARecordedResponseIsCarriedForARecommendationShownToItsOwner(t *testing.T) {
+	l := askedPlanAndQuestion(t)
+	asks := openAsks(t, l.events, metronome.Options{})
+	l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], "run-64879f7d6b960a01909762d9"))
+	l.recommend("2026-05-01T10:00:01Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
+	l.display("2026-05-01T10:05:00Z", "F1.r1", "F1", "inbox", planOwner)
+	l.display("2026-05-01T10:06:00Z", "F2.r1", "F2", "board", otherViewer)
+	l.approvePlan("2026-05-01T11:00:00Z", recorded("F1.r1", "accepted_unchanged"))
+	l.resolve("2026-05-01T11:30:00Z", "F2", "Yes, five minutes.", recorded("F2.r1", "edited"))
+
+	written, summary, raw := exportResponses(t, l.events, metronome.Options{}, false)
+
+	if got := responseOf(written, "run-64879f7d6b960a01909762d9"); got != "accepted_unchanged 2026-05-01T11:00:00Z" {
+		t.Errorf("plan row response is %q, want the recorded response at the resolution time", got)
+	}
+	if got := responseOf(written, "run-1f5087db919ced5c123c7f50"); got != "" {
+		t.Errorf("question row response is %q; its owner was never shown the recommendation", got)
+	}
+	if want := (metronome.ResponsesSummary{Written: 2, DisplaysToOthers: 1, Responded: 1, ResponsesWithoutDisplay: 1}); *summary != want {
+		t.Errorf("summary %+v, want %+v", *summary, want)
+	}
+	if strings.Contains(raw, "Matches what I would do") {
+		t.Errorf("file holds the stated reason:\n%s", raw)
+	}
+
+	host, err := report.ParseResponses([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts, err := host.Summarize(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.AcceptedUnchanged != 1 || counts.Shown != 1 || counts.Unanswered != 0 {
+		t.Errorf("report counts %+v, want one shown recommendation accepted unchanged", *counts)
+	}
+}
+
+func TestEachRecordedResponseValueIsCarriedAndAnyOtherIsCounted(t *testing.T) {
+	for value, carried := range map[string]bool{"accepted_unchanged": true, "edited": true, "rejected": true, "approved": false} {
+		t.Run(value, func(t *testing.T) {
+			l := askedPlanAndQuestion(t)
+			asks := openAsks(t, l.events, metronome.Options{})
+			l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
+			l.display("2026-05-01T10:05:00Z", "F2.r1", "F2", "inbox", planOwner)
+			l.resolve("2026-05-01T11:30:00Z", "F2", "Yes, five minutes.", recorded("F2.r1", value))
+
+			written, summary, _ := exportResponses(t, l.events, metronome.Options{}, false)
+
+			want, wantSummary := "", metronome.ResponsesSummary{Written: 1, ResponsesUnrecognized: 1}
+			if carried {
+				want, wantSummary = value+" 2026-05-01T11:30:00Z", metronome.ResponsesSummary{Written: 1, Responded: 1}
+			}
+			if got := responseOf(written, "run-1f5087db919ced5c123c7f50"); got != want {
+				t.Errorf("response is %q, want %q", got, want)
+			}
+			if *summary != wantSummary {
+				t.Errorf("summary %+v, want %+v", *summary, wantSummary)
+			}
+		})
+	}
+}
+
+func TestAResponseThatCannotBePlacedIsCountedAndLeftOut(t *testing.T) {
+	l := askedPlanAndQuestion(t)
+	asks := openAsks(t, l.events, metronome.Options{})
+	l.recommend("2026-05-01T10:00:00Z", "F1.r1", "F1", integrityFor(t, asks["F1"], "run-a7937b64b8caa58f03721bb6"))
+	l.display("2026-05-01T10:01:00Z", "F1.r1", "F1", "inbox", planOwner)
+	l.recommend("2026-05-01T10:02:00Z", "F1.r2", "F1", integrityFor(t, asks["F1"], "run-16367aacb67a4a017c8da8ab"))
+	l.display("2026-05-01T10:03:00Z", "F1.r2", "F1", "inbox", planOwner)
+	l.recommend("2026-05-01T10:04:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
+	l.approvePlan("2026-05-01T11:00:00Z", recorded("F1.r1", "accepted_unchanged"))
+	l.resolve("2026-05-01T11:30:00Z", "F2", "Yes, five minutes.", recorded("F1.r2", "rejected"))
+	l.display("2026-05-01T12:00:00Z", "F2.r1", "F2", "inbox", planOwner)
+
+	written, summary, _ := exportResponses(t, l.events, metronome.Options{}, false)
+
+	for _, row := range written.Responses {
+		if row.Response != nil || row.RespondedAt != nil {
+			t.Errorf("row %s carries a response: a replaced recommendation and one from another ask take none", row.RecommendationID)
+		}
+	}
+	if want := (metronome.ResponsesSummary{Written: 3, ResponsesUnplaced: 2}); *summary != want {
+		t.Errorf("summary %+v, want %+v", *summary, want)
+	}
+}
+
+func TestAResponseRecordedBeforeTheOwnerWasShownIsNotCarried(t *testing.T) {
+	l := askedPlanAndQuestion(t)
+	asks := openAsks(t, l.events, metronome.Options{})
+	l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
+	l.resolve("2026-05-01T11:30:00Z", "F2", "Yes, five minutes.", recorded("F2.r1", "accepted_unchanged"))
+	l.display("2026-05-01T12:00:00Z", "F2.r1", "F2", "inbox", planOwner)
+
+	written, summary, _ := exportResponses(t, l.events, metronome.Options{}, false)
+
+	if got := responseOf(written, "run-1f5087db919ced5c123c7f50"); got != "" {
+		t.Errorf("response is %q; the only display to the owner came after the decision", got)
+	}
+	if want := (metronome.ResponsesSummary{Written: 1, ResponsesWithoutDisplay: 1}); *summary != want {
+		t.Errorf("summary %+v, want %+v", *summary, want)
+	}
+}
+
+func TestARecordedResponseChangesNoCaseOrDecision(t *testing.T) {
+	export := func(extra map[string]any) map[string]string {
+		l := askedPlanAndQuestion(t)
+		l.resolve("2026-05-01T11:30:00Z", "F2", "Yes, five minutes.", extra)
+		dir := t.TempDir()
+		opts := metronome.Options{Key: []byte("0123456789abcdef0123456789abcdef")}
+		if _, err := metronome.ExportEvents(l.events, opts, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json")); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]string{}
+		err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			files[strings.TrimPrefix(path, dir)] = string(data)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return files
+	}
+
+	without, with := export(nil), export(recorded("F2.r1", "rejected"))
+
+	if len(without) < 2 || fmt.Sprint(without) != fmt.Sprint(with) {
+		t.Errorf("the recorded response changed the cases or decisions:\nwithout %v\nwith %v", without, with)
+	}
+}

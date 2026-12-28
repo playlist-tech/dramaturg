@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,8 @@ const (
 
 var generatedRunID = regexp.MustCompile(`^run-[0-9a-f]{24,64}$`)
 
+var recordedResponses = []string{"accepted_unchanged", "edited", "rejected"}
+
 type ResponsesSummary struct {
 	Written          int `json:"written"`
 	Abstained        int `json:"abstained,omitempty"`
@@ -32,6 +35,11 @@ type ResponsesSummary struct {
 	RepeatedRunID    int `json:"repeated_run_id,omitempty"`
 	DisplaysToOthers int `json:"displays_to_others,omitempty"`
 	DisplaysUnplaced int `json:"displays_unplaced,omitempty"`
+
+	Responded               int `json:"responded,omitempty"`
+	ResponsesUnrecognized   int `json:"responses_unrecognized,omitempty"`
+	ResponsesUnplaced       int `json:"responses_unplaced,omitempty"`
+	ResponsesWithoutDisplay int `json:"responses_without_display,omitempty"`
 }
 
 type responseRow struct {
@@ -41,6 +49,8 @@ type responseRow struct {
 	RecommendationID string `json:"recommendation_id"`
 	State            string `json:"state"`
 	ShownAt          string `json:"shown_at,omitempty"`
+	Response         string `json:"response,omitempty"`
+	RespondedAt      string `json:"responded_at,omitempty"`
 }
 
 type responsesFile struct {
@@ -99,6 +109,8 @@ type attachedRecommendation struct {
 	integrity        string
 	shownAt          time.Time
 	displaysToOthers int
+	response         string
+	respondedAt      time.Time
 }
 
 func buildResponses(events []Event, outcome *replayOutcome, workstream string, redact bool, dig digester) ([]byte, ResponsesSummary, error) {
@@ -151,6 +163,24 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			case rec.shownAt.IsZero() || ev.At.Before(rec.shownAt):
 				rec.shownAt = ev.At
 			}
+		case "flag_resolved":
+			var p struct {
+				FlagID         string `json:"flag_id"`
+				Recommendation string `json:"recommendation"`
+				Response       string `json:"recommendation_response"`
+			}
+			if err := json.Unmarshal(ev.Data, &p); err != nil {
+				return nil, ResponsesSummary{}, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			if p.Response == "" {
+				continue
+			}
+			rec := byID[p.Recommendation]
+			if rec == nil || rec.flagID != p.FlagID {
+				summary.ResponsesUnplaced++
+				continue
+			}
+			rec.response, rec.respondedAt = p.Response, ev.At
 		}
 	}
 
@@ -193,6 +223,19 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 				if i == len(recs)-1 {
 					row.State = ask.state
 				}
+				if rec.response != "" {
+					switch {
+					case !slices.Contains(recordedResponses, rec.response):
+						summary.ResponsesUnrecognized++
+					case row.State != responseDecided:
+						summary.ResponsesUnplaced++
+					case rec.shownAt.IsZero() || rec.shownAt.After(rec.respondedAt):
+						summary.ResponsesWithoutDisplay++
+					default:
+						row.Response = rec.response
+						row.RespondedAt = rec.respondedAt.UTC().Format(time.RFC3339Nano)
+					}
+				}
 				if earlier, repeated := rowOfRun[doc.RunID]; repeated {
 					summary.RepeatedRunID++
 					kept[earlier].RecommendationID = ""
@@ -202,9 +245,13 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			}
 		}
 		for _, row := range kept {
-			if row.RecommendationID != "" {
-				rows = append(rows, row)
+			if row.RecommendationID == "" {
+				continue
 			}
+			if row.Response != "" {
+				summary.Responded++
+			}
+			rows = append(rows, row)
 		}
 	}
 	summary.Written = len(rows)
