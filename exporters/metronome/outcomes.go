@@ -20,6 +20,7 @@ type OutcomesSummary struct {
 	Written         int    `json:"written"`
 	Signals         int    `json:"signals,omitempty"`
 	Unlinked        int    `json:"unlinked,omitempty"`
+	Unsettled       int    `json:"unsettled,omitempty"`
 	TimestampSkew   int    `json:"timestamp_skew,omitempty"`
 }
 
@@ -102,6 +103,16 @@ func checkOutcomesOutput(opts Options, casesDir, primary string, otherOutputs ..
 	return checkOptionalOutput("outcomes", opts.OutcomesPath, casesDir, primary, otherOutputs...)
 }
 
+func validateContiguousOutcomeHistory(ordered []Event) error {
+	for i, ev := range ordered {
+		wantSeq := int64(i + 1)
+		if ev.Seq != wantSeq {
+			return fmt.Errorf("outcomes export requires contiguous event sequences starting at seq 1: expected seq %d, got seq %d", wantSeq, ev.Seq)
+		}
+	}
+	return nil
+}
+
 func resolveOutcomesCutoff(ordered []Event, selected []exportedRecord, rawCutoff string) (string, error) {
 	var maxAt time.Time
 	hasMax := false
@@ -152,6 +163,10 @@ func buildOutcomes(ordered []Event, selected []exportedRecord, opts Options) ([]
 	for _, rec := range selected {
 		if trimBlank(rec.itemID) == "" {
 			summary.Unlinked++
+			continue
+		}
+		if len(rec.outcomeSignals) == 0 && (rec.decision.Outcome == "" || rec.decision.Outcome == "unknown") {
+			summary.Unsettled++
 			continue
 		}
 		decAt := rec.decision.DecidedAt.UTC()
@@ -225,6 +240,9 @@ func prepareOutcomes(ordered []Event, selected []exportedRecord, opts Options, c
 		return nil, nil, nil
 	}
 	if err := checkOutcomesOutput(opts, casesDir, primary, otherOutputs...); err != nil {
+		return nil, nil, err
+	}
+	if err := validateContiguousOutcomeHistory(ordered); err != nil {
 		return nil, nil, err
 	}
 	data, summary, err := buildOutcomes(ordered, selected, opts)

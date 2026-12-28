@@ -1291,6 +1291,12 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if err := checkOutcomesOutput(opts, casesDir, decisionsPath, opts.ResponsesPath, opts.ReasonsPath); err != nil {
 		return Summary{}, err
 	}
+	collectOutcomes := trimBlank(opts.OutcomesPath) != ""
+	if collectOutcomes {
+		if err := validateContiguousOutcomeHistory(ordered); err != nil {
+			return Summary{}, err
+		}
+	}
 	var dig digester
 	if opts.AdvisorOwnerIDs {
 		dig = advisorSlugger()
@@ -1306,7 +1312,7 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 	if fetcher != nil {
 		chScope = fetcher.scope
 	}
-	records, err := replayHistory(ordered, opts.Redact, opts.RelatedItems, chScope, dig)
+	records, err := replayHistory(ordered, opts.Redact, opts.RelatedItems, collectOutcomes, chScope, dig)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -1981,8 +1987,8 @@ type replayOutcome struct {
 	closed   []closedAsk
 }
 
-func replayHistory(events []Event, redact, includeRelated bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
-	outcome, err := replayHistoryWithPending(events, redact, includeRelated, chScope, dig)
+func replayHistory(events []Event, redact, includeRelated, collectOutcomes bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
+	outcome, err := replayHistoryFull(events, redact, includeRelated, collectOutcomes, chScope, dig)
 	if err != nil {
 		return nil, err
 	}
@@ -1990,6 +1996,16 @@ func replayHistory(events []Event, redact, includeRelated bool, chScope codeHost
 }
 
 func replayHistoryWithPending(events []Event, redact, includeRelated bool, chScope codeHostScope, dig digester) (*replayOutcome, error) {
+	return replayHistoryFull(events, redact, includeRelated, false, chScope, dig)
+}
+
+type trackedItemPR struct {
+	itemID string
+	repo   string
+	number int
+}
+
+func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes bool, chScope codeHostScope, dig digester) (*replayOutcome, error) {
 	collectCodeHost := chScope.enabled()
 	workstreams := map[string]*workstreamState{}
 	items := map[string]*itemState{}
@@ -2002,9 +2018,27 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 	autoNoticeFlags := map[string]bool{}
 	resolvedAskIdx := map[string]int{}
 	repoRenames := map[string]string{}
+	var trackedPRs []trackedItemPR
 	var records []exportedRecord
 	var closedAsks []closedAsk
 	var currentSeq int64
+
+	recordTrackedPR := func(itemID, rawRepo string, number int) {
+		if !collectOutcomes {
+			return
+		}
+		id := trimBlank(itemID)
+		repo := canonicalRepoKey(rawRepo)
+		if id == "" || repo == "" || number <= 0 {
+			return
+		}
+		for _, existing := range trackedPRs {
+			if existing.itemID == id && existing.repo == repo && existing.number == number {
+				return
+			}
+		}
+		trackedPRs = append(trackedPRs, trackedItemPR{itemID: id, repo: repo, number: number})
+	}
 
 	touchItem := func(it *itemState) {
 		if it != nil && currentSeq > it.lastSeq {
@@ -2093,6 +2127,28 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		return it.release
 	}
 
+	recordItemOutcomeSignal := func(itemID string, afterSeq int64, at time.Time, excludeFlagID, kind string) {
+		if !collectOutcomes {
+			return
+		}
+		it := items[itemID]
+		if it == nil {
+			return
+		}
+		for _, idx := range it.decisionIndices {
+			if records[idx].decidedSeq >= afterSeq {
+				continue
+			}
+			if excludeFlagID != "" && records[idx].rawFlagID == excludeFlagID {
+				continue
+			}
+			records[idx].outcomeSignals = append(records[idx].outcomeSignals, recordedOutcomeSignal{
+				kind: kind,
+				at:   at,
+			})
+		}
+	}
+
 	markItemOutcome := func(itemID string, afterSeq int64, at time.Time, excludeFlagID, outcome string, onlyIfUnknown bool) {
 		it := items[itemID]
 		if it == nil {
@@ -2105,7 +2161,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			if excludeFlagID != "" && records[idx].rawFlagID == excludeFlagID {
 				continue
 			}
-			if !onlyIfUnknown {
+			if collectOutcomes && !onlyIfUnknown {
 				records[idx].outcomeSignals = append(records[idx].outcomeSignals, recordedOutcomeSignal{
 					kind: outcome,
 					at:   at,
@@ -2815,6 +2871,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if trimBlank(p.ItemID) != "" {
 				it := ensureItem(p.ItemID)
+				recordTrackedPR(p.ItemID, p.Repo, p.Number)
 				touchItem(it)
 				ws := trimBlank(p.Workstream)
 				if ws == "" {
@@ -3124,10 +3181,12 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			touchItem(it)
 			if it.lastApprovedPlanIdx >= 0 {
 				records[it.lastApprovedPlanIdx].decision.Outcome = "reopened"
-				records[it.lastApprovedPlanIdx].outcomeSignals = append(records[it.lastApprovedPlanIdx].outcomeSignals, recordedOutcomeSignal{
-					kind: "reopened",
-					at:   ev.At,
-				})
+				if collectOutcomes {
+					records[it.lastApprovedPlanIdx].outcomeSignals = append(records[it.lastApprovedPlanIdx].outcomeSignals, recordedOutcomeSignal{
+						kind: "reopened",
+						at:   ev.At,
+					})
+				}
 				it.lastApprovedPlanIdx = -1
 			}
 			for _, sid := range it.sliceIDs {
@@ -3485,6 +3544,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			}
 			if err := json.Unmarshal(ev.Data, &p); err == nil && trimBlank(p.SliceID) != "" {
 				sl := ensureSlice(p.SliceID, "")
+				recordTrackedPR(sl.itemID, p.Repo, p.Number)
 				touchSliceItem(sl)
 				closeRun(sl.lastRunID, runs)
 				sl.status = "pr_open"
@@ -4222,25 +4282,38 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		case "pr_reopened":
 			var p struct {
 				SliceID string `json:"slice_id"`
+				PR      string `json:"pr"`
 			}
-			if err := json.Unmarshal(ev.Data, &p); err == nil && p.SliceID != "" {
-				if sl := slicesByID[p.SliceID]; sl != nil {
-					sl.status = "pr_open"
-					ensureSliceReview(sl, ev.Seq).status = "reopened"
-					if it := items[sl.itemID]; it != nil {
-						touchItem(it)
-						it.done = false
-						closeRun(it.lastRunID, runs)
-						if it.deploy != nil {
-							it.deploy.started = false
+			if err := json.Unmarshal(ev.Data, &p); err == nil {
+				if p.SliceID != "" {
+					if sl := slicesByID[p.SliceID]; sl != nil {
+						sl.status = "pr_open"
+						ensureSliceReview(sl, ev.Seq).status = "reopened"
+						if it := items[sl.itemID]; it != nil {
+							touchItem(it)
+							it.done = false
+							closeRun(it.lastRunID, runs)
+							if it.deploy != nil {
+								it.deploy.started = false
+							}
+							if it.release != nil {
+								it.release.awaiting = false
+							}
 						}
-						if it.release != nil {
-							it.release.awaiting = false
+						markItemOutcome(sl.itemID, ev.Seq, ev.At, "", "reopened", false)
+					} else if prefix, _, ok := strings.Cut(p.SliceID, "."); ok {
+						markItemOutcome(prefix, ev.Seq, ev.At, "", "reopened", false)
+					}
+				} else if collectOutcomes && trimBlank(p.PR) != "" {
+					if reopenedKey := canonicalPRKey(p.PR, "", nil); reopenedKey != "" {
+						seenItems := map[string]bool{}
+						for _, tr := range trackedPRs {
+							if fmt.Sprintf("%s#%d", tr.repo, tr.number) == reopenedKey && !seenItems[tr.itemID] {
+								seenItems[tr.itemID] = true
+								recordItemOutcomeSignal(tr.itemID, ev.Seq, ev.At, "", "reopened")
+							}
 						}
 					}
-					markItemOutcome(sl.itemID, ev.Seq, ev.At, "", "reopened", false)
-				} else if prefix, _, ok := strings.Cut(p.SliceID, "."); ok {
-					markItemOutcome(prefix, ev.Seq, ev.At, "", "reopened", false)
 				}
 			}
 
@@ -4398,6 +4471,11 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 						}
 					}
 					repoRenames[from] = to
+					for i := range trackedPRs {
+						if trackedPRs[i].repo == from {
+							trackedPRs[i].repo = to
+						}
+					}
 				}
 			}
 		}

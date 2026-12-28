@@ -86,7 +86,10 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 	l.add("plan_approved", "2026-05-02T09:00:00Z", map[string]any{
 		"item_id": "I_REVERT", "revision": 19, "confirmed_tier": 2, "slice_ids": []string{"I_REVERT.1"},
 	})
-	l.add("pr_reopened", "2026-05-02T10:00:00Z", map[string]any{"slice_id": "I_REVERT.1"})
+	l.add("pr_opened", "2026-05-02T09:30:00Z", map[string]any{
+		"slice_id": "I_REVERT.1", "repo": "acme/service", "number": 41, "head_sha": "abcdef1",
+	})
+	l.add("pr_reopened", "2026-05-02T10:00:00Z", map[string]any{"pr": "acme/service#41"})
 	l.add("flag_raised", "2026-05-02T10:50:00Z", map[string]any{
 		"flag_id": "F_REV", "subject": map[string]any{"kind": "item", "id": "I_REVERT"},
 		"ask": "decide", "question": "Revert broken deploy?", "owner": planOwner,
@@ -97,6 +100,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 	l.add("deploy_revert", "2026-05-02T11:05:00Z", map[string]any{
 		"item_id": "I_REVERT", "flag_id": "F_REV",
 	})
+	l.add("item_done", "2026-05-02T11:20:00Z", map[string]any{"item_id": "I_REVERT"})
 
 	l.add("item_added", "2026-05-02T11:30:00Z", map[string]any{
 		"workstream": "acme", "item_id": "I_FIX", "title": "Fix-forward item", "owner": planOwner, "predicted_tier": 2,
@@ -106,7 +110,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 		"slices": []map[string]any{{"title": "Fix slice", "repo": "acme/service"}},
 	})
 	l.add("plan_approved", "2026-05-02T11:50:00Z", map[string]any{
-		"item_id": "I_FIX", "revision": 26, "confirmed_tier": 2, "slice_ids": []string{"I_FIX.1"},
+		"item_id": "I_FIX", "revision": 28, "confirmed_tier": 2, "slice_ids": []string{"I_FIX.1"},
 	})
 	l.add("flag_raised", "2026-05-02T12:10:00Z", map[string]any{
 		"flag_id": "F_DFF", "subject": map[string]any{"kind": "item", "id": "I_FIX"},
@@ -128,6 +132,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 	l.add("release_fix_forward", "2026-05-02T13:25:00Z", map[string]any{
 		"item_id": "I_FIX", "flag_id": "F_RFF",
 	})
+	l.add("release_done", "2026-05-02T14:00:00Z", map[string]any{"item_id": "I_FIX"})
 
 	l.add("pr_reopened", "2026-05-03T09:00:00Z", map[string]any{"slice_id": "I_LATE.1"})
 
@@ -139,7 +144,7 @@ func outcomesCohortFixture(t *testing.T) []metronome.Event {
 		"slices": []map[string]any{{"title": "Recent slice", "repo": "acme/service"}},
 	})
 	l.add("plan_approved", "2026-05-05T06:00:00Z", map[string]any{
-		"item_id": "I_PENDING", "revision": 36, "confirmed_tier": 2, "slice_ids": []string{"I_PENDING.1"},
+		"item_id": "I_PENDING", "revision": 39, "confirmed_tier": 2, "slice_ids": []string{"I_PENDING.1"},
 	})
 	l.add("item_done", "2026-05-05T12:00:00Z", map[string]any{"item_id": "I_PENDING"})
 	return l.events
@@ -168,9 +173,10 @@ func TestOutcomesExportClassifiesSignalsHorizonsAndUnlinkedDecisionsAndJoinsRepo
 			wantSummary := metronome.OutcomesSummary{
 				ObservedThrough: "2026-05-05T12:00:00Z",
 				Horizon:         "24h",
-				Written:         10,
+				Written:         9,
 				Signals:         7,
 				Unlinked:        1,
+				Unsettled:       1,
 			}
 			if summary.Outcomes == nil || *summary.Outcomes != wantSummary {
 				t.Fatalf("outcomes summary = %+v, want %+v", summary.Outcomes, wantSummary)
@@ -218,13 +224,16 @@ func TestOutcomesExportClassifiesSignalsHorizonsAndUnlinkedDecisionsAndJoinsRepo
 				if _, present := byRev["ask-F_WS@seq-5"]; present {
 					t.Errorf("workstream-subject ask should be omitted as unlinked, got %v", byRev)
 				}
-				if byRev["plan-I_WITHDRAWN@seq-13"] != 0 || byRev["plan-I_WITHDRAWN@seq-15"] != 1 {
-					t.Errorf("plan_sent_back should attach only to last approved plan: %v", byRev)
+				if _, present := byRev["plan-I_WITHDRAWN@seq-13"]; present {
+					t.Errorf("unfinished zero-signal decline on I_WITHDRAWN should be omitted as unsettled, got %v", byRev)
 				}
-				if byRev["plan-I_REVERT@seq-19"] != 2 || byRev["ask-F_REV@seq-22"] != 0 {
-					t.Errorf("deploy_revert should attach to prior item plan but exclude F_REV itself: %v", byRev)
+				if byRev["plan-I_WITHDRAWN@seq-15"] != 1 {
+					t.Errorf("plan_sent_back should attach to last approved plan: %v", byRev)
 				}
-				if byRev["plan-I_FIX@seq-26"] != 2 || byRev["ask-F_DFF@seq-28"] != 1 || byRev["ask-F_RFF@seq-31"] != 0 {
+				if byRev["plan-I_REVERT@seq-19"] != 2 || byRev["ask-F_REV@seq-23"] != 0 {
+					t.Errorf("pr_reopened {pr} and deploy_revert should attach to prior item plan while excluding F_REV: %v", byRev)
+				}
+				if byRev["plan-I_FIX@seq-28"] != 2 || byRev["ask-F_DFF@seq-30"] != 1 || byRev["ask-F_RFF@seq-33"] != 0 {
 					t.Errorf("fix_forward signal exclusions mismatch: %v", byRev)
 				}
 				if byRev["plan-I_LATE@seq-3"] != 1 {
@@ -271,7 +280,7 @@ func TestOutcomesExportClassifiesSignalsHorizonsAndUnlinkedDecisionsAndJoinsRepo
 			if err != nil {
 				t.Fatalf("Summarize failed: %v", err)
 			}
-			wantAll := report.OutcomeCounts{Decisions: 11, Adverse: 4, Clean: 5, Pending: 1, Unknown: 1}
+			wantAll := report.OutcomeCounts{Decisions: 11, Adverse: 4, Clean: 4, Pending: 1, Unknown: 2}
 			if followUp.OutsideCohort != 0 || followUp.All != wantAll {
 				t.Fatalf("OutsideCohort=%d All=%+v, want 0 and %+v", followUp.OutsideCohort, followUp.All, wantAll)
 			}
@@ -404,6 +413,7 @@ func TestOutcomesExportHTTPDefaultsObservedThroughToMaxOfFetchCompletionAndLates
 			{"seq": 2, "id": "E2", "type": "item_added", "at": at, "data": map[string]any{"workstream": "acme", "item_id": "I1", "title": "Item", "owner": planOwner}},
 			{"seq": 3, "id": "E3", "type": "plan_proposed", "at": at, "data": map[string]any{"item_id": "I1", "run_id": "R1", "approver": planOwner, "slices": []map[string]any{{"title": "Slice 1", "repo": "acme/service"}}}},
 			{"seq": 4, "id": "E4", "type": "plan_approved", "at": at, "data": map[string]any{"item_id": "I1", "revision": 3, "confirmed_tier": 1, "slice_ids": []string{"I1.1"}}},
+			{"seq": 5, "id": "E5", "type": "item_done", "at": at, "data": map[string]any{"item_id": "I1"}},
 		}
 		return inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -568,4 +578,136 @@ func TestOutcomesExportRefusesInvalidFlagsCutoffsClockSkewAndOverlappingPaths(t 
 			}
 		})
 	}
+}
+
+func TestOutcomesExportLinksHostPRReopenedAndRejectsSequenceGaps(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		adopted   bool
+		renamed   bool
+		otherRepo bool
+		settled   bool
+		wantWrite int
+		wantSig   int
+		wantUnset int
+	}{
+		{name: "pr_opened + pr_reopened {pr}", wantWrite: 1, wantSig: 1},
+		{name: "pr_adopted + pr_reopened {pr}", adopted: true, wantWrite: 1, wantSig: 1},
+		{name: "repo_renamed + pr_reopened {pr}", renamed: true, wantWrite: 1, wantSig: 1},
+		{name: "unrelated repo same PR number unsettled", otherRepo: true, wantUnset: 1},
+		{name: "unrelated repo same PR number settled", otherRepo: true, settled: true, wantWrite: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &eventLog{t: t}
+			l.add("workstream_created", "2026-05-01T09:01:00Z", map[string]any{"workstream": "acme"})
+			l.add("item_added", "2026-05-01T09:02:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "title": "Check health", "owner": planOwner})
+			l.add("plan_proposed", "2026-05-01T09:03:00Z", map[string]any{
+				"item_id": "I1", "run_id": "R1", "approver": planOwner,
+				"slices": []map[string]any{{"title": "Check health", "repo": "acme/demo"}},
+			})
+			l.add("plan_approved", "2026-05-01T09:04:00Z", map[string]any{"item_id": "I1", "revision": 3, "confirmed_tier": 2, "slice_ids": []string{"I1.1"}})
+			if tc.adopted {
+				l.add("pr_adopted", "2026-05-01T09:05:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "slice_id": "I1.1", "repo": "acme/demo", "number": 17})
+			} else {
+				l.add("pr_opened", "2026-05-01T09:05:00Z", map[string]any{"slice_id": "I1.1", "repo": "acme/demo", "number": 17, "head_sha": "abcdef"})
+			}
+			prRef := "acme/demo#17"
+			if tc.otherRepo {
+				prRef = "other/demo#17"
+			}
+			if tc.renamed {
+				l.add("repo_renamed", "2026-05-01T09:06:00Z", map[string]any{"from": "acme/demo", "to": "acme/renamed"})
+				prRef = "acme/renamed#17"
+			}
+			l.add("pr_reopened", "2026-05-01T09:07:00Z", map[string]any{"pr": prRef})
+			if tc.settled {
+				l.add("item_done", "2026-05-01T09:08:00Z", map[string]any{"item_id": "I1"})
+			}
+
+			baseDir := t.TempDir()
+			if _, err := metronome.ExportEvents(l.events, metronome.Options{Key: []byte("k")}, filepath.Join(baseDir, "cases"), filepath.Join(baseDir, "decisions.json")); err != nil {
+				t.Fatal(err)
+			}
+			outDir := t.TempDir()
+			outcomesPath := filepath.Join(outDir, "outcomes.json")
+			summary, err := metronome.ExportEvents(l.events, metronome.Options{
+				Key: []byte("k"), OutcomesPath: outcomesPath, OutcomesHorizon: "24h", ObservedThrough: "2026-05-07T00:00:00Z",
+			}, filepath.Join(outDir, "cases"), filepath.Join(outDir, "decisions.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if summary.Outcomes == nil || summary.Outcomes.Written != tc.wantWrite || summary.Outcomes.Signals != tc.wantSig || summary.Outcomes.Unsettled != tc.wantUnset {
+				t.Fatalf("summary.Outcomes = %+v, want Written=%d Signals=%d Unsettled=%d", summary.Outcomes, tc.wantWrite, tc.wantSig, tc.wantUnset)
+			}
+			baseDec, _ := os.ReadFile(filepath.Join(baseDir, "decisions.json"))
+			outDec, _ := os.ReadFile(filepath.Join(outDir, "decisions.json"))
+			if string(baseDec) != string(outDec) || (!tc.settled && !strings.Contains(string(outDec), `"outcome": "unknown"`)) {
+				t.Fatalf("default decisions.json changed:\nbase=%s\nout=%s", baseDec, outDec)
+			}
+			baseCase, _ := os.ReadFile(filepath.Join(baseDir, "cases", "plan-I1-seq-3.case.json"))
+			outCase, _ := os.ReadFile(filepath.Join(outDir, "cases", "plan-I1-seq-3.case.json"))
+			if string(baseCase) != string(outCase) {
+				t.Fatalf("case bytes differed")
+			}
+		})
+	}
+
+	t.Run("sequence gap refused for outcomes-out but allowed for ordinary export and out-of-order contiguous", func(t *testing.T) {
+		l := &eventLog{t: t}
+		l.add("workstream_created", "2026-05-01T09:01:00Z", map[string]any{"workstream": "acme"})
+		l.add("item_added", "2026-05-01T09:02:00Z", map[string]any{"workstream": "acme", "item_id": "I1", "title": "Check health", "owner": planOwner})
+		l.add("plan_proposed", "2026-05-01T09:03:00Z", map[string]any{
+			"item_id": "I1", "run_id": "R1", "approver": planOwner,
+			"slices": []map[string]any{{"title": "Check health", "repo": "acme/demo"}},
+		})
+		l.add("plan_approved", "2026-05-01T09:04:00Z", map[string]any{"item_id": "I1", "revision": 3, "confirmed_tier": 2, "slice_ids": []string{"I1.1"}})
+		l.add("deploy_revert", "2026-05-01T09:05:00Z", map[string]any{"item_id": "I1", "flag_id": "F4"})
+		l.add("item_done", "2026-05-04T00:00:00Z", map[string]any{"item_id": "I1"})
+
+		gapped := append([]metronome.Event{}, l.events[:4]...)
+		gapped = append(gapped, l.events[5])
+
+		gapDir := t.TempDir()
+		if _, err := metronome.ExportEvents(gapped, metronome.Options{
+			OutcomesPath: filepath.Join(gapDir, "outcomes.json"), OutcomesHorizon: "24h",
+		}, filepath.Join(gapDir, "cases"), filepath.Join(gapDir, "decisions.json")); err == nil || !strings.Contains(err.Error(), "contiguous") {
+			t.Fatalf("expected contiguous sequence refusal on gapped events, got %v", err)
+		}
+		if entries, _ := os.ReadDir(gapDir); len(entries) != 0 {
+			t.Fatalf("files written before gap refusal: %v", entries)
+		}
+
+		httpGapDir := t.TempDir()
+		gapClient := inMemoryClient(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("after") != "" && r.URL.Query().Get("after") != "0" {
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(gapped)
+		})
+		if _, err := metronome.ExportHTTP(context.Background(), metronome.HTTPRequest{
+			BaseURL: "https://metronome.example.com", Token: "tok", Client: gapClient,
+			Options: metronome.Options{OutcomesPath: filepath.Join(httpGapDir, "outcomes.json"), OutcomesHorizon: "24h"},
+		}, filepath.Join(httpGapDir, "cases"), filepath.Join(httpGapDir, "decisions.json")); err == nil || !strings.Contains(err.Error(), "contiguous") {
+			t.Fatalf("expected uncached HTTP gap refusal, got %v", err)
+		}
+		if entries, _ := os.ReadDir(httpGapDir); len(entries) != 0 {
+			t.Fatalf("files written before HTTP gap refusal: %v", entries)
+		}
+
+		ordDir := t.TempDir()
+		if _, err := metronome.ExportEvents(gapped, metronome.Options{}, filepath.Join(ordDir, "cases"), filepath.Join(ordDir, "decisions.json")); err != nil {
+			t.Fatalf("ordinary export without --outcomes-out should allow sparse sequences: %v", err)
+		}
+
+		shuffled := []metronome.Event{l.events[2], l.events[0], l.events[5], l.events[3], l.events[1], l.events[4]}
+		shufDir := t.TempDir()
+		shufSum, err := metronome.ExportEvents(shuffled, metronome.Options{
+			OutcomesPath: filepath.Join(shufDir, "outcomes.json"), OutcomesHorizon: "24h",
+		}, filepath.Join(shufDir, "cases"), filepath.Join(shufDir, "decisions.json"))
+		if err != nil || shufSum.Outcomes == nil || shufSum.Outcomes.Written != 1 || shufSum.Outcomes.Signals != 1 {
+			t.Fatalf("out-of-order contiguous export: sum=%+v err=%v", shufSum.Outcomes, err)
+		}
+	})
 }
