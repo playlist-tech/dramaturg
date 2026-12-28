@@ -49,6 +49,19 @@ connect directly, refuse redirects and reject credentials or query strings in th
 Name the client, then give its executable and a model. Set and export `AGENT_CLI` to the
 executable name on your path or its absolute path. No key variable is needed.
 
+For a signed-in Antigravity CLI, set `AGENT_CLI` to `agy` or its absolute path and
+`MODEL_NAME` to an available model from `agy models`. Use a dedicated home directory.
+Antigravity CLI 1.6.4 has no switch to omit built-in tool declarations (such as
+`search_web` and subagents), turn off conversation saving under
+`~/.gemini/antigravity-cli/brain/`, or ignore user rules, hooks and plugins under
+`~/.gemini/config/` in `HOME`.
+
+```sh
+dramaturg assess --case "$case_file" --work-dir "$trial" \
+  --runner 'model-runner agent agy "$AGENT_CLI" "$MODEL_NAME"' \
+  --runner-env AGENT_CLI --runner-env MODEL_NAME
+```
+
 ```sh
 dramaturg assess --case "$case_file" --work-dir "$trial" \
   --runner 'model-runner agent claude "$AGENT_CLI" "$MODEL_NAME"' \
@@ -68,6 +81,7 @@ dramaturg assess --case "$case_file" --work-dir "$trial" \
 
 | Client | Checked with | What the runner asks of it |
 | --- | --- | --- |
+| `agy` | Antigravity CLI 1.6.4 | [A standalone `stream-json` turn](agent_agy.go) (`--no-server`, `--disable-slash-commands`, `--sandbox`) with session-only `--settings` in `strict` permission mode denying `command(*)`, `read_file(*)`, `write_file(*)`, `read_url(*)`, `execute_url(*)` and `mcp(*)`. Built-in tool declarations (including `search_web` and subagents), saved conversations and `~/.gemini/config/` user rules, hooks and plugins cannot be switched off; the runner rejects any turn that emits a tool or subagent step. |
 | `claude` | A client with the print-mode interface in [agent_claude.go](agent_claude.go) | `--print --output-format json`, an empty tool set, no external tool servers, no slash commands and no saved session. It reads the `result` string. |
 | `codex` | Codex CLI 0.180.0 | [An ephemeral, read-only turn](agent_codex.go) with shell, app, plugin, hook, subagent, image, search and update features disabled. Requests no tools and an empty MCP server list. The runner rejects tool events and requires one final answer and a completed turn. |
 
@@ -100,6 +114,7 @@ An explicit zero is preserved. No reported usage means no usage file.
 
 | Source | Input and output counts | Cost in USD |
 | --- | --- | --- |
+| Antigravity | Total input (`usage.input_tokens` plus `usage.cache_read_tokens`), `usage.output_tokens` (thinking tokens are already included) | Not reported by the checked client |
 | Chat | `usage.prompt_tokens`, `usage.completion_tokens` | `usage.cost_usd` |
 | Claude | Total input including cache reads and writes, `usage.output_tokens` | `total_cost_usd` or `usage.cost_usd` |
 | Codex | `usage.input_tokens` and `usage.output_tokens` from [the completed turn](https://developers.openai.com/codex/noninteractive/). Cached and reasoning tokens are already included. | Not reported by the checked client |

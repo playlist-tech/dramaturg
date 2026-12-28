@@ -27,6 +27,7 @@ var (
 )
 
 var agentClients = map[string]agentClient{
+	"agy":    agyClient,
 	"claude": claudeClient,
 	"codex":  codexClient,
 }
