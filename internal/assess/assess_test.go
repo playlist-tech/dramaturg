@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -140,18 +141,81 @@ func TestRunnerEnvironmentHoldsOnlyDocumentedVariables(t *testing.T) {
 		return value, ok
 	}
 
-	got := runnerEnv(lookup, []string{"ACME_MODEL_KEY", "ACME_UNSET"}, "", "/scratch")
+	got := runnerEnv(lookup, []string{"ACME_MODEL_KEY", "ACME_UNSET"}, "", "/scratch", 90*time.Second)
 	slices.Sort(got)
-	want := []string{"ACME_MODEL_KEY=key", "HOME=/home/acme", "PATH=/bin", "TMPDIR=/scratch"}
+	want := []string{"ACME_MODEL_KEY=key", "DRAMATURG_TIMEOUT_SECONDS=90", "HOME=/home/acme", "PATH=/bin", "TMPDIR=/scratch"}
 	if !slices.Equal(got, want) {
 		t.Errorf("environment %q, want %q", got, want)
 	}
 
-	withFiles := runnerEnv(lookup, nil, "/work", "/scratch")
+	withFiles := runnerEnv(lookup, nil, "/work", "/scratch", time.Minute)
 	for _, entry := range []string{CaseFileVariable + "=/work/case.json", AdviceFileVariable + "=/work/advice.json"} {
 		if !slices.Contains(withFiles, entry) {
 			t.Errorf("environment %q lacks %q", withFiles, entry)
 		}
+	}
+}
+
+func TestRunnerIsToldTheTimeLimitInWholeSecondsRoundedDown(t *testing.T) {
+	for limit, want := range map[time.Duration]string{
+		5 * time.Minute:         "300",
+		90*time.Second - 1:      "89",
+		1500 * time.Millisecond: "1",
+		900 * time.Millisecond:  "0",
+		-time.Second:            "0",
+	} {
+		got := runnerEnv(func(string) (string, bool) { return "", false }, nil, "", "/scratch", limit)
+		if !slices.Contains(got, TimeoutVariable+"="+want) {
+			t.Errorf("limit %s: environment %q lacks %s=%s", limit, got, TimeoutVariable, want)
+		}
+	}
+}
+
+func TestRunnerCannotBeGivenAnotherTimeLimitByName(t *testing.T) {
+	lookup := func(name string) (string, bool) { return "3600", name == TimeoutVariable }
+
+	got := runnerEnv(lookup, []string{TimeoutVariable}, "", "/scratch", 30*time.Second)
+
+	if !slices.Contains(got, TimeoutVariable+"=30") || slices.Contains(got, TimeoutVariable+"=3600") {
+		t.Errorf("environment %q", got)
+	}
+}
+
+func TestRunnerSeesTheNearerOfItsTimeoutAndTheCallersDeadline(t *testing.T) {
+	for name, tt := range map[string]struct {
+		timeout, callerLimit time.Duration
+		least, most          int
+	}{
+		"own timeout":       {timeout: 90 * time.Second, least: 90, most: 90},
+		"caller is nearer":  {timeout: 90 * time.Second, callerLimit: 40 * time.Second, least: 30, most: 39},
+		"caller is farther": {timeout: 20 * time.Second, callerLimit: 40 * time.Second, least: 20, most: 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			seen := filepath.Join(t.TempDir(), "seen")
+			req := request(t, fakeRunner(t, `cat >/dev/null
+printf '%s' "$`+TimeoutVariable+`" >'`+seen+`'
+cat '`+absExample(t, exampleAdvice)+`'`))
+			req.Timeout = tt.timeout
+			ctx := t.Context()
+			if tt.callerLimit > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.callerLimit)
+				defer cancel()
+			}
+
+			if _, err := Run(ctx, req); err != nil {
+				t.Fatal(err)
+			}
+
+			data, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := strconv.Atoi(string(data))
+			if err != nil || got < tt.least || got > tt.most {
+				t.Errorf("runner was told %q, want %d to %d seconds", data, tt.least, tt.most)
+			}
+		})
 	}
 }
 
@@ -176,7 +240,7 @@ func TestRunnerProcessDoesNotInheritUnnamedVariables(t *testing.T) {
 	if !strings.Contains(string(data), "ACME_MODEL_KEY=key") {
 		t.Error("runner did not see the variable it was given by name")
 	}
-	if strings.Contains(string(data), "DRAMATURG_") {
+	if strings.Contains(string(data), "_FILE=") {
 		t.Error("file variables were set without a work directory")
 	}
 }

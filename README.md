@@ -65,6 +65,9 @@ measure the results:
   unless you set it). On Unix, Dramaturg kills the process group at the deadline, on
   interruption or when the runner exits. Allow up to four extra seconds for shutdown,
   two for open pipes and two for temporary file cleanup. A timeout produces no advice.
+- The runner reads its limit for this call from `DRAMATURG_TIMEOUT_SECONDS`, in whole
+  seconds rounded down. A runner that waits for work elsewhere can use it to cancel that
+  work before it is killed.
 - Each runner gets a private `TMPDIR` under the system temporary directory, even with
   `--runner-env TMPDIR`. Dramaturg removes it after each call, including failed and
   timed-out calls. If cleanup fails or exceeds its budget, the call reports an error

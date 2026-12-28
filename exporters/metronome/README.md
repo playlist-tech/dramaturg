@@ -563,6 +563,8 @@ unattended, use [an HTTPS endpoint with a key](../../examples/runners/README.md#
   450, 450 and 100 milliseconds. With no batch deadline, the per-ask timeout and
   normal shutdown limits apply. Allow for process startup and slow storage when
   configuring the host. The adapter cannot bound those delays.
+  A runner reads the limit that applies to its own call, after any shortening by the
+  batch deadline, from `DRAMATURG_TIMEOUT_SECONDS`.
 - **Batch failures**. The adapter runs up to `--jobs N` assessments concurrently and
   returns replies in batch order. Metronome advances the cursor for every ask on exit
   `0`, including omitted asks. If an eligible ask fails or times out, the adapter exits

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -74,6 +75,40 @@ func TestNoBatchDeadlineKeepsThePerAskTimeoutAndReturnsAdvice(t *testing.T) {
 	}
 	if err := json.Unmarshal(out.Bytes(), &reply); err != nil || len(reply.Recommendations) != 1 || reply.Recommendations[0].FlagID != batch.Asks[0].FlagID {
 		t.Fatalf("expected one matching recommendation, got %s (%v)", out.Bytes(), err)
+	}
+}
+
+func TestRunnerIsToldTheLimitShortenedByTheBatchDeadline(t *testing.T) {
+	var batch metronome.AdvisorBatch
+	if err := json.Unmarshal(sixAskGoldenBatchJSON(t), &batch); err != nil {
+		t.Fatal(err)
+	}
+	batch.Limits.DeadlineSeconds = 60
+	batch.Asks = batch.Asks[4:5]
+	input, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := filepath.Join(t.TempDir(), "seen")
+	var out bytes.Buffer
+
+	err = metronome.AdviseBatch(t.Context(), bytes.NewReader(input), &out, metronome.AdviseConfig{
+		Runner:     "printf '%s' \"$DRAMATURG_TIMEOUT_SECONDS\" >'" + seen + "'; exec '" + writeFakeAdvisorRunner(t) + "'",
+		Timeout:    5 * time.Minute,
+		Now:        func() time.Time { return ts("2026-11-26T09:01:00Z") },
+		RecordPath: filepath.Join(t.TempDir(), "records.jsonl"),
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	told, err := strconv.Atoi(string(data))
+	if err != nil || told < 30 || told >= 60 {
+		t.Errorf("runner was told %q seconds under a 60 second batch deadline and a 5 minute timeout", data)
 	}
 }
 
