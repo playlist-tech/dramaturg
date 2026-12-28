@@ -111,6 +111,7 @@ type attachedRecommendation struct {
 	displaysToOthers int
 	response         string
 	respondedAt      time.Time
+	shownBefore      bool
 }
 
 func buildResponses(events []Event, outcome *replayOutcome, workstream string, redact bool, dig digester) ([]byte, ResponsesSummary, error) {
@@ -118,6 +119,7 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 	byID := map[string]*attachedRecommendation{}
 	byFlag := map[string][]*attachedRecommendation{}
 	var flagOrder []string
+	resolved := map[string]bool{}
 	for _, ev := range events {
 		switch ev.Type {
 		case "recommendation_attached":
@@ -172,6 +174,10 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 			if err := json.Unmarshal(ev.Data, &p); err != nil {
 				return nil, ResponsesSummary{}, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
 			}
+			if resolved[p.FlagID] {
+				continue
+			}
+			resolved[p.FlagID] = true
 			if p.Response == "" {
 				continue
 			}
@@ -181,6 +187,7 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 				continue
 			}
 			rec.response, rec.respondedAt = p.Response, ev.At
+			rec.shownBefore = !rec.shownAt.IsZero() && !rec.shownAt.After(ev.At)
 		}
 	}
 
@@ -229,7 +236,7 @@ func buildResponses(events []Event, outcome *replayOutcome, workstream string, r
 						summary.ResponsesUnrecognized++
 					case row.State != responseDecided:
 						summary.ResponsesUnplaced++
-					case rec.shownAt.IsZero() || rec.shownAt.After(rec.respondedAt):
+					case !rec.shownBefore:
 						summary.ResponsesWithoutDisplay++
 					default:
 						row.Response = rec.response

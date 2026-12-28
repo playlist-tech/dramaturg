@@ -272,12 +272,14 @@ answer. It covers every recommendation in the `--workstream` filter. `--asked-si
   exporter writes a decision for the ask, `open` when the ask is still pending, and
   `closed_without_decision` when the ask timed out or was closed without an answer.
   A decision that happens to match the recommendation is not a response.
-- `response` and `responded_at` are written only when the ask's `flag_resolved` event
-  carries a `recommendation_response` of `accepted_unchanged`, `edited` or `rejected` for
-  the ask's latest recommendation, the ask was decided, and that recommendation was
-  displayed to its owner at or before the resolution. `responded_at` is the resolution
-  time. A log from a Metronome version that does not record responses has none, and none
-  is inferred. The stated reason for a response is not copied.
+- `response` and `responded_at` are written only when the ask's first `flag_resolved`
+  event carries a `recommendation_response` of `accepted_unchanged`, `edited` or `rejected`
+  for the ask's latest recommendation, the ask was decided, and an earlier event in the log
+  displayed that recommendation to its owner at or before the resolution time.
+  `responded_at` is the resolution time. A later resolution event for the same ask, or a
+  display recorded after the resolution, changes nothing. A log from a Metronome version
+  that does not record responses has none, and none is inferred. The stated reason for a
+  response is not copied.
 - The file holds no person identifiers, recommendation text or reasons.
 
 The run's summary gains a `responses` object. `written` counts the rows and `responded`
@@ -296,7 +298,7 @@ recorded responses the file leaves out:
 | `displays_unplaced` | the display names a recommendation that is not in the event log for that ask |
 | `responses_unrecognized` | the recorded response is not one of the three values |
 | `responses_unplaced` | the recorded response names a recommendation that is replaced, unknown or attached to another ask, or the ask has no decision |
-| `responses_without_display` | the recommendation was not displayed to its owner at or before the resolution |
+| `responses_without_display` | no earlier event displayed the recommendation to its owner at or before the resolution |
 
 ## Write the stated reasons file with `--reasons-out`
 

@@ -511,20 +511,70 @@ func TestAResponseThatCannotBePlacedIsCountedAndLeftOut(t *testing.T) {
 	}
 }
 
-func TestAResponseRecordedBeforeTheOwnerWasShownIsNotCarried(t *testing.T) {
-	l := askedPlanAndQuestion(t)
-	asks := openAsks(t, l.events, metronome.Options{})
-	l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
-	l.resolve("2026-05-01T11:30:00Z", "F2", "Yes, five minutes.", recorded("F2.r1", "accepted_unchanged"))
-	l.display("2026-05-01T12:00:00Z", "F2.r1", "F2", "inbox", planOwner)
+func TestAResponseCountsOnlyADisplayRecordedBeforeTheDecision(t *testing.T) {
+	const decidedAt = "2026-05-01T11:30:00Z"
+	for name, c := range map[string]struct {
+		before, after string
+		carried       bool
+	}{
+		"displayed later":                       {after: "2026-05-01T12:00:00Z"},
+		"recorded later with the decision time": {after: decidedAt},
+		"recorded later with an earlier time":   {after: "2026-05-01T10:30:00Z"},
+		"recorded earlier at the decision time": {before: decidedAt, carried: true},
+		"recorded earlier and again much later": {before: "2026-05-01T10:30:00Z", after: "2026-05-01T12:00:00Z", carried: true},
+		"recorded earlier with a later time":    {before: "2026-05-01T12:00:00Z"},
+		"never displayed to the owner":          {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := askedPlanAndQuestion(t)
+			asks := openAsks(t, l.events, metronome.Options{})
+			l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
+			if c.before != "" {
+				l.display(c.before, "F2.r1", "F2", "inbox", planOwner)
+			}
+			l.resolve(decidedAt, "F2", "Yes, five minutes.", recorded("F2.r1", "accepted_unchanged"))
+			if c.after != "" {
+				l.display(c.after, "F2.r1", "F2", "inbox", planOwner)
+			}
 
-	written, summary, _ := exportResponses(t, l.events, metronome.Options{}, false)
+			written, summary, _ := exportResponses(t, l.events, metronome.Options{}, false)
 
-	if got := responseOf(written, "run-1f5087db919ced5c123c7f50"); got != "" {
-		t.Errorf("response is %q; the only display to the owner came after the decision", got)
+			want, wantSummary := "", metronome.ResponsesSummary{Written: 1, ResponsesWithoutDisplay: 1}
+			if c.carried {
+				want, wantSummary = "accepted_unchanged "+decidedAt, metronome.ResponsesSummary{Written: 1, Responded: 1}
+			}
+			if got := responseOf(written, "run-1f5087db919ced5c123c7f50"); got != want {
+				t.Errorf("response is %q, want %q", got, want)
+			}
+			if *summary != wantSummary {
+				t.Errorf("summary %+v, want %+v", *summary, wantSummary)
+			}
+		})
 	}
-	if want := (metronome.ResponsesSummary{Written: 1, ResponsesWithoutDisplay: 1}); *summary != want {
-		t.Errorf("summary %+v, want %+v", *summary, want)
+}
+
+func TestOnlyTheFirstResolutionOfAnAskSetsItsResponse(t *testing.T) {
+	for name, c := range map[string]struct {
+		first, second map[string]any
+		want          string
+	}{
+		"a repeated resolution with another response": {recorded("F2.r1", "accepted_unchanged"), recorded("F2.r1", "rejected"), "accepted_unchanged 2026-05-01T11:30:00Z"},
+		"a response only on the repeated resolution":  {nil, recorded("F2.r1", "rejected"), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := askedPlanAndQuestion(t)
+			asks := openAsks(t, l.events, metronome.Options{})
+			l.recommend("2026-05-01T10:00:00Z", "F2.r1", "F2", integrityFor(t, asks["F2"], "run-1f5087db919ced5c123c7f50"))
+			l.display("2026-05-01T10:05:00Z", "F2.r1", "F2", "inbox", planOwner)
+			l.resolve("2026-05-01T11:30:00Z", "F2", "Yes, five minutes.", c.first)
+			l.resolve("2026-05-01T13:00:00Z", "F2", "Yes, five minutes.", c.second)
+
+			written, _, _ := exportResponses(t, l.events, metronome.Options{}, false)
+
+			if got := responseOf(written, "run-1f5087db919ced5c123c7f50"); got != c.want {
+				t.Errorf("response is %q, want %q: only the resolution that decided the ask counts", got, c.want)
+			}
+		})
 	}
 }
 
