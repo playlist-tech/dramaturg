@@ -300,6 +300,10 @@ recorded responses the file leaves out:
 | `responses_unplaced` | the recorded response names a recommendation that is replaced, unknown or attached to another ask, or the ask has no decision |
 | `responses_without_display` | no earlier event displayed the recommendation to its owner at or before the resolution |
 
+With `--workstream`, `displays_unplaced` and `responses_unplaced` leave out events whose ask
+belongs to another workstream. An event whose ask is in no workstream this exporter can
+place is still counted.
+
 ## Write the stated reasons file with `--reasons-out`
 
 `dramaturg lessons --runner ... --reasons` accepts a
