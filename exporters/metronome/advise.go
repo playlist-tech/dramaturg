@@ -93,7 +93,14 @@ type AdvisorReplyLimits struct {
 	MaxMissingFacts     int `json:"max_missing_facts"`
 	MaxMissingFactRunes int `json:"max_missing_fact_runes"`
 	MaxIntegrityBytes   int `json:"max_integrity_bytes"`
+	MaxQuestions        int `json:"max_questions"`
+	MaxQuestionRunes    int `json:"max_question_runes"`
+	MaxQuestionKeyRunes int `json:"max_question_key_runes"`
 	DeadlineSeconds     int `json:"deadline_seconds"`
+}
+
+func (lim AdvisorReplyLimits) acceptsQuestions() bool {
+	return lim.MaxQuestions > 0 && lim.MaxQuestionRunes > 0 && lim.MaxQuestionKeyRunes > 0
 }
 
 type AdvisorAsk struct {
@@ -133,15 +140,22 @@ type AdvisorBatch struct {
 }
 
 type AdvisorReply struct {
-	FlagID       string   `json:"flag_id"`
-	Token        string   `json:"token"`
-	Choice       string   `json:"choice,omitempty"`
-	Answer       string   `json:"answer,omitempty"`
-	Abstain      bool     `json:"abstain,omitempty"`
-	MissingFacts []string `json:"missing_facts,omitempty"`
-	Confidence   string   `json:"confidence,omitempty"`
-	Reason       string   `json:"reason"`
-	Integrity    string   `json:"integrity,omitempty"`
+	FlagID       string            `json:"flag_id"`
+	Token        string            `json:"token"`
+	Choice       string            `json:"choice,omitempty"`
+	Answer       string            `json:"answer,omitempty"`
+	Abstain      bool              `json:"abstain,omitempty"`
+	MissingFacts []string          `json:"missing_facts,omitempty"`
+	Questions    []AdvisorQuestion `json:"questions,omitempty"`
+	Confidence   string            `json:"confidence,omitempty"`
+	Reason       string            `json:"reason"`
+	Integrity    string            `json:"integrity,omitempty"`
+}
+
+type AdvisorQuestion struct {
+	Owner    string `json:"owner"`
+	Question string `json:"question"`
+	Blocker  string `json:"blocker,omitempty"`
 }
 
 type AdviseConfig struct {
@@ -194,12 +208,14 @@ func AdvisorOwnerID(workstream, owner string) string {
 	return "o_" + hex.EncodeToString(sum[:12])
 }
 
+var errAdvisorReplyTooLarge = errors.New("encoded advisor reply is too large")
+
 func advisorSlugger() digester {
 	return digester{key: []byte("dramaturg-metronome-advisor-slug-v1")}
 }
 
 func normalizeAdvisorLimits(lim AdvisorReplyLimits) (AdvisorReplyLimits, error) {
-	if lim.MaxReplyBytes < 0 || lim.MaxReasonRunes < 0 || lim.MaxAnswerRunes < 0 || lim.MaxMissingFacts < 0 || lim.MaxMissingFactRunes < 0 || lim.MaxIntegrityBytes < 0 || lim.DeadlineSeconds < 0 {
+	if lim.MaxReplyBytes < 0 || lim.MaxReasonRunes < 0 || lim.MaxAnswerRunes < 0 || lim.MaxMissingFacts < 0 || lim.MaxMissingFactRunes < 0 || lim.MaxIntegrityBytes < 0 || lim.MaxQuestions < 0 || lim.MaxQuestionRunes < 0 || lim.MaxQuestionKeyRunes < 0 || lim.DeadlineSeconds < 0 {
 		return AdvisorReplyLimits{}, errors.New("advisor batch limits must not be negative")
 	}
 	if int64(lim.DeadlineSeconds) > math.MaxInt64/int64(time.Second) {
@@ -1183,16 +1199,19 @@ func formatAdvisorReply(item preparedAsk, book playbook.Book, att attachment.Att
 		Confidence: confidence,
 	}
 
+	structured := normLimits.acceptsQuestions()
+	if structured {
+		questions, err := advisorQuestions(advice.OwnerQuestions, normLimits)
+		if err != nil {
+			return AdvisorReply{}, err
+		}
+		reply.Questions = questions
+	}
+
 	switch advice.Verdict {
 	case "abstain":
 		reply.Abstain = true
-		if len(sanitizedFacts) > 0 {
-			limit := min(len(sanitizedFacts), normLimits.MaxMissingFacts)
-			reply.MissingFacts = make([]string, 0, limit)
-			for i := 0; i < limit; i++ {
-				reply.MissingFacts = append(reply.MissingFacts, clipAdvisorText(sanitizedFacts[i], normLimits.MaxMissingFactRunes, maxMetronomeNoteBytes))
-			}
-		}
+		reply.MissingFacts = advisorMissingFacts(sanitizedFacts, normLimits)
 		reply.Reason = clipAdvisorText(reason, normLimits.MaxReasonRunes, maxMetronomeNoteBytes)
 
 	case "recommend":
@@ -1225,7 +1244,9 @@ func formatAdvisorReply(item preparedAsk, book playbook.Book, att attachment.Att
 			}
 			reply.Answer = answer
 		}
-		if len(sanitizedFacts) > 0 {
+		if structured {
+			reply.MissingFacts = advisorMissingFacts(sanitizedFacts, normLimits)
+		} else if len(sanitizedFacts) > 0 {
 			reason = reason + " (Noted gaps: " + strings.Join(sanitizedFacts, "; ") + ")"
 		}
 		reply.Reason = clipAdvisorText(reason, normLimits.MaxReasonRunes, maxMetronomeNoteBytes)
@@ -1261,6 +1282,54 @@ func formatAdvisorReply(item preparedAsk, book playbook.Book, att attachment.Att
 	}
 	reply.Integrity = integrityStr
 	return reply, nil
+}
+
+func advisorMissingFacts(facts []string, lim AdvisorReplyLimits) []string {
+	if len(facts) == 0 {
+		return nil
+	}
+	kept := make([]string, 0, min(len(facts), lim.MaxMissingFacts))
+	for _, fact := range facts[:min(len(facts), lim.MaxMissingFacts)] {
+		kept = append(kept, clipAdvisorText(fact, lim.MaxMissingFactRunes, maxMetronomeNoteBytes))
+	}
+	return kept
+}
+
+func advisorQuestions(asked []format.OwnerQuestion, lim AdvisorReplyLimits) ([]AdvisorQuestion, error) {
+	var kept []AdvisorQuestion
+	for _, q := range asked {
+		if len(kept) == lim.MaxQuestions {
+			break
+		}
+		owner, err := sanitizeAdvisorText("question owner", q.Owner, true)
+		if err != nil {
+			return nil, err
+		}
+		question, err := sanitizeAdvisorText("question", q.Question, false)
+		if err != nil {
+			return nil, err
+		}
+		blocker, err := sanitizeAdvisorText("question blocker", q.BlockerKey, true)
+		if err != nil {
+			return nil, err
+		}
+		if owner == "" || question == "" || !fitsAdvisorKey(owner, lim) {
+			continue
+		}
+		if !fitsAdvisorKey(blocker, lim) {
+			blocker = ""
+		}
+		kept = append(kept, AdvisorQuestion{
+			Owner:    owner,
+			Question: clipAdvisorText(question, lim.MaxQuestionRunes, maxMetronomeNoteBytes),
+			Blocker:  blocker,
+		})
+	}
+	return kept, nil
+}
+
+func fitsAdvisorKey(key string, lim AdvisorReplyLimits) bool {
+	return utf8.RuneCountInString(key) <= lim.MaxQuestionKeyRunes && len(key) <= maxMetronomeNoteBytes
 }
 
 func sameExistingFile(pathA, pathB string) bool {
@@ -1382,9 +1451,28 @@ func encodeAdvisorEnvelope(ordered []AdvisorReply, maxReplyBytes int) ([]byte, e
 		return nil, errors.New("encoded advisor reply is not valid UTF-8")
 	}
 	if len(encoded) > maxReplyBytes {
-		return nil, fmt.Errorf("encoded advisor reply (%d bytes) exceeds max_reply_bytes (%d)", len(encoded), maxReplyBytes)
+		return nil, fmt.Errorf("%w: %d bytes exceeds max_reply_bytes (%d)", errAdvisorReplyTooLarge, len(encoded), maxReplyBytes)
 	}
 	return encoded, nil
+}
+
+func encodeAdvisorEnvelopeWithinLimit(ordered []AdvisorReply, limits AdvisorReplyLimits) ([]byte, error) {
+	encoded, err := encodeAdvisorEnvelope(ordered, limits.MaxReplyBytes)
+	if !limits.acceptsQuestions() || !errors.Is(err, errAdvisorReplyTooLarge) {
+		return encoded, err
+	}
+	trimmed := slices.Clone(ordered)
+	for i := range trimmed {
+		trimmed[i].Questions = nil
+	}
+	encoded, err = encodeAdvisorEnvelope(trimmed, limits.MaxReplyBytes)
+	if !errors.Is(err, errAdvisorReplyTooLarge) {
+		return encoded, err
+	}
+	for i := range trimmed {
+		trimmed[i].MissingFacts = nil
+	}
+	return encodeAdvisorEnvelope(trimmed, limits.MaxReplyBytes)
 }
 
 func writeExclusiveArtifact(path string, data []byte) error {
@@ -1766,7 +1854,7 @@ func AdviseBatch(ctx context.Context, r io.Reader, w io.Writer, cfg AdviseConfig
 			ordered = append(ordered, entry.reply)
 		}
 	}
-	encoded, err := encodeAdvisorEnvelope(ordered, batch.Limits.MaxReplyBytes)
+	encoded, err := encodeAdvisorEnvelopeWithinLimit(ordered, batch.Limits)
 	if err != nil {
 		flushCompletedRecords(record.OutcomeOutputFailed)
 		return err
