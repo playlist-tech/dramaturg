@@ -48,13 +48,14 @@ type Event struct {
 }
 
 type Options struct {
-	Workstream   string
-	AskedSince   string
-	DecidedSince string
-	RelatedItems bool
-	Redact       bool
-	Key          []byte
-	CodeHost     CodeHostOptions
+	Workstream      string
+	AskedSince      string
+	DecidedSince    string
+	RelatedItems    bool
+	Redact          bool
+	AdvisorOwnerIDs bool
+	Key             []byte
+	CodeHost        CodeHostOptions
 }
 
 type HTTPRequest struct {
@@ -196,11 +197,27 @@ type Summary struct {
 	CodeHostCapped        int `json:"code_host_capped,omitempty"`
 }
 
+func validatePersonIDOptions(opts Options) error {
+	if !opts.AdvisorOwnerIDs {
+		return nil
+	}
+	if opts.Redact {
+		return errors.New("--advisor-owner-ids cannot be combined with --redact")
+	}
+	if len(opts.Key) > 0 {
+		return errors.New("--advisor-owner-ids cannot be combined with --key-env")
+	}
+	return nil
+}
+
 func ExportHTTP(ctx context.Context, req HTTPRequest, casesDir, decisionsPath string) (Summary, error) {
 	if err := checkOutputPaths(casesDir, decisionsPath); err != nil {
 		return Summary{}, err
 	}
 	if err := checkEventsCacheOutputPaths(req.EventsCachePath, casesDir, decisionsPath); err != nil {
+		return Summary{}, err
+	}
+	if err := validatePersonIDOptions(req.Options); err != nil {
 		return Summary{}, err
 	}
 	if trimBlank(req.Options.AskedSince) != "" {
@@ -239,6 +256,9 @@ func ExportPendingHTTP(ctx context.Context, req PendingHTTPRequest, casesDir, ma
 		return Summary{}, err
 	}
 	if err := checkEventsCacheOutputPaths(req.EventsCachePath, casesDir, manifestPath); err != nil {
+		return Summary{}, err
+	}
+	if err := validatePersonIDOptions(req.Options.Options); err != nil {
 		return Summary{}, err
 	}
 	if trimBlank(req.Options.DecidedSince) != "" {
@@ -932,6 +952,9 @@ func ExportEventsContext(ctx context.Context, events []Event, opts Options, case
 	if err := checkOutputPaths(casesDir, decisionsPath); err != nil {
 		return Summary{}, err
 	}
+	if err := validatePersonIDOptions(opts); err != nil {
+		return Summary{}, err
+	}
 	if trimBlank(opts.AskedSince) != "" {
 		if err := ValidateAskedSince(opts.AskedSince); err != nil {
 			return Summary{}, err
@@ -959,6 +982,9 @@ func ExportPendingEvents(events []Event, opts PendingOptions, casesDir, manifest
 
 func ExportPendingEventsContext(ctx context.Context, events []Event, opts PendingOptions, casesDir, manifestPath string) (Summary, error) {
 	if err := checkPendingOutputPaths(casesDir, manifestPath); err != nil {
+		return Summary{}, err
+	}
+	if err := validatePersonIDOptions(opts.Options); err != nil {
 		return Summary{}, err
 	}
 	if trimBlank(opts.DecidedSince) != "" {
@@ -1014,9 +1040,18 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 		asOf = ordered[len(ordered)-1].At.UTC().Format(time.RFC3339Nano)
 	}
 
-	dig, err := newDigester(opts.Key)
-	if err != nil {
+	if err := validatePersonIDOptions(opts.Options); err != nil {
 		return Summary{}, err
+	}
+	var dig digester
+	if opts.AdvisorOwnerIDs {
+		dig = advisorSlugger()
+		dig.advisorOwnerIDs = true
+	} else {
+		dig, err = newDigester(opts.Key)
+		if err != nil {
+			return Summary{}, err
+		}
 	}
 
 	var chScope codeHostScope
@@ -1108,7 +1143,7 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 			CaseRevision:  rec.caseDoc.Revision,
 			DecisionKind:  rec.caseDoc.DecisionKind,
 			AskedAt:       rec.caseDoc.AskedAt,
-			AskedPersonID: dig.opaquePersonID(rec.askedOwner),
+			AskedPersonID: dig.formatAskedPersonID(rec.rawWorkstream, rec.askedOwner),
 			CaseFile:      filename,
 		}
 		if hasAsOfTime {
@@ -1187,9 +1222,18 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		return Summary{}, err
 	}
 
-	dig, err := newDigester(opts.Key)
-	if err != nil {
+	if err := validatePersonIDOptions(opts); err != nil {
 		return Summary{}, err
+	}
+	var dig digester
+	if opts.AdvisorOwnerIDs {
+		dig = advisorSlugger()
+		dig.advisorOwnerIDs = true
+	} else {
+		dig, err = newDigester(opts.Key)
+		if err != nil {
+			return Summary{}, err
+		}
 	}
 
 	var chScope codeHostScope
@@ -2001,7 +2045,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			Source:        "human",
 			DecidedAt:     decidedAt.UTC(),
 			Answer:        answerValue,
-			AskedPersonID: dig.opaquePersonID(askedOwner),
+			AskedPersonID: dig.formatAskedPersonID(open.rawWorkstream, askedOwner),
 			HumanWait:     decidedAt.Sub(open.askedAt).String(),
 			Holds:         resolvedHoldIntervals(open.askedAt, decidedAt, waitGroups...),
 			Outcome:       "unknown",
@@ -2067,7 +2111,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			Source:        "human",
 			DecidedAt:     decidedAt.UTC(),
 			OptionID:      optionID,
-			AskedPersonID: dig.opaquePersonID(prop.askedOwner),
+			AskedPersonID: dig.formatAskedPersonID(prop.rawWorkstream, prop.askedOwner),
 			HumanWait:     wait,
 			Holds:         resolvedHoldIntervals(prop.askedAt, decidedAt, itemWaits...),
 			Outcome:       "unknown",
@@ -4648,7 +4692,8 @@ func caseFilename(caseID, revision string, dig digester) string {
 }
 
 type digester struct {
-	key []byte
+	key             []byte
+	advisorOwnerIDs bool
 }
 
 func newDigester(key []byte) (digester, error) {
@@ -4699,6 +4744,13 @@ func isCleanSlug(s string) bool {
 		}
 	}
 	return s != "."
+}
+
+func (d digester) formatAskedPersonID(rawWorkstream, rawOwner string) string {
+	if d.advisorOwnerIDs {
+		return AdvisorOwnerID(rawWorkstream, rawOwner)
+	}
+	return d.opaquePersonID(rawOwner)
 }
 
 func (d digester) opaquePersonID(raw string) string {
