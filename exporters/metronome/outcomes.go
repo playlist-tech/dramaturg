@@ -67,28 +67,30 @@ type observedOutcomeLink struct {
 	knownWorkstream string
 }
 
-func extractEventOutcomeLink(ev Event) (outcomeLinkPayload, string, bool, error) {
+func extractEventOutcomeLink(ev Event) (outcomeLinkPayload, string, string, bool, error) {
 	if ev.Type != "outcome_link_recorded" && !bytes.Contains(ev.Data, []byte(`"outcome_link"`)) {
-		return outcomeLinkPayload{}, "", false, nil
+		return outcomeLinkPayload{}, "", "", false, nil
 	}
 	var wrapper struct {
 		ItemID      string          `json:"item_id"`
+		FlagID      string          `json:"flag_id"`
 		OutcomeLink json.RawMessage `json:"outcome_link"`
 		Kind        string          `json:"kind"`
 		Source      string          `json:"source"`
 		Decision    json.RawMessage `json:"decision"`
 	}
 	if err := json.Unmarshal(ev.Data, &wrapper); err != nil {
-		return outcomeLinkPayload{}, "", false, err
+		return outcomeLinkPayload{}, "", "", false, err
 	}
 	evItemID := trimBlank(wrapper.ItemID)
+	evFlagID := trimBlank(wrapper.FlagID)
 	rawLink := bytes.TrimSpace(wrapper.OutcomeLink)
 	if len(rawLink) > 0 && !bytes.Equal(rawLink, []byte("null")) {
 		var parsed outcomeLinkPayload
 		if err := json.Unmarshal(rawLink, &parsed); err != nil {
-			return outcomeLinkPayload{}, "", false, fmt.Errorf("invalid outcome_link: %w", err)
+			return outcomeLinkPayload{}, "", "", false, fmt.Errorf("invalid outcome_link: %w", err)
 		}
-		return parsed, evItemID, true, nil
+		return parsed, evItemID, evFlagID, true, nil
 	}
 	if ev.Type == "outcome_link_recorded" {
 		rawDec := bytes.TrimSpace(wrapper.Decision)
@@ -96,12 +98,12 @@ func extractEventOutcomeLink(ev Event) (outcomeLinkPayload, string, bool, error)
 		if trimBlank(wrapper.Kind) != "" || trimBlank(wrapper.Source) != "" || hasFlatDecision {
 			var parsed outcomeLinkPayload
 			if err := json.Unmarshal(ev.Data, &parsed); err != nil {
-				return outcomeLinkPayload{}, "", false, fmt.Errorf("invalid outcome_link_recorded: %w", err)
+				return outcomeLinkPayload{}, "", "", false, fmt.Errorf("invalid outcome_link_recorded: %w", err)
 			}
-			return parsed, evItemID, true, nil
+			return parsed, evItemID, evFlagID, true, nil
 		}
 	}
-	return outcomeLinkPayload{}, evItemID, false, nil
+	return outcomeLinkPayload{}, evItemID, evFlagID, false, nil
 }
 
 func matchesOutcomeLinkDecision(rec exportedRecord, dec outcomeLinkDecisionPayload, evItemID string, beforeSeq int64) bool {

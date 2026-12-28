@@ -1325,6 +1325,43 @@ func TestOutcomeLinksRespectWorkstreamCohortCutoffsHorizonAndInvalidPayloads(t *
 			})
 		}
 	})
+
+	t.Run("events taking early switch continue paths still record outcome links", func(t *testing.T) {
+		l := &eventLog{t: t}
+		l.add("workstream_created", "2026-06-01T08:00:00Z", map[string]any{"workstream": "acme"})
+		l.add("item_added", "2026-06-01T08:01:00Z", map[string]any{"workstream": "acme", "item_id": "I_REV", "title": "Orphan amend_approved reversal", "owner": planOwner})
+		prSeq, arSeq := addTrackedPlanApproval(l, "I_REV", "RR1", "F_REV_PLAN", "2026-06-01T08:02:00Z", "2026-06-01T09:00:00Z", "acme/demo", 1, nil)
+		l.add("amend_approved", "2026-06-01T10:00:00Z", map[string]any{
+			"item_id": "I_REV", "revision": 999, "outcome_link": link("reversed", "host", "F_REV_PLAN", prSeq, arSeq),
+		})
+		l.add("item_done", "2026-06-03T09:00:00Z", map[string]any{"item_id": "I_REV"})
+
+		l.add("item_added", "2026-06-01T08:05:00Z", map[string]any{"workstream": "acme", "item_id": "I_SB", "title": "Blank item_id send-back link", "owner": planOwner})
+		psbSeq, asbSeq := addTrackedPlanApproval(l, "I_SB", "RSB1", "F_SB_PLAN", "2026-06-01T08:06:00Z", "2026-06-01T09:05:00Z", "acme/demo", 1, nil)
+		l.add("plan_sent_back", "2026-06-01T10:05:00Z", map[string]any{
+			"reason": "Blank item_id with explicit link", "outcome_link": link("reopened", "host", "F_SB_PLAN", psbSeq, asbSeq),
+		})
+		l.add("flag_resolved", "2026-06-01T10:06:00Z", map[string]any{
+			"flag_id": "F_SB_PLAN", "answer": "paired close", "resolution": "closed_without_answer",
+			"outcome_link": link("rolled_back", "hand", "F_MISSING_EARLY", 1, 2),
+		})
+
+		dir := t.TempDir()
+		sum, err := metronome.ExportEvents(l.events, metronome.Options{
+			OutcomesPath: filepath.Join(dir, "outcomes.json"), OutcomesHorizon: "24h",
+		}, filepath.Join(dir, "cases"), filepath.Join(dir, "decisions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := metronome.OutcomesSummary{
+			ObservedThrough: "2026-06-03T09:00:00Z", Horizon: "24h",
+			Written: 1, Signals: 1, HostLinkSignals: 1,
+			ReversedLinks: 1, ReversedDecisions: 1, LinksNotExported: 1,
+		}
+		if sum.Outcomes == nil || *sum.Outcomes != want {
+			t.Fatalf("sum.Outcomes = %+v, want %+v", sum.Outcomes, want)
+		}
+	})
 }
 
 func itoa64(v int64) string {

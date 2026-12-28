@@ -2330,14 +2330,49 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 
 	for evIdx, ev := range events {
 		currentSeq = ev.Seq
-		var evOutcomeLink outcomeLinkPayload
-		var evOutcomeItemID string
 		evHasOutcomeLink = false
 		if collectOutcomes {
-			var err error
-			evOutcomeLink, evOutcomeItemID, evHasOutcomeLink, err = extractEventOutcomeLink(ev)
+			evOutcomeLink, evOutcomeItemID, evOutcomeFlagID, hasLink, err := extractEventOutcomeLink(ev)
 			if err != nil {
 				return nil, fmt.Errorf("event seq %d (%s): %w", ev.Seq, ev.Type, err)
+			}
+			evHasOutcomeLink = hasLink
+			if evHasOutcomeLink {
+				matchedRecordID := -1
+				hasDecision := evOutcomeLink.Decision != nil
+				if hasDecision {
+					for i := range records {
+						if matchesOutcomeLinkDecision(records[i], *evOutcomeLink.Decision, evOutcomeItemID, ev.Seq) {
+							matchedRecordID = records[i].recordID
+							break
+						}
+					}
+				}
+				knownWS := ""
+				if evOutcomeItemID != "" {
+					if it := items[evOutcomeItemID]; it != nil && it.workstreamKnown {
+						knownWS = it.workstream
+					}
+				}
+				if knownWS == "" && evOutcomeFlagID != "" {
+					knownWS = askWorkstream[evOutcomeFlagID]
+				}
+				if knownWS == "" && matchedRecordID >= 0 {
+					knownWS = records[matchedRecordID].rawWorkstream
+				}
+				if knownWS == "" && hasDecision {
+					if askID := trimBlank(evOutcomeLink.Decision.AskID); askID != "" {
+						knownWS = askWorkstream[askID]
+					}
+				}
+				observedLinks = append(observedLinks, observedOutcomeLink{
+					at:              ev.At,
+					kind:            trimBlank(evOutcomeLink.Kind),
+					source:          trimBlank(evOutcomeLink.Source),
+					hasDecision:     hasDecision,
+					matchedRecordID: matchedRecordID,
+					knownWorkstream: knownWS,
+				})
 			}
 		}
 		switch ev.Type {
@@ -4521,41 +4556,6 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 					}
 				}
 			}
-		}
-
-		if collectOutcomes && evHasOutcomeLink {
-			matchedRecordID := -1
-			hasDecision := evOutcomeLink.Decision != nil
-			if hasDecision {
-				for i := range records {
-					if matchesOutcomeLinkDecision(records[i], *evOutcomeLink.Decision, evOutcomeItemID, ev.Seq) {
-						matchedRecordID = records[i].recordID
-						break
-					}
-				}
-			}
-			knownWS := ""
-			if evOutcomeItemID != "" {
-				if it := items[evOutcomeItemID]; it != nil && it.workstreamKnown {
-					knownWS = it.workstream
-				}
-			}
-			if knownWS == "" && matchedRecordID >= 0 {
-				knownWS = records[matchedRecordID].rawWorkstream
-			}
-			if knownWS == "" && hasDecision {
-				if askID := trimBlank(evOutcomeLink.Decision.AskID); askID != "" {
-					knownWS = askWorkstream[askID]
-				}
-			}
-			observedLinks = append(observedLinks, observedOutcomeLink{
-				at:              ev.At,
-				kind:            trimBlank(evOutcomeLink.Kind),
-				source:          trimBlank(evOutcomeLink.Source),
-				hasDecision:     hasDecision,
-				matchedRecordID: matchedRecordID,
-				knownWorkstream: knownWS,
-			})
 		}
 	}
 
