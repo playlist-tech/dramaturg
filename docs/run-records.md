@@ -65,6 +65,17 @@ always stores a digest of that id.
 | `output_tokens` | Output tokens, when the runner reported them. |
 | `cost_usd` | Cost in US dollars, when the runner reported it. |
 
+## Interpreting failed assessments
+
+When a runner completes successfully, `assess` records `no_advice` for an empty or
+whitespace-only answer. It records `invalid_advice` for any other answer that fails
+validation, including a refusal in prose or a playbook ID in `evidence_ids`. That
+list can cite only evidence supplied in the case. A client that exits with an error
+or returns a broken event stream causes `runner_failed` instead.
+
+Group comparisons by `contract_digest` to keep runs made with different shared
+instructions or advice schemas separate.
+
 ## Reporting usage
 
 A runner started with `--work-dir` can report usage by writing a JSON object to the path in
