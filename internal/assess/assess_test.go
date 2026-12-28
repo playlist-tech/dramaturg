@@ -361,3 +361,10 @@ func TestRelativeWorkDirectoryStillWorksWhenTheRunnerChangesDirectory(t *testing
 		t.Fatal(err)
 	}
 }
+
+func TestPromptSeparatesEvidenceIDsFromPlaybookRules(t *testing.T) {
+	instructions, _, _ := strings.Cut(string(Prompt([]byte("{}"))), "## Advice schema")
+	if !strings.Contains(instructions, "case.evidence") || !strings.Contains(instructions, "evidence_ids") || !strings.Contains(instructions, "playbook IDs") {
+		t.Fatal("the shared prompt must distinguish evidence IDs from playbook IDs")
+	}
+}

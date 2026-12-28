@@ -11,7 +11,8 @@ decide, or abstain.
   case and that evidence id is such a word, use the id as the label.
 - When the case lists options, recommend one by its id in recommended_option. Otherwise
   put your answer in recommended_answer.
-- List the ids of the evidence you relied on in evidence_ids.
+- In evidence_ids, list only IDs from case.evidence that support your answer.
+  Never include playbook IDs. Use an empty list when no evidence applies.
 - When the decision belongs to someone else, add an owner question for them.
 - Copy case_id and case_revision from the case.
 - Reply with one JSON object that matches the advice schema, and nothing else: no code

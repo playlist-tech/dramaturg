@@ -6,7 +6,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/playlist-tech/dramaturg/internal/assess"
-	"github.com/playlist-tech/dramaturg/internal/format"
 )
 
 var codexClient = agentClient{
@@ -23,7 +22,7 @@ var codexClient = agentClient{
 			"-c", `approval_policy="never"`, "-c", "mcp_servers={}",
 			"-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
 			"-c", "skills.bundled.enabled=false", "-c", "check_for_update_on_startup=false",
-			"-c", `developer_instructions="Assess only the supplied case. Use no tools. Return only the requested JSON object. For evidence_ids use only IDs from case.evidence. Never include playbook IDs."`,
+			"-c", `developer_instructions="Assess only the supplied case. Use no tools. Return only the requested JSON object."`,
 			"-",
 		}}
 	},
@@ -35,7 +34,7 @@ type codexEvent struct {
 	Item struct {
 		Type  string
 		Phase string
-		Text  string
+		Text  *string
 	}
 	Usage struct {
 		Input  *int64 `json:"input_tokens"`
@@ -51,7 +50,7 @@ func codexReply(_ string, data []byte) (string, assess.Usage, error) {
 		complete
 	)
 	var usage assess.Usage
-	var answer string
+	var answer *string
 	state := expectThread
 	for line := range bytes.Lines(data) {
 		var event codexEvent
@@ -63,11 +62,11 @@ func codexReply(_ string, data []byte) (string, assess.Usage, error) {
 			state = expectTurn
 		case event.Type == "turn.started" && state == expectTurn:
 			state = readingTurn
-		case event.Type == "item.completed" && state == readingTurn && answer == "":
+		case event.Type == "item.completed" && state == readingTurn && answer == nil:
 			if event.Item.Type == "reasoning" || (event.Item.Type == "agent_message" && event.Item.Phase == "commentary") {
 				continue
 			}
-			if event.Item.Type != "agent_message" || (event.Item.Phase != "" && event.Item.Phase != "final_answer") || event.Item.Text == "" {
+			if event.Item.Type != "agent_message" || (event.Item.Phase != "" && event.Item.Phase != "final_answer") || event.Item.Text == nil {
 				return "", usage, errInvalidAgentReply
 			}
 			answer = event.Item.Text
@@ -79,11 +78,8 @@ func codexReply(_ string, data []byte) (string, assess.Usage, error) {
 			return "", usage, errInvalidAgentReply
 		}
 	}
-	if state != complete {
+	if state != complete || answer == nil {
 		return "", usage, errInvalidAgentReply
 	}
-	if _, err := format.ParseAdvice([]byte(answer)); err != nil {
-		return "", usage, errAgentFailed
-	}
-	return answer, usage, nil
+	return *answer, usage, nil
 }

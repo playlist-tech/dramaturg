@@ -42,22 +42,25 @@ func TestCodexCompletedTurn(t *testing.T) {
 	}
 }
 
-func TestCodexRefusesUnusableOutput(t *testing.T) {
+func TestCodexRejectsInvalidEventStreams(t *testing.T) {
 	answer := codexMessage("final_answer", validAdvice)
 	tool := `{"type":"item.completed","item":{"type":"command_execution"}}` + "\n"
 	for name, stream := range map[string]string{
-		"missing end":     codexStart + answer,
-		"missing start":   answer + codexDone,
-		"wrong order":     codexDone + codexStart + answer,
-		"second answer":   codexStart + answer + answer + codexDone,
-		"second turn":     strings.Repeat(codexStart+answer+codexDone, 2),
-		"commentary only": codexStart + codexMessage("commentary", validAdvice) + codexDone,
-		"failed":          codexStart + answer + `{"type":"turn.failed"}` + "\n" + codexDone,
-		"error":           codexStart + answer + `{"type":"error","message":"private"}` + "\n" + codexDone,
-		"malformed":       codexStart + "private\n" + answer + codexDone,
-		"refusal":         codexStart + codexMessage("final_answer", "private refusal") + codexDone,
-		"tool":            codexStart + tool + answer + codexDone,
-		"trailing":        codexStart + answer + codexDone + "private",
+		"missing end":       codexStart + answer,
+		"missing start":     answer + codexDone,
+		"wrong order":       codexDone + codexStart + answer,
+		"second answer":     codexStart + answer + answer + codexDone,
+		"second turn":       strings.Repeat(codexStart+answer+codexDone, 2),
+		"commentary only":   codexStart + codexMessage("commentary", validAdvice) + codexDone,
+		"failed":            codexStart + answer + `{"type":"turn.failed"}` + "\n" + codexDone,
+		"error":             codexStart + answer + `{"type":"error","message":"private"}` + "\n" + codexDone,
+		"malformed":         codexStart + "private\n" + answer + codexDone,
+		"no final message":  codexStart + codexDone,
+		"missing text":      codexStart + `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer"}}` + "\n" + codexDone,
+		"explicit refusal":  codexStart + `{"type":"item.completed","item":{"type":"refusal"}}` + "\n" + codexDone,
+		"empty then answer": codexStart + codexMessage("final_answer", "") + answer + codexDone,
+		"tool":              codexStart + tool + answer + codexDone,
+		"trailing":          codexStart + answer + codexDone + "private",
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, _, err := codexReply("", []byte(stream))
@@ -150,7 +153,60 @@ func TestCodexInvocation(t *testing.T) {
 			t.Errorf("missing --disable %s", feature)
 		}
 	}
-	if !strings.Contains(args, "evidence_ids") || !strings.Contains(args, "case.evidence") {
-		t.Fatal("the client must distinguish evidence references from playbook rules")
+	if strings.Contains(args, "evidence_ids") || strings.Contains(args, "case.evidence") {
+		t.Fatal("evidence reference instructions belong in the shared prompt")
+	}
+}
+
+func TestCodexAndClaudeLeaveFinalTextToAssess(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := format.ReadCaseFile("../fixed-option-plan.case.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		answer string
+		want   error
+	}{
+		{"refusal", "Unable to assess this request.", assess.ErrInvalidAdvice},
+		{"invalid", `{"unknown":true}`, assess.ErrInvalidAdvice},
+		{"empty", "", assess.ErrNoAdvice},
+		{"whitespace", "  \n", assess.ErrNoAdvice},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claude, _ := json.Marshal(map[string]any{"result": tc.answer, "usage": map[string]int{"input_tokens": 10}})
+			client := filepath.Join(t.TempDir(), "client")
+			script := `#!/bin/sh
+cat >/dev/null
+case "$1" in
+    exec)
+        cat <<'CODEX'
+` + codexStart + codexMessage("final_answer", tc.answer) + codexDone + `CODEX
+        ;;
+    --print)
+        cat <<'CLAUDE'
+` + string(claude) + `
+CLAUDE
+        ;;
+    *) exit 1 ;;
+esac
+`
+			if err := os.WriteFile(client, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"claude", "codex"} {
+				res, err := assess.Run(t.Context(), assess.Request{
+					Case: c, Runner: "'" + exe + "' runner agent " + name + " '" + client + "' test",
+					Timeout: 10 * time.Second, WorkDir: t.TempDir(),
+				})
+				if !errors.Is(err, tc.want) || len(res.JSON) != 0 || res.Usage == nil || res.Usage.InputTokens == nil || *res.Usage.InputTokens != 10 {
+					t.Errorf("%s: want %v with reported input tokens and no advice, got %v (%+v)", name, tc.want, err, res.Usage)
+				}
+			}
+		})
 	}
 }
