@@ -70,7 +70,9 @@ For a signed-in Copilot CLI, set `AGENT_CLI` to `copilot` or its absolute path a
 `MODEL_NAME` to an available model. The wrapper points `COPILOT_HOME` at its private
 directory, so the client loads none of your tool servers, plugins, hooks or instructions
 and its saved session is removed with that directory. The sign-in was still found on
-macOS. Check that it is on your system before relying on it.
+macOS. Check that it is on your system before relying on it. A run stopped at the time
+limit leaves that directory in your temporary directory, and the session in it can hold
+the case. Remove `advice-*` directories there after a timeout.
 
 ```sh
 dramaturg assess --case "$case_file" --work-dir "$trial" \
