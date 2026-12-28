@@ -61,6 +61,17 @@ Events without the markers retain their existing format. Upgrade the reader befo
 exporting routed work, since older strict readers reject the additional fields.
 Re-export and score into a fresh results directory if an older exporter read routed events.
 
+If you see `inconsistent routing markers on flag resolution`, check the decision sequence
+in the error against the host log. A new `resolved_via` or `resolved_by` value requires
+a Dramaturg update that understands it. If the markers contradict each other, check the
+host that produced them. Keep the markers intact when retrying. Removing them can give
+the original recipient credit for someone else's decision.
+
+The exporter stops before writing results if an affected decision passes the workstream
+and date filters. Other workstreams, unaffected date ranges and `--pending` snapshots
+can still export. Adding `--responses-out` in either mode checks the selected workstream's
+entire decision history because the response file ignores the date filters.
+
 ## Refresh after a refinement is sent back
 
 `refine_sent_back` clears the refinement and leaves the item in `refining`. Once there

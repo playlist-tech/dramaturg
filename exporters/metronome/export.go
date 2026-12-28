@@ -1359,6 +1359,9 @@ func exportEventsWithFetcher(ctx context.Context, events []Event, opts Options, 
 		if !keepDecided {
 			continue
 		}
+		if rec.routingErr != nil {
+			return Summary{}, rec.routingErr
+		}
 		if fetcher != nil {
 			ev, stats, ok, err := fetcher.buildRoleForCase(codeHostCtx, rec.caseDoc.AskedAt, rec.targets, opts.Redact, dig)
 			if err != nil {
@@ -1592,6 +1595,7 @@ type exportedRecord struct {
 	proposalFlagID        string
 	linkRevision          int64
 	decidedSeq            int64
+	routingErr            error
 	contradictorySendBack bool
 	hasDeclineReasonSlot  bool
 	statedReason          string
@@ -1997,6 +2001,9 @@ type replayOutcome struct {
 func replayHistory(events []Event, redact, includeRelated, collectOutcomes bool, chScope codeHostScope, dig digester) ([]exportedRecord, error) {
 	outcome, err := replayHistoryFull(events, redact, includeRelated, collectOutcomes, chScope, dig)
 	if err != nil {
+		return nil, err
+	}
+	if err := outcome.checkRouting(""); err != nil {
 		return nil, err
 	}
 	return outcome.resolved, nil
@@ -4721,7 +4728,7 @@ func replayHistoryFull(events []Event, redact, includeRelated, collectOutcomes b
 			}
 			if s, ok := settlements[flag]; ok {
 				if err := s.apply(rec, dig); err != nil {
-					return nil, fmt.Errorf("decision at seq %d: %w", rec.decidedSeq, err)
+					rec.routingErr = fmt.Errorf("decision at seq %d: %w", rec.decidedSeq, err)
 				}
 			}
 		}

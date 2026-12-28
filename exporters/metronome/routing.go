@@ -11,6 +11,16 @@ type flagSettlement struct {
 	RoutedAnswerer string `json:"routed_answerer"`
 }
 
+func (o *replayOutcome) checkRouting(workstream string) error {
+	for i := range o.resolved {
+		rec := &o.resolved[i]
+		if rec.routingErr != nil && (workstream == "" || rec.rawWorkstream == workstream) {
+			return rec.routingErr
+		}
+	}
+	return nil
+}
+
 func (s flagSettlement) apply(rec *exportedRecord, dig digester) error {
 	d := &rec.decision
 	d.Settlement = s.Settlement

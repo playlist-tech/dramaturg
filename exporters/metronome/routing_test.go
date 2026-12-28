@@ -5,11 +5,70 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/playlist-tech/dramaturg/exporters/metronome"
 	"github.com/playlist-tech/dramaturg/internal/decisions"
 )
+
+func TestRoutingErrorsOnlyStopExportsThatUseTheDecision(t *testing.T) {
+	const later = "2026-05-01T10:01:00Z"
+	l := askedPlanAndQuestion(t)
+	l.resolve("2026-05-01T10:00:00Z", "F2", "Yes", map[string]any{"resolved_via": "private-marker", "resolved_by": "person"})
+	l.add("workstream_created", later, map[string]any{"workstream": "other"})
+	l.add("item_added", later, map[string]any{
+		"workstream": "other", "item_id": "I2", "ref": "https://example.com/issues/2",
+		"title": "Rename a flag", "intent": "Clearer name.", "owner": planOwner,
+	})
+	l.add("flag_raised", later, map[string]any{
+		"flag_id": "F3", "subject": map[string]any{"kind": "item", "id": "I2"}, "ask": "answer",
+		"question": "Keep the old name?", "owner": planOwner,
+	})
+	l.resolve("2026-05-01T10:02:00Z", "F3", "No", nil)
+	for _, tc := range []struct {
+		name                        string
+		opts                        metronome.Options
+		pending, responses, blocked bool
+	}{
+		{"all decisions", metronome.Options{}, false, false, true},
+		{"selected workstream", metronome.Options{Workstream: "acme"}, false, false, true},
+		{"other workstream", metronome.Options{Workstream: "other"}, false, true, false},
+		{"later asks", metronome.Options{AskedSince: later}, false, false, false},
+		{"later decisions", metronome.Options{DecidedSince: later}, false, false, false},
+		{"later decisions with full responses", metronome.Options{DecidedSince: later}, false, true, true},
+		{"open plan", metronome.Options{Workstream: "acme"}, true, false, false},
+		{"open plan with full responses", metronome.Options{Workstream: "acme", AskedSince: later}, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			cases, out := filepath.Join(dir, "cases"), filepath.Join(dir, "out.json")
+			opts := tc.opts
+			if tc.responses {
+				opts.ResponsesPath = filepath.Join(dir, "responses.json")
+			}
+			var summary metronome.Summary
+			var err error
+			if tc.pending {
+				summary, err = metronome.ExportPendingEvents(l.events, metronome.PendingOptions{Options: opts}, cases, out)
+			} else {
+				summary, err = metronome.ExportEvents(l.events, opts, cases, out)
+			}
+			if tc.blocked {
+				if err == nil || !strings.Contains(err.Error(), "decision at seq 6: inconsistent routing markers") || strings.Contains(err.Error(), "private-marker") {
+					t.Fatalf("expected a routing error naming only the decision sequence, got %v", err)
+				}
+				if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+					t.Fatalf("partial output: %v, %v", files, err)
+				}
+				return
+			}
+			if err != nil || summary.CasesWritten != 1 || (summary.Responses != nil) != tc.responses {
+				t.Fatalf("wanted the unaffected case, got %+v, %v", summary, err)
+			}
+		})
+	}
+}
 
 func TestRoutingKeepsTheRecipientAndAnswererSeparate(t *testing.T) {
 	opts := metronome.Options{AdvisorOwnerIDs: true}
