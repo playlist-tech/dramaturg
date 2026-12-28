@@ -92,17 +92,25 @@ type PendingHold struct {
 	RevisitAt string `json:"revisit_at"`
 }
 
+type PendingHoldSpan struct {
+	Since string `json:"since"`
+	Until string `json:"until"`
+}
+
 type PendingEntry struct {
-	Scope         string       `json:"scope"`
-	CaseID        string       `json:"case_id"`
-	CaseRevision  string       `json:"case_revision"`
-	DecisionKind  string       `json:"decision_kind"`
-	AskedAt       string       `json:"asked_at"`
-	AskedPersonID string       `json:"asked_person_id,omitempty"`
-	CaseFile      string       `json:"case_file"`
-	Hold          *PendingHold `json:"hold,omitempty"`
-	ItemID        string       `json:"item_id,omitempty"`
-	FlagID        string       `json:"flag_id,omitempty"`
+	Scope         string            `json:"scope"`
+	CaseID        string            `json:"case_id"`
+	CaseRevision  string            `json:"case_revision"`
+	DecisionKind  string            `json:"decision_kind"`
+	AskedAt       string            `json:"asked_at"`
+	AskedPersonID string            `json:"asked_person_id,omitempty"`
+	BlockerKey    string            `json:"blocker_key,omitempty"`
+	BlockedItems  *int              `json:"blocked_items,omitempty"`
+	CaseFile      string            `json:"case_file"`
+	Hold          *PendingHold      `json:"hold,omitempty"`
+	Holds         []PendingHoldSpan `json:"holds,omitempty"`
+	ItemID        string            `json:"item_id,omitempty"`
+	FlagID        string            `json:"flag_id,omitempty"`
 }
 
 type PendingManifest struct {
@@ -1082,11 +1090,6 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 	}
 
 	filterWorkstream := trimBlank(opts.Workstream)
-	type encodedPendingCase struct {
-		filename string
-		data     []byte
-		entry    PendingEntry
-	}
 
 	var asOfTime time.Time
 	var hasAsOfTime bool
@@ -1154,21 +1157,26 @@ func exportPendingEventsWithFetcher(ctx context.Context, events []Event, opts Pe
 			DecisionKind:  rec.caseDoc.DecisionKind,
 			AskedAt:       rec.caseDoc.AskedAt,
 			AskedPersonID: dig.formatAskedPersonID(rec.rawWorkstream, rec.askedOwner),
+			BlockerKey:    rec.blockerKey,
 			CaseFile:      filename,
 		}
 		if hasAsOfTime {
 			entry.Hold = activePendingHoldAt(rec.waits, asOfTime)
+			entry.Holds = pendingHoldSpansAt(rec.caseDoc.AskedAt, asOfTime, rec.waits)
 		}
 		if !opts.Redact {
 			entry.ItemID = trimBlank(rec.itemID)
 			entry.FlagID = trimBlank(rec.rawFlagID)
 		}
 		encoded = append(encoded, encodedPendingCase{
-			filename: filename,
-			data:     rawCase,
-			entry:    entry,
+			filename:        filename,
+			data:            rawCase,
+			entry:           entry,
+			hasBlockedItems: rec.hasBlockedItems,
+			blockedItemIDs:  rec.blockedItemIDs,
 		})
 	}
+	assignPendingBlockedItemCounts(encoded)
 
 	var manifestBytes []byte
 	hasManifest := trimBlank(manifestPath) != ""
@@ -1645,14 +1653,19 @@ func activePendingHoldAt(merged []trackedWaitInterval, asOf time.Time) *PendingH
 }
 
 type pendingExportedRecord struct {
-	seq           int64
-	rawWorkstream string
-	itemID        string
-	rawFlagID     string
-	askedOwner    string
-	caseDoc       format.Case
-	targets       codeHostTargets
-	waits         []trackedWaitInterval
+	seq             int64
+	rawWorkstream   string
+	itemID          string
+	rawFlagID       string
+	askKind         string
+	askedOwner      string
+	stage           questionStage
+	blockerKey      string
+	hasBlockedItems bool
+	blockedItemIDs  []string
+	caseDoc         format.Case
+	targets         codeHostTargets
+	waits           []trackedWaitInterval
 }
 
 type priorSendBack struct {
@@ -4359,6 +4372,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 				itemID:        prop.itemID,
 				rawFlagID:     prop.flagID,
 				askedOwner:    askedOwner,
+				stage:         stagePlan,
 				caseDoc: format.Case{
 					SchemaVersion: format.SchemaVersionV1,
 					ID:            caseID,
@@ -4435,7 +4449,9 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 			rawWorkstream: open.rawWorkstream,
 			itemID:        open.itemID,
 			rawFlagID:     open.flagID,
+			askKind:       open.askKind,
 			askedOwner:    askedOwner,
+			stage:         stage,
 			caseDoc:       caseDoc,
 			targets:       askTargets,
 			waits:         coalesceWaitIntervals(pendingWaitGroups...),
@@ -4454,6 +4470,7 @@ func replayHistoryWithPending(events []Event, redact, includeRelated bool, chSco
 		}
 		return strings.Compare(a.caseDoc.Revision, b.caseDoc.Revision)
 	})
+	populatePendingBlockerMetadata(events, pending, items, slicesByID, repoRenames, redact, dig)
 
 	return &replayOutcome{
 		resolved: records,

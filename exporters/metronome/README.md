@@ -288,9 +288,19 @@ go run ./cmd/dramaturg-metronome-export \
   `as_of` and `seq`-ordered `pending` entries (`scope`, `case_id`, `case_revision`,
   `decision_kind`, `asked_at`, `asked_person_id` as an opaque `person-...` HMAC digest suitable
   for `dramaturg assess --bind-to` and repeatable across polls when `--key-env` is set,
-  `case_file`, optional `hold: {"since", "revisit_at"}` when a `flow_wait_annotated` hold is
-  in force on the question's slice or parent item at `as_of` without altering `*.case.json`,
-  plus `item_id` and `flag_id` when `--redact` is off).
+  `case_file`, optional `blocker_key` when the event log links questions to the same shared
+  decision — multi-item deploy report or multi-item active deploy flag batches,
+  `base_red_raised` base-branch failures, multi-member active `planned_release` `verify`
+  sign-offs or an explicit `flag_raised.blocker_key`, emitted as an opaque HMAC digest whenever
+  `--redact` is enabled or a key component is not a plain token and omitted otherwise — optional
+  `blocked_items` counting active same-workstream items held up by the question or shared
+  blocker within the same hold state (including the question's own item when active plus active
+  items transitively waiting on it, resolving item `ref` ahead of `item_id`) and omitted on
+  workstream-level asks without item context, optional `hold: {"since", "revisit_at"}`
+  when a `flow_wait_annotated` hold is in force on the question's slice or parent item at
+  `as_of`, optional `holds: [{"since", "until"}]` recording the replayed union of documented
+  hold intervals clipped to `[asked_at, as_of]` without altering `*.case.json`, plus `item_id`
+  and `flag_id` when `--redact` is off).
 - When binding to the pending `asked_person_id`, use the same `--key-env` secret for the
   pending and resolved exports. Pass the opaque ID to `--bind-to`. Keep the secret with
   the exporter. Score with [`backtest --attachments DIR --match-asked-person`](../../docs/recorded-advice.md#check-the-recipient-after-reassignment)

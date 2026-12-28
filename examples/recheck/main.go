@@ -52,12 +52,25 @@ type question struct {
 	Flag     string `json:"flag_id"`
 }
 
+type holdWindow struct {
+	Since   string `json:"since"`
+	Revisit string `json:"revisit_at"`
+}
+
+type holdIdentity struct {
+	question
+	Hold *holdWindow `json:"hold"`
+}
+
 type entryState struct {
 	question
-	Hold *struct {
-		Since   string `json:"since"`
-		Revisit string `json:"revisit_at"`
-	} `json:"hold"`
+	BlockerKey   string      `json:"blocker_key,omitempty"`
+	BlockedItems *int        `json:"blocked_items,omitempty"`
+	Hold         *holdWindow `json:"hold"`
+	Holds        []struct {
+		Since string `json:"since"`
+		Until string `json:"until"`
+	} `json:"holds,omitempty"`
 }
 
 type poll struct {
@@ -98,7 +111,7 @@ func selectEntry(path, file string) (string, entryState, error) {
 	names := map[string]bool{}
 	for _, e := range p.Pending {
 		key := [3]string{e.Scope, e.ID, e.Revision}
-		if seen[key] || names[e.File] || newer(e.Asked, p.AsOf) {
+		if seen[key] || names[e.File] || newer(e.Asked, p.AsOf) || (e.BlockedItems != nil && *e.BlockedItems < 0) {
 			return "", entryState{}, errors.New("ambiguous or future pending entry")
 		}
 		seen[key], names[e.File] = true, true
@@ -142,7 +155,7 @@ func recheck(o options) (string, error) {
 	if c.Scope != current.Scope || c.ID != current.ID || c.Revision != current.Revision || c.DecisionKind != current.Kind || c.AskedAt != current.Asked {
 		return "", errors.New("current case does not match the pending question")
 	}
-	key, err := json.Marshal(old)
+	key, err := json.Marshal(holdIdentity{question: old.question, Hold: old.Hold})
 	if err != nil {
 		return "", err
 	}

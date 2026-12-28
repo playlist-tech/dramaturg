@@ -702,14 +702,19 @@ func TestTimestampOrderAndElapsedAcrossInsertionsAndPrecisionLimits(t *testing.T
 }
 
 func TestSchemaIntegerTypeAcceptsWholeNumbersOnly(t *testing.T) {
-	schema := []byte(`{"type":"object","additionalProperties":false,"required":["count"],"properties":{"count":{"type":"integer"}}}`)
+	schema := []byte(`{"type":"object","additionalProperties":false,"required":["count"],"properties":{"count":{"type":"integer","minimum":0}}}`)
 	var target struct {
 		Count int `json:"count"`
 	}
-	if err := format.DecodeDocument([]byte(`{"count":3}`), schema, &target); err != nil || target.Count != 3 {
-		t.Fatalf("whole number: %v, decoded %d", err, target.Count)
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{{"0", 0}, {"3", 3}} {
+		if err := format.DecodeDocument([]byte(`{"count":`+tc.raw+`}`), schema, &target); err != nil || target.Count != tc.want {
+			t.Fatalf("whole number %d: %v, decoded %d", tc.want, err, target.Count)
+		}
 	}
-	for _, document := range []string{`{"count":1.5}`, `{"count":"3"}`, `{"count":null}`, `{"count":1e2}`, `{"count":99999999999999999999}`} {
+	for _, document := range []string{`{"count":-1}`, `{"count":1.5}`, `{"count":"3"}`, `{"count":null}`, `{"count":1e2}`, `{"count":99999999999999999999}`} {
 		if err := format.DecodeDocument([]byte(document), schema, &target); err == nil {
 			t.Errorf("accepted %s", document)
 		}
