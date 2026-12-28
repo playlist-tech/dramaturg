@@ -48,6 +48,8 @@ func waitForFile(t *testing.T, path string) {
 }
 
 func TestCancellingTheAssessmentStopsTheRunnerAndItsChildren(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	runner := fakeRunner(t, "sleep 30 &\necho $! >'"+pidFile+"'\nwait")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -70,6 +72,9 @@ func TestCancellingTheAssessmentStopsTheRunnerAndItsChildren(t *testing.T) {
 		t.Fatal("Run did not return after cancellation")
 	}
 	waitUntilGone(t, pidFile)
+	if entries, err := os.ReadDir(tmp); err != nil || len(entries) != 0 {
+		t.Fatalf("temporary files left after cancellation: %v, %v", entries, err)
+	}
 }
 
 func TestAdviceIsAcceptedWhenTheRunnerLeavesAHelperHoldingItsOutput(t *testing.T) {
@@ -89,4 +94,29 @@ func TestAdviceIsAcceptedWhenTheRunnerLeavesAHelperHoldingItsOutput(t *testing.T
 		t.Errorf("recommended option %q", result.Advice.RecommendedOption)
 	}
 	waitUntilGone(t, pidFile)
+}
+
+func TestAUsagePipeCannotKeepATimedOutRunnerWaiting(t *testing.T) {
+	req := request(t, fakeRunner(t, `set -e
+mkfifo "$DRAMATURG_USAGE_FILE"
+sleep 30`))
+	req.WorkDir = t.TempDir()
+	req.Timeout = time.Second
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(t.Context(), req)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrTimeout) {
+			t.Fatalf("expected timeout, got %v", err)
+		}
+	case <-time.After(req.Timeout + 2*stopGrace + time.Second):
+		t.Fatal("blocked on usage pipe after timeout")
+	}
+	info, err := os.Stat(filepath.Join(req.WorkDir, usageFileName))
+	if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("runner did not create the usage pipe: %v", err)
+	}
 }

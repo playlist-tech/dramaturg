@@ -39,7 +39,7 @@ var (
 	ErrInvalidAdvice = errors.New("runner output is not valid advice")
 )
 
-var baseEnvironment = []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "SHELL"}
+var baseEnvironment = []string{"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "SHELL"}
 
 //go:embed prompt.txt
 var instructions string
@@ -96,6 +96,15 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 
+	tempRoot, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return res, err
+	}
+	tempDir, err := os.MkdirTemp(tempRoot, "dramaturg-")
+	if err != nil {
+		return res, fmt.Errorf("create runner temporary directory: %w", err)
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
 	defer cancel()
 
@@ -105,24 +114,29 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	cmd.Stdin = bytes.NewReader(Prompt(caseJSON))
 	cmd.Stdout = stdout
 	cmd.Stderr = req.Stderr
-	cmd.Env = runnerEnv(lookup, req.PassEnv, workDir)
+	cmd.Env = runnerEnv(lookup, req.PassEnv, workDir, tempDir)
 	cmd.WaitDelay = stopGrace
 	stopWithChildren(cmd)
 
 	runErr := cmd.Run()
+	stopLeftovers(cmd)
+	cause := ctx.Err()
+	cleanupErr := removeRunnerTemp(tempDir)
 	res.RunnerInvoked = cmd.Process != nil
 	if workDir != "" && res.RunnerInvoked {
 		res.Usage = readUsage(filepath.Join(workDir, usageFileName))
 	}
-	stopLeftovers(cmd)
 	if errors.Is(runErr, exec.ErrWaitDelay) {
 		runErr = nil
 	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return res, fmt.Errorf("%w after %s", ErrTimeout, req.Timeout)
+	if errors.Is(cause, context.DeadlineExceeded) {
+		cause = fmt.Errorf("%w after %s", ErrTimeout, req.Timeout)
 	}
-	if ctx.Err() != nil {
-		return res, ctx.Err()
+	if cleanupErr != nil {
+		return res, errors.Join(cause, cleanupErr)
+	}
+	if cause != nil {
+		return res, cause
 	}
 	var exit *exec.ExitError
 	if errors.As(runErr, &exit) {
@@ -157,6 +171,20 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	res.Advice = advice
 	res.JSON = append(document, '\n')
 	return res, nil
+}
+
+func removeRunnerTemp(dir string) error {
+	done := make(chan error, 1)
+	go func() { done <- os.RemoveAll(dir) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return errors.New("could not remove runner temporary directory")
+		}
+		return nil
+	case <-time.After(stopGrace):
+		return errors.New("runner temporary directory cleanup timed out")
+	}
 }
 
 func ContractDigest() string {
@@ -210,9 +238,9 @@ func prepareWorkDir(dir string, caseJSON []byte) error {
 	return os.WriteFile(filepath.Join(dir, caseFileName), append(caseJSON, '\n'), 0o600)
 }
 
-func runnerEnv(lookup func(string) (string, bool), passEnv []string, workDir string) []string {
-	var env []string
-	seen := map[string]bool{}
+func runnerEnv(lookup func(string) (string, bool), passEnv []string, workDir, tempDir string) []string {
+	env := []string{"TMPDIR=" + tempDir}
+	seen := map[string]bool{"TMPDIR": true}
 	for _, name := range append(append([]string{}, baseEnvironment...), passEnv...) {
 		if seen[name] {
 			continue
@@ -252,6 +280,13 @@ func runnerOutput(workDir string, stdout *boundedBuffer) ([]byte, error) {
 }
 
 func readBounded(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("expected a regular runner output file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err

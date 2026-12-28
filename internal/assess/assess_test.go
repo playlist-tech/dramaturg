@@ -140,14 +140,14 @@ func TestRunnerEnvironmentHoldsOnlyDocumentedVariables(t *testing.T) {
 		return value, ok
 	}
 
-	got := runnerEnv(lookup, []string{"ACME_MODEL_KEY", "ACME_UNSET"}, "")
+	got := runnerEnv(lookup, []string{"ACME_MODEL_KEY", "ACME_UNSET"}, "", "/scratch")
 	slices.Sort(got)
-	want := []string{"ACME_MODEL_KEY=key", "HOME=/home/acme", "PATH=/bin"}
+	want := []string{"ACME_MODEL_KEY=key", "HOME=/home/acme", "PATH=/bin", "TMPDIR=/scratch"}
 	if !slices.Equal(got, want) {
 		t.Errorf("environment %q, want %q", got, want)
 	}
 
-	withFiles := runnerEnv(lookup, nil, "/work")
+	withFiles := runnerEnv(lookup, nil, "/work", "/scratch")
 	for _, entry := range []string{CaseFileVariable + "=/work/case.json", AdviceFileVariable + "=/work/advice.json"} {
 		if !slices.Contains(withFiles, entry) {
 			t.Errorf("environment %q lacks %q", withFiles, entry)
@@ -366,5 +366,48 @@ func TestPromptSeparatesEvidenceIDsFromPlaybookRules(t *testing.T) {
 	instructions, _, _ := strings.Cut(string(Prompt([]byte("{}"))), "## Advice schema")
 	if !strings.Contains(instructions, "case.evidence") || !strings.Contains(instructions, "evidence_ids") || !strings.Contains(instructions, "playbook IDs") {
 		t.Fatal("the shared prompt must distinguish evidence IDs from playbook IDs")
+	}
+}
+
+func TestRunnerTemporaryFilesArePrivateAndRemovedWithoutTouchingTheWorkDirectory(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		work := t.TempDir()
+		seen := filepath.Join(work, "seen")
+		body := `set -e
+cat >/dev/null
+test -n "$TMPDIR"
+test -d "$TMPDIR"
+printf '%s' "$TMPDIR" >'` + seen + `'
+ln -s '` + work + `' "$TMPDIR/work"
+echo private >"$TMPDIR/session"
+`
+		if fail {
+			body += "exit 2"
+		} else {
+			body += "cat '" + absExample(t, exampleAdvice) + "'"
+		}
+		req := request(t, fakeRunner(t, body))
+		req.Dir = t.TempDir()
+		req.WorkDir = work
+		req.PassEnv = []string{"TMPDIR"}
+		root := t.TempDir()
+		t.Setenv("TMPDIR", root)
+		_, err := Run(t.Context(), req)
+		if fail && !errors.Is(err, ErrRunnerFailed) || !fail && err != nil {
+			t.Fatalf("fail=%v: %v", fail, err)
+		}
+		data, err := os.ReadFile(seen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Dir(string(data)) != root {
+			t.Fatalf("runner TMPDIR %q should be a private child of %s", data, root)
+		}
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+			t.Fatalf("runner temporary directory not cleaned: %v, %v", entries, err)
+		}
+		if _, err := os.Stat(filepath.Join(work, "case.json")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
