@@ -169,6 +169,17 @@ stream from `seq 1` on every run while still replaying full `1..latest_seq` hist
   Delete or rotate `FILE` explicitly when intentionally switching credentials or resetting a
   server.
 
+## Keep output paths separate
+
+Give the event cache, responses and stated reasons their own paths, outside the cases
+directory. Each of these files must also be separate from the decisions file or pending
+manifest. The exporter checks for identical and nested paths before fetching events or
+writing outputs. It resolves symbolic links and ignores letter case during comparison.
+
+For example, `--decisions-out " decisions.json"` and `--responses-out "./ decisions.json"`
+refer to the same file. The leading space belongs to the decisions filename. Use distinct
+names such as `--decisions-out decisions.json --responses-out responses.json`.
+
 ## Export from a saved event file or redact for sharing
 
 You can also export from a saved `/v1/events` JSON file without network access. Pass

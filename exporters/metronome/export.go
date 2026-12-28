@@ -679,33 +679,7 @@ func checkEventsCacheOutputPaths(rawCachePath, casesDir, otherOutputPath string)
 	if err != nil || cleanCache == "" {
 		return err
 	}
-	resolvedCache, err := resolveComparablePath(cleanCache)
-	if err != nil {
-		return err
-	}
-	resolvedCases, err := resolveComparablePath(casesDir)
-	if err != nil {
-		return err
-	}
-	if resolvedCache == resolvedCases {
-		return errors.New("events cache file and cases directory must be distinct paths")
-	}
-	if isStrictlyWithinDir(resolvedCases, resolvedCache) {
-		return errors.New("events cache file must not be placed inside cases directory")
-	}
-	if isStrictlyWithinDir(resolvedCache, resolvedCases) {
-		return errors.New("cases directory must not be placed inside events cache path")
-	}
-	if trimmedOther := trimBlank(otherOutputPath); trimmedOther != "" {
-		resolvedOther, err := resolveComparablePath(trimmedOther)
-		if err != nil {
-			return err
-		}
-		if resolvedCache == resolvedOther {
-			return errors.New("events cache file and output file must be distinct paths")
-		}
-	}
-	return nil
+	return checkOutputSeparation("events cache", cleanCache, casesDir, otherOutputPath)
 }
 
 func resolveComparablePath(raw string) (string, error) {
