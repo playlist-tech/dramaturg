@@ -131,7 +131,7 @@ func TestAssessmentRunners(t *testing.T) {
 	}
 	t.Setenv("EXAMPLE_MODEL_KEY", "test-only")
 	for mode, command := range map[string]string{
-		"agent": "agent '" + exe + "' %s",
+		"agent": "agent claude '" + exe + "' %s",
 		"chat":  "chat https://example.com/chat %s EXAMPLE_MODEL_KEY",
 		"local": "local http://127.0.0.1:1234/api/generate %s",
 	} {

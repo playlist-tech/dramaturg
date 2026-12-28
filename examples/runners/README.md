@@ -46,22 +46,24 @@ connect directly, refuse redirects and reject credentials or query strings in th
 
 ## Command-line agent with a signed-in account
 
-Set and export `AGENT_CLI` to the executable name on your path or its absolute path.
-Use an agent with the print-mode interface in [agent.go](agent.go). For example,
-set `AGENT_CLI=claude` for a compatible installation with a dedicated signed-in
-profile. No key variable is needed.
+Name the client, then give its executable and a model. Set and export `AGENT_CLI` to the
+executable name on your path or its absolute path. No key variable is needed.
 
 ```sh
 dramaturg assess --case "$case_file" --work-dir "$trial" \
-  --runner 'model-runner agent "$AGENT_CLI" "$MODEL_NAME"' \
+  --runner 'model-runner agent claude "$AGENT_CLI" "$MODEL_NAME"' \
   --runner-env AGENT_CLI --runner-env MODEL_NAME
 ```
 
-The wrapper starts a fresh process in an empty directory, supplies the prompt on stdin,
-requests JSON with `--print --output-format json` and reads the `result` string.
-It requests an empty tool set and disables session saving and slash commands. Check
-the flags with your client before using real cases. Keep hooks, plugins and external
-tools out of the profile. An agent may send the prompt to its service.
+| Client | Checked with | What the runner asks of it |
+| --- | --- | --- |
+| `claude` | A client with the print-mode interface in [agent_claude.go](agent_claude.go) | `--print --output-format json`, an empty tool set, no external tool servers, no slash commands and no saved session. It reads the `result` string. |
+
+Any other client name is refused before anything starts. For every client the wrapper
+starts a fresh process in an empty directory with the [base environment](../../README.md#assess-a-case)
+only. Check the flags with your own client version before using real cases. Use a dedicated
+signed-in profile and keep hooks, plugins and external tools out of it. An agent may send
+the prompt to its service.
 
 ## Keyless local generation
 

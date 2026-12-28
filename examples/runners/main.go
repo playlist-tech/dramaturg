@@ -31,7 +31,7 @@ func run(args []string) error {
 	case "local":
 		settings = []string{"endpoint", "model"}
 	case "agent":
-		settings = []string{"executable", "model"}
+		settings = []string{"client", "executable", "model"}
 	default:
 		return errors.New("choose chat, agent or local")
 	}
@@ -51,7 +51,7 @@ func run(args []string) error {
 	var usage assess.Usage
 	switch mode {
 	case "agent":
-		answer, usage, err = agent(args[1], args[2], prompt)
+		answer, usage, err = agent(args[1], args[2], args[3], prompt)
 	case "chat":
 		answer, usage, err = chat(args[1], args[2], args[3], prompt)
 	case "local":
