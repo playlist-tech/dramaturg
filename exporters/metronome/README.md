@@ -367,18 +367,26 @@ dramaturg validate --outcomes outcomes.json
 - When an event carries an additive `outcome_link` (`{kind, source, decision: {ask_id,
   revision, resolution_seq}}`) or is a hand-recorded `outcome_link_recorded` event, the
   exporter attributes the follow-up directly to the named exported decision (matching
-  proposal approvals by paired approval `ask_id` and proposal `revision` `seq`, and
-  ask/sign-off resolutions by `ask_id` and `flag_raised.criteria_revision`, plus
-  `resolution_seq` when non-zero) with the event timestamp as `observed_at`, and skips
+  proposal approvals by paired approval `ask_id`, proposal `revision` `seq` and positive
+  `resolution_seq`, and ask/sign-off resolutions by `ask_id`,
+  `flag_raised.criteria_revision` and positive `resolution_seq`) with the event timestamp
+  as `observed_at`, and skips
   item-based signal inference for that event across all decisions. Link kinds `reopened`
   and `fixed_forward` map to `reopened`, `reverted` to `reverted` and `rolled_back` to
-  `rolled_back`. A `reversed` link (such as an amendment approval or plan-answer edit
-  superseding an earlier approval) is counted in `reversed_links` and not written as an
-  adverse signal. Links naming a decision outside the exported cohort (or an unexported
-  step such as a `plan_decided` edit) are counted in `links_not_exported` (scoped to
-  `--workstream`), unrecognized link kinds or sources are counted in `links_unrecognized`,
-  and neither the recorder (`by`) nor the `reason` of a hand-recorded link is ever written
-  to the file or summary.
+  `rolled_back`; each linked event emits its own signal row without deduplicating across
+  distinct link events (downstream reports and delegation checks count a decision with one
+  or more in-window signals once as adverse). A `reversed` link (such as an amendment
+  approval or plan-answer edit superseding an earlier approval) is counted in
+  `reversed_links` and never written as an adverse signal; a decision named by an in-window
+  `reversed` link that has no in-window adverse signal is omitted from `outcomes.json` and
+  counted in `reversed_decisions` so downstream commands read it as `unknown` rather than
+  `mature and clean`, whereas a decision with an in-window adverse signal is still written
+  as adverse and a `reversed` link after the horizon leaves the window unchanged. Links
+  naming a decision outside the exported cohort (or an unexported step such as a
+  `plan_decided` edit) are counted in `links_not_exported` (scoped to `--workstream`),
+  unrecognized link kinds or sources are counted in `links_unrecognized`, and neither the
+  recorder (`by`) nor the `reason` of a hand-recorded link is ever written to the file or
+  summary.
 - Events without an `outcome_link` (including logs recorded before tracker outcome links
   existed) continue to emit item-based `{kind, observed_at}` signals:
   `plan_sent_back` (on the item's last approved plan), `pr_reopened` (matching host
@@ -396,8 +404,8 @@ dramaturg validate --outcomes outcomes.json
   output or cache path, and is refused with `--pending`. When `--outcomes-out` is set, the
   export summary includes `outcomes` (`observed_through`, `horizon`, `written`, plus
   optional `signals`, `host_link_signals`, `hand_link_signals`, `inferred_signals`,
-  `reversed_links`, `links_not_exported`, `links_unrecognized`, `unlinked`, `unsettled` and
-  `timestamp_skew`).
+  `reversed_links`, `reversed_decisions`, `links_not_exported`, `links_unrecognized`,
+  `unlinked`, `unsettled` and `timestamp_skew`).
 
 ## Snapshot currently open pending asks for live advice
 

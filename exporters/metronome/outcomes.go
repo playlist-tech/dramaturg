@@ -24,6 +24,7 @@ type OutcomesSummary struct {
 	HandLinkSignals   int    `json:"hand_link_signals,omitempty"`
 	InferredSignals   int    `json:"inferred_signals,omitempty"`
 	ReversedLinks     int    `json:"reversed_links,omitempty"`
+	ReversedDecisions int    `json:"reversed_decisions,omitempty"`
 	LinksNotExported  int    `json:"links_not_exported,omitempty"`
 	LinksUnrecognized int    `json:"links_unrecognized,omitempty"`
 	Unlinked          int    `json:"unlinked,omitempty"`
@@ -110,13 +111,10 @@ func matchesOutcomeLinkDecision(rec exportedRecord, dec outcomeLinkDecisionPaylo
 	if evItemID != "" && rec.itemID != evItemID {
 		return false
 	}
-	if dec.Revision < 0 || dec.ResolutionSeq < 0 {
+	if dec.Revision < 0 || dec.ResolutionSeq <= 0 || rec.decidedSeq != dec.ResolutionSeq {
 		return false
 	}
 	askID := trimBlank(dec.AskID)
-	if dec.ResolutionSeq != 0 && rec.decidedSeq != dec.ResolutionSeq {
-		return false
-	}
 	if rec.isProposal {
 		if rec.linkRevision <= 0 || rec.linkRevision != dec.Revision {
 			return false
@@ -295,6 +293,7 @@ func buildOutcomes(ordered []Event, selected []exportedRecord, links []observedO
 	for i, rec := range work {
 		selectedIdxByRecordID[rec.recordID] = i
 	}
+	reversedByIdx := map[int][]time.Time{}
 	filterWorkstream := trimBlank(opts.Workstream)
 	for _, link := range links {
 		if filterWorkstream != "" && link.knownWorkstream != "" && link.knownWorkstream != filterWorkstream {
@@ -313,6 +312,7 @@ func buildOutcomes(ordered []Event, selected []exportedRecord, links []observedO
 		}
 		if isReversed {
 			summary.ReversedLinks++
+			reversedByIdx[selIdx] = append(reversedByIdx[selIdx], link.at)
 			continue
 		}
 		work[selIdx].outcomeSignals = append(slices.Clone(work[selIdx].outcomeSignals), recordedOutcomeSignal{
@@ -327,7 +327,7 @@ func buildOutcomes(ordered []Event, selected []exportedRecord, links []observedO
 		origin outcomeSignalOrigin
 	}
 	rows := []outcomeDecisionRow{}
-	for _, rec := range work {
+	for idx, rec := range work {
 		if trimBlank(rec.itemID) == "" {
 			summary.Unlinked++
 			continue
@@ -373,8 +373,36 @@ func buildOutcomes(ordered []Event, selected []exportedRecord, links []observedO
 				origin: sig.origin,
 			})
 		}
+		reversedInWindow := false
+		if !skewed {
+			for _, revTime := range reversedByIdx[idx] {
+				revAt := revTime.UTC()
+				if revAt.Before(decAt) {
+					skewed = true
+					break
+				}
+				revStr := revAt.Format(time.RFC3339Nano)
+				cmp, err := format.CompareRFC3339(revStr, cutoff)
+				if err != nil || cmp > 0 {
+					skewed = true
+					break
+				}
+				inWin, err := format.CompareRFC3339After(decAtStr, horizon, revStr)
+				if err != nil {
+					skewed = true
+					break
+				}
+				if inWin >= 0 {
+					reversedInWindow = true
+				}
+			}
+		}
 		if skewed {
 			summary.TimestampSkew++
+			continue
+		}
+		if reversedInWindow && !adverseInWindow {
+			summary.ReversedDecisions++
 			continue
 		}
 		if !rec.outcomeSettled && !adverseInWindow {
