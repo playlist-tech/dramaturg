@@ -116,13 +116,16 @@ type attachedRecommendation struct {
 }
 
 func buildResponses(events []Event, outcome *replayOutcome, workstream string, redact bool, dig digester) ([]byte, ResponsesSummary, error) {
+	filter := trimBlank(workstream)
+	if err := outcome.checkRouting(filter); err != nil {
+		return nil, ResponsesSummary{}, err
+	}
 	var summary ResponsesSummary
 	byID := map[string]*attachedRecommendation{}
 	byFlag := map[string][]*attachedRecommendation{}
 	var flagOrder []string
 	resolved := map[string]bool{}
 	asks := placeAsks(outcome)
-	filter := trimBlank(workstream)
 	inAnotherWorkstream := func(flagID string) bool {
 		ask, placed := asks[flagID]
 		return filter != "" && placed && ask.workstream != filter
